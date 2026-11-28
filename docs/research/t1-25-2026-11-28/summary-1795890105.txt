@@ -1,0 +1,10 @@
+stage 1 exit route: 533514 frames over 1800 s, GPU: AMD Radeon(TM) RX Vega 10 Graphics (Dx12), path PullingIndexed, vsync, profile High (16 chunks)
+average FPS 296.4 (target 60)
+1% low FPS 146.3 (target >= 45)
+frame time p50 3.26 ms, p99 5.58 ms, max 53.79 ms
+frames > 33 ms: 1 (target 0)
+process memory peak 350 MiB, average 328 MiB (target <= 1536 MiB; internal budget 1024 MiB)
+route: fly, 10223 blocks flown 12 blocks above the ground at ≈ 5.5 blocks/s; 1797 memory samples
+spikes attributed: 1
+spike causes (longest phase): generation 1 (avg 53.8 ms);
+mean phase over spikes, ms: generation 51.14; saved_reads 0.01; relight 0.00; saves 0.00; autosave 0.00; ticks 0.00; ui 0.18; upload_batches 0.00; upload_light 0.00; prepare 0.81; acquire 0.05; encode 0.20; submit 0.68; present 0.39; outside 0.32;
