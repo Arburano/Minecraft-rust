@@ -228,6 +228,8 @@ impl Grid {
     }
 
     /// Takes the sections changed since the last call (sorted).
+    // Only the physics (feature `moving_grids`) and the tests read it.
+    #[cfg_attr(not(feature = "moving_grids"), allow(dead_code))]
     pub(crate) fn take_dirty(&mut self, out: &mut Vec<SectionPos>) {
         out.clear();
         out.append(&mut self.dirty);
