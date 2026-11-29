@@ -34,6 +34,7 @@ Part 2 (todo):
 
 - Biome blending of surface blocks, rivers, more cave types (cheese and spaghetti caves), more biomes and surface variety, closer to the Tectonic reference after the owner's review.
 - A build choice on the world creation screen (T1-13 menu), now that the mode is a build.
+- Ideas from the [VoxelCore review](../../docs/research/voxelcore-review-2026-11-29.md): biome and height maps at reduced resolution (one point per 4 blocks, interpolated) if the per-column budget needs it; prefab fragments; small (within a column) and wide structures placed separately; "structural air" that carves terrain under a structure.
 
 ## Acceptance criteria
 
