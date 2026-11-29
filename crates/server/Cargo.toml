@@ -40,8 +40,9 @@ tokio = { workspace = true }
 # release binary keeps only its own.
 default = ["moving_grids"]
 # Moving block structures (ADR-0019). Gates the rigid-body physics dependency
-# once it lands (T4-03); a binary without it refuses builds that require it.
-moving_grids = []
+# (`sim/moving_grids`, Rapier, T4-03); a binary without it refuses builds that
+# require it.
+moving_grids = ["sim/moving_grids"]
 # Tracy profiler zones: `cargo run -p server --features profiling`.
 profiling = ["engine-core/profiling"]
 

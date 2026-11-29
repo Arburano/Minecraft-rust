@@ -1,6 +1,6 @@
 # T4-03. Moving grids: storage and physics
 
-- **Status:** todo
+- **Status:** in-progress (part 1 done in the cloud: `sim::grids` with Rapier, data, colliders, forces, limits, benchmarks; part 2: server wiring — region tick, grid store, handoff, partition)
 - **Depends on:** T4-01, T4-02
 - **Owner:** agent (cloud)
 
@@ -19,5 +19,10 @@
 
 ## Acceptance criteria
 
-- [ ] Benchmarks: 50 grids × 1,000 blocks ≤ 2 ms physics per region tick; one section collider rebuild ≤ 50 µs; no allocations per tick at steady state (state the machine).
-- [ ] Deterministic golden poses after N ticks.
+- [x] Benchmarks: 50 grids × 1,000 blocks ≤ 2 ms physics per region tick (cloud VM: 0.25 ms awake, 0.43 ms sliding on terrain); one section collider rebuild ≤ 50 µs (23 µs); no allocations per tick at steady state — **deviation**: our code allocates nothing, Rapier 0.36.1 allocates ≈ 5–16 blocks per step (`grids_alloc` test, performance-budgets). Laptop confirmation pending.
+- [x] Deterministic golden poses after N ticks (`sim/tests/grids.rs`, 120 ticks, two runs bit-identical, debug and release equal).
+
+## Progress
+
+- **Part 1 (cloud, 2026-11-29):** block `[physics]` data and `physics:*` tags (`world::physics`, `Registry::physics`); `sim::grids`: `Grid` (sections, pose, velocity, incremental mass properties with a reference sum, record encode/decode), greedy box merge with a reference, `GridLimits` from `data/grids/limits.toml`, and `GridWorld` (feature `moving_grids`): one Rapier world per region, per-section compound colliders rebuilt on edit, terrain colliders cached by section version, gravity / drag / buoyancy / lift / native force API, sleeping, freezing over budget, insert/remove for handoff, swept bounds and center of mass for ownership. Report: [t4-03-moving-grids-physics](../../task-reports/t4-03-moving-grids-physics.md).
+- **Part 2 (todo):** run `GridWorld` in the server's region tick when the build has `moving_grids`; grid store next to the column store; handoff in the Exchange phase; swept bounds as occupied area in the T2-06 partition; laptop benchmark run.

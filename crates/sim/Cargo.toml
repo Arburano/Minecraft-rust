@@ -16,16 +16,32 @@ glam = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
+rapier3d = { workspace = true, optional = true }
+
+[features]
+# Moving block structures (ADR-0019, T4-03): grids simulated by Rapier. Off by
+# default so builds without the capability do not ship the physics engine.
+moving_grids = ["dep:rapier3d"]
 
 [dev-dependencies]
 proptest = { workspace = true }
 criterion = { workspace = true }
+dhat = { workspace = true }
 anyhow = { workspace = true }
 world = { path = "../world" }
 
 [[bench]]
 name = "region_tick"
 harness = false
+
+[[bench]]
+name = "grids"
+harness = false
+required-features = ["moving_grids"]
+
+[[test]]
+name = "grids_alloc"
+required-features = ["moving_grids"]
 
 [lints]
 workspace = true

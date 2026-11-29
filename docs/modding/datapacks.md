@@ -33,7 +33,24 @@ mesher = "cubic"                        # chunk mesher, ADR-0016; only "cubic" e
 states = { facing = ["north", "south", "east", "west", "up", "down"], waterlogged = [false, true] }
 components = ["copper_pipes:flow"]      # behavior from WASM
 tick = "none"                           # none | random | scheduled
+tags = ["physics:structural"]           # namespace:path; the engine reads only physics:* (below)
+
+# Rigid-body data for moving grids (ADR-0019; read only with the `moving_grids`
+# capability). Every value is optional; defaults come from `collision`
+# (full/model: a unit cube of mass 1; none: no mass).
+[physics]
+mass = 1.0                              # "kg"
+inertia = [0.1667, 0.1667, 0.1667]      # multiplier of the mass per axis (uniform cube = 1/6)
+volume = 1.0                            # displaced volume for buoyancy, m³
+friction = 0.8
+restitution = 0.0                       # 0..=1
+fragile = false                         # breaks above break_energy (stage 4)
+break_energy = 400.0
+lift = 0.0                              # upward force × air pressure (floating blocks)
+fluid = false                           # grids float in it; needs collision = "none"
 ```
+
+Physics tags are presets applied before `[physics]`: `physics:light` (mass × ¼), `physics:heavy` (× 4), `physics:slippery` (friction 0.05), `physics:bouncy` (restitution 0.8), `physics:structural` (connects for assembly). An unknown `physics:*` tag is an error.
 
 Every combination of `states` is a separate `BlockStateId`. Keep the number of states small: it multiplies.
 

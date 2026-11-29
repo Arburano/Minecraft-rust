@@ -11,6 +11,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::BlockStateId;
+use crate::physics::{self, BlockPhysics, RawPhysics};
 
 /// Name of the air block. Air is always state 0.
 pub const AIR_NAME: &str = "core:air";
@@ -92,6 +93,11 @@ pub struct BlockDef {
     pub states: Vec<(String, Vec<String>)>,
     /// Engine-relevant properties.
     pub props: BlockProps,
+    /// Tags (`namespace:path`); the engine reads only `physics:*`.
+    pub tags: Vec<String>,
+    /// Rigid-body data for grids (ADR-0019): shape defaults, then tags, then
+    /// the `[physics]` table.
+    pub physics: BlockPhysics,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +132,10 @@ struct RawBlockDef {
     components: Option<Vec<String>>,
     #[serde(default)]
     tick: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    physics: Option<RawPhysics>,
 }
 
 impl BlockDef {
@@ -136,6 +146,8 @@ impl BlockDef {
             id: id.to_owned(),
             states: Vec::new(),
             props,
+            tags: Vec::new(),
+            physics: BlockPhysics::default_for(props.collision),
         }
     }
 
@@ -154,6 +166,10 @@ impl BlockDef {
             &raw.tick,
         );
         check_name(&raw.id)?;
+        for tag in &raw.tags {
+            check_name(tag)?;
+        }
+        let physics = physics::resolve(&raw.id, raw.collision, &raw.tags, raw.physics.as_ref())?;
         let light_opacity = raw
             .light_opacity
             .unwrap_or(if raw.opaque { MAX_LIGHT } else { 0 });
@@ -191,6 +207,8 @@ impl BlockDef {
                 collision: raw.collision,
                 mesher: raw.mesher,
             },
+            tags: raw.tags,
+            physics,
         })
     }
 }
@@ -319,6 +337,7 @@ impl RegistryBuilder {
         let mut registry = Registry {
             entries: Vec::new(),
             props: Vec::new(),
+            physics: Vec::new(),
             by_name: HashMap::new(),
         };
         for def in std::iter::once(air)
@@ -336,6 +355,7 @@ impl RegistryBuilder {
 pub struct Registry {
     entries: Vec<String>,
     props: Vec<BlockProps>,
+    physics: Vec<BlockPhysics>,
     by_name: HashMap<String, BlockStateId>,
 }
 
@@ -364,6 +384,7 @@ impl Registry {
             self.by_name.insert(name.clone(), BlockStateId(id));
             self.entries.push(name);
             self.props.push(def.props);
+            self.physics.push(def.physics);
         }
         Ok(())
     }
@@ -394,6 +415,17 @@ impl Registry {
             .get(usize::from(id.0))
             .copied()
             .unwrap_or(BlockProps::MISSING)
+    }
+
+    /// Rigid-body data of a state (ADR-0019); unknown IDs get the missing
+    /// placeholder's (a solid cube).
+    #[inline]
+    #[must_use]
+    pub fn physics(&self, id: BlockStateId) -> BlockPhysics {
+        self.physics
+            .get(usize::from(id.0))
+            .copied()
+            .unwrap_or(BlockPhysics::CUBE)
     }
 
     /// Canonical string ID of a state, e.g. `mod:pipe[facing=north,waterlogged=false]`.
@@ -459,6 +491,8 @@ mod tests {
                 ("wet".into(), vec!["false".into(), "true".into()]),
             ],
             props: BlockProps::AIR,
+            tags: Vec::new(),
+            physics: BlockPhysics::NONE,
         };
         let mut a = RegistryBuilder::new();
         a.add_mod("pipes", vec![pipe.clone()])
@@ -526,6 +560,8 @@ mod tests {
                 .map(|i| (format!("p{i}"), (0..17).map(|v| v.to_string()).collect()))
                 .collect(),
             props: BlockProps::AIR,
+            tags: Vec::new(),
+            physics: BlockPhysics::NONE,
         };
         let mut b = RegistryBuilder::new();
         b.add_mod("x", vec![many]);

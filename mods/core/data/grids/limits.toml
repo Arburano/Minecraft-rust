@@ -1,0 +1,11 @@
+# Per-region limits of moving grids (ADR-0019 §8, moving-structures.md
+# "Regions and limits"). Read only when the build requires `moving_grids`;
+# a later mod in the build may replace single values.
+
+# Grids per region at most; assembling more is refused.
+max_grids = 256
+# Blocks in one grid at most.
+max_blocks_per_grid = 32768
+# Physics time per region tick, ms. Over it, the grids farthest from players
+# are frozen in place (still walkable) until there is time again.
+physics_ms_per_tick = 2.0
