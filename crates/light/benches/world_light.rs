@@ -150,5 +150,68 @@ fn bench_world_light(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_world_light);
+/// T1-26: unloading one row of columns at the High profile's 16 chunks
+/// (37 columns of the kept area, 37 × 37 lit columns of 24 sections).
+fn bench_unload_row(c: &mut Criterion) {
+    use light::{Nibbles, SectionLight};
+    let bounds = WorldBounds::default();
+    const SIDE: i32 = 37;
+    let filled = || {
+        let mut w = WorldLight::new();
+        for x in 0..SIDE {
+            for z in 0..SIDE {
+                for i in 0..bounds.section_count as i32 {
+                    w.insert(
+                        world::coords::SectionPos {
+                            x,
+                            y: bounds.min_section_y + i,
+                            z,
+                        },
+                        SectionLight {
+                            block: Nibbles::Single(0),
+                            sky: Nibbles::Single(15),
+                        },
+                    );
+                }
+            }
+        }
+        w
+    };
+    let row = |x: i32| (0..SIDE).map(move |z| ColumnPos { x, z });
+    let mut g = c.benchmark_group("world_light_unload_row");
+    g.sample_size(10);
+    g.bench_function("reference_scan", |b| {
+        b.iter_custom(|n| {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..n {
+                let mut w = filled();
+                let t = Instant::now();
+                for col in row(0) {
+                    w.remove_column(col);
+                }
+                total += t.elapsed();
+                black_box(w.len());
+            }
+            total
+        })
+    });
+    g.bench_function("by_key", |b| {
+        b.iter_custom(|n| {
+            let mut total = std::time::Duration::ZERO;
+            for _ in 0..n {
+                let mut w = filled();
+                let t = Instant::now();
+                for col in row(0) {
+                    w.remove_column_in(col, bounds);
+                }
+                total += t.elapsed();
+                black_box(w.len());
+            }
+            total
+        })
+    });
+    g.finish();
+}
+
+criterion_group!(benches, bench_world_light, bench_unload_row);
 criterion_main!(benches);

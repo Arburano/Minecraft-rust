@@ -137,6 +137,39 @@ pub struct LoadStats {
     pub max_unload: Duration,
 }
 
+/// Where the last [`Loader::tick_with_source`] spent its main-thread time
+/// (T1-26: the frame spike attribution inside the loader). Overwritten on
+/// every tick; plain counters, no allocation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LoaderCost {
+    /// Cancelling jobs and unloading columns, light and meshes outside the
+    /// kept area.
+    pub unload: Duration,
+    /// Columns unloaded.
+    pub unloaded: u32,
+    /// Mesh chunks dropped.
+    pub meshes_dropped: u32,
+    /// Applying finished results (inserting columns, light, meshes).
+    pub apply: Duration,
+    /// Results applied.
+    pub applied: u32,
+    /// Collecting and sorting candidates.
+    pub scan: Duration,
+    /// Candidates considered.
+    pub candidates: u32,
+    /// Submitting jobs (copying their inputs) and taking columns from the
+    /// source.
+    pub submit: Duration,
+    /// Light jobs submitted (each copies a 3×3 block of columns).
+    pub light_jobs: u32,
+    /// Mesh jobs submitted (each copies a 4×4×4 block of sections).
+    pub mesh_jobs: u32,
+    /// Columns taken from the source (network or saves).
+    pub sourced: u32,
+    /// The longest single submission or source call.
+    pub longest_submit: Duration,
+}
+
 enum JobOutput {
     /// The job could not produce its result; the target may be retried.
     Failed(Target),
@@ -170,6 +203,7 @@ pub struct Loader {
     unloaded: Option<Vec<Column>>,
     finished: VecDeque<JobOutput>,
     stats: LoadStats,
+    cost: LoaderCost,
 }
 
 impl Loader {
@@ -194,6 +228,7 @@ impl Loader {
             unloaded: None,
             finished: VecDeque::new(),
             stats: LoadStats::default(),
+            cost: LoaderCost::default(),
         }
     }
 
@@ -201,6 +236,12 @@ impl Loader {
     #[must_use]
     pub fn stats(&self) -> LoadStats {
         self.stats
+    }
+
+    /// Where the last tick spent its main-thread time.
+    #[must_use]
+    pub fn last_cost(&self) -> LoaderCost {
+        self.cost
     }
 
     /// Meshes ready for upload.
@@ -248,7 +289,7 @@ impl Loader {
             {
                 out.push(col);
             }
-            light.remove_column(c);
+            light.remove_column_in(c, map.bounds());
         }
         if let Some(changed) = &mut self.changed_meshes {
             changed.extend(self.meshes.keys().copied());
@@ -362,6 +403,7 @@ impl Loader {
         mut source: Option<&mut dyn FnMut(ColumnPos) -> Option<Column>>,
     ) {
         let start = Instant::now();
+        self.cost = LoaderCost::default();
         let center = viewer.column();
         // Columns within the radius become ready: their mesh chunks need light
         // one column further (2×2 cores) and blocks two columns further (4×4),
@@ -399,15 +441,17 @@ impl Loader {
             .column_positions()
             .filter(|&c| !inside(c, keep))
             .collect();
+        self.cost.unloaded = loaded.len() as u32;
         for c in loaded {
             if let Some(col) = map.remove_column(c)
                 && let Some(out) = &mut self.unloaded
             {
                 out.push(col);
             }
-            light.remove_column(c);
+            light.remove_column_in(c, map.bounds());
         }
         let changed = &mut self.changed_meshes;
+        let dropped = &mut self.cost.meshes_dropped;
         self.meshes.retain(|m, _| {
             let keep_it = inside(
                 ColumnPos {
@@ -416,8 +460,11 @@ impl Loader {
                 },
                 keep + 1,
             );
-            if !keep_it && let Some(c) = changed.as_mut() {
-                c.insert(*m);
+            if !keep_it {
+                *dropped += 1;
+                if let Some(c) = changed.as_mut() {
+                    c.insert(*m);
+                }
             }
             keep_it
         });
@@ -431,7 +478,8 @@ impl Loader {
             )
         });
 
-        self.stats.max_unload = self.stats.max_unload.max(start.elapsed());
+        self.cost.unload = start.elapsed();
+        self.stats.max_unload = self.stats.max_unload.max(self.cost.unload);
         // 2. Apply finished results within the budget.
         self.finished.extend(
             pool.drain_completed()
@@ -441,11 +489,13 @@ impl Loader {
         while let Some(out) = self.finished.pop_front() {
             self.apply(out, map, light, &inside, keep);
             self.stats.applied += 1;
+            self.cost.applied += 1;
             if apply_start.elapsed() >= self.config.apply_budget {
                 break;
             }
         }
-        self.stats.max_apply = self.stats.max_apply.max(apply_start.elapsed());
+        self.cost.apply = apply_start.elapsed();
+        self.stats.max_apply = self.stats.max_apply.max(self.cost.apply);
         self.schedule(viewer, map, pool, start, &mut source);
         self.stats.max_tick = self.stats.max_tick.max(start.elapsed());
     }
@@ -598,7 +648,10 @@ impl Loader {
         }
         candidates.retain(|(_, t)| !self.in_flight.contains_key(t));
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        self.stats.max_scan = self.stats.max_scan.max(scan_start.elapsed());
+        self.cost.scan = scan_start.elapsed();
+        self.cost.candidates = candidates.len() as u32;
+        self.stats.max_scan = self.stats.max_scan.max(self.cost.scan);
+        let submit_start = Instant::now();
         for (score, target) in candidates {
             if self.in_flight.len() >= self.config.max_in_flight
                 || tick_start.elapsed() >= self.config.tick_budget
@@ -621,16 +674,28 @@ impl Loader {
                 self.in_flight.insert(target, CancelToken::new());
                 self.finished.push_back(JobOutput::Generated(column));
                 self.stats.submitted += 1;
-                self.stats.max_submit = self.stats.max_submit.max(t.elapsed());
+                self.cost.sourced += 1;
+                self.note_submit(t.elapsed());
                 continue;
             }
             if matches!(target, Target::Generate(_)) && !self.config.generate {
                 // Not arrived yet: asked again next tick.
                 continue;
             }
+            match target {
+                Target::Light(_) => self.cost.light_jobs += 1,
+                Target::Mesh(_) => self.cost.mesh_jobs += 1,
+                Target::Generate(_) => {}
+            }
             self.submit(target, map, pool, class);
-            self.stats.max_submit = self.stats.max_submit.max(t.elapsed());
+            self.note_submit(t.elapsed());
         }
+        self.cost.submit = submit_start.elapsed();
+    }
+
+    fn note_submit(&mut self, d: Duration) {
+        self.stats.max_submit = self.stats.max_submit.max(d);
+        self.cost.longest_submit = self.cost.longest_submit.max(d);
     }
 
     fn submit(&mut self, target: Target, map: &WorldMap, pool: &JobPool, class: Priority) {

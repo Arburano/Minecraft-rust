@@ -16,7 +16,7 @@ use client::session::{Session, UpdateCost};
 use render::terrain::profiles::QualityProfile;
 use sim::physics::PlayerInput;
 
-use crate::view::SyncCost;
+use crate::view::{PrepareCost, SyncCost};
 
 /// World seed of the route (fixed, so every run sees the same terrain).
 pub const SEED: u64 = 12_345;
@@ -73,12 +73,20 @@ pub struct FrameCost {
     pub ticks: Duration,
     /// Number of those ticks.
     pub tick_count: u32,
+    /// Inside the ticks (T1-26): the route's input (bench only).
+    pub tick_input: Duration,
+    /// Inside the ticks: the player's physics.
+    pub tick_physics: Duration,
+    /// Inside the ticks: prediction history and sending the input.
+    pub tick_send: Duration,
     /// Building the UI (egui).
     pub ui: Duration,
     /// Terrain and light uploads.
     pub sync: SyncCost,
     /// Camera, culling and draw lists.
     pub prepare: Duration,
+    /// Inside `prepare` (T1-26).
+    pub prepare_detail: PrepareCost,
     /// Waiting for the next surface texture.
     pub acquire: Duration,
     /// Render passes, egui tessellation and buffers.
@@ -352,7 +360,13 @@ impl Bench {
             let _ = write!(csv, ",{name}_ms");
         }
         csv.push_str(
-            ",cause,saved_reads,unloaded_columns,ticks,batches,quads,light_sections,removed_sections\n",
+            ",cause,saved_reads,unloaded_columns,ticks,batches,quads,light_sections,removed_sections",
+        );
+        // T1-26: inside the loader, the ticks and `prepare`.
+        csv.push_str(
+            ",unload_ms,apply_ms,scan_ms,submit_ms,longest_submit_ms,applied,candidates,\
+             light_jobs,mesh_jobs,meshes_dropped,tick_input_ms,tick_physics_ms,tick_send_ms,\
+             visibility_ms,cull_ms,boxes_ms,terrain_ms,visible\n",
         );
         for sp in &self.spikes {
             let phases = sp.cost.phases(sp.ms);
@@ -361,7 +375,7 @@ impl Bench {
                 let _ = write!(csv, ",{v:.3}");
             }
             let c = &sp.cost;
-            let _ = writeln!(
+            let _ = write!(
                 csv,
                 ",{},{},{},{},{},{},{},{}",
                 PHASES[dominant(&phases)],
@@ -372,6 +386,31 @@ impl Bench {
                 c.sync.quads,
                 c.sync.light_sections,
                 c.sync.removed_sections,
+            );
+            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+            let l = &c.update.loader_detail;
+            let p = &c.prepare_detail;
+            let _ = writeln!(
+                csv,
+                ",{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{}",
+                ms(l.unload),
+                ms(l.apply),
+                ms(l.scan),
+                ms(l.submit),
+                ms(l.longest_submit),
+                l.applied,
+                l.candidates,
+                l.light_jobs,
+                l.mesh_jobs,
+                l.meshes_dropped,
+                ms(c.tick_input),
+                ms(c.tick_physics),
+                ms(c.tick_send),
+                ms(p.visibility),
+                ms(p.cull),
+                ms(p.boxes),
+                ms(p.terrain),
+                p.visible,
             );
         }
         csv
@@ -526,6 +565,7 @@ mod tests {
                 saves: ms(1),
                 unloaded: 0,
                 autosave: ms(0),
+                ..UpdateCost::default()
             },
             ticks: ms(2),
             present: ms(3),

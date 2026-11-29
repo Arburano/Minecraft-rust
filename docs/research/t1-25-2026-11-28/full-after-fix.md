@@ -27,4 +27,5 @@
 - **`fly` (16 chunks) 30-min before → after:**
   - Vega 10: 36–189 frames > 33 ms (T1-15) → **1** frame > 33 ms (`generation` 53.8 ms).
   - GTX 1660 Ti: 98 frames > 33 ms (T1-15) → **5** frames > 33 ms (3 `present`, 1 `submit`, 1 `outside`).
+- **Power cuts (owner, 2026-11-29):** the power went out twice for a few seconds during these runs; the laptop ran on battery meanwhile. The grouped `submit` / `acquire` pauses of 100–565 ms (walk #1 frames 269333–270681, walk #3 frames 213820–213827) are those power-state changes, not engine work.
 - **`walk` (12 chunks) 30-min on Vega 10:** run #2 achieved **0 frames > 33 ms** (`max 27.28 ms`); runs #1 and #3 had 9 and 8 spikes respectively, dominated by OS/GPU driver pauses (`outside`, `submit`, `acquire`, `present`) plus 1 `ticks` (36.4 ms) and 1 `generation` (33.1 ms).

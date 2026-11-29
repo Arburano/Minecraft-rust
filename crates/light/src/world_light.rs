@@ -158,9 +158,25 @@ impl WorldLight {
         self.sections.is_empty()
     }
 
-    /// Drops the light of an unloaded column.
+    /// Drops the light of an unloaded column: every section with its x and z
+    /// (the reference for [`Self::remove_column_in`]; it scans all stored
+    /// sections, so unloading a row of columns this way costs rows × lit
+    /// sections, T1-26).
     pub fn remove_column(&mut self, pos: ColumnPos) {
         self.sections.retain(|s, _| s.x != pos.x || s.z != pos.z);
+    }
+
+    /// Drops the light of an unloaded column whose sections lie within
+    /// `bounds` (all sections of a dimension do): one lookup per section,
+    /// independent of how much else is lit.
+    pub fn remove_column_in(&mut self, pos: ColumnPos, bounds: world::WorldBounds) {
+        for i in 0..bounds.section_count as i32 {
+            self.sections.remove(&SectionPos {
+                x: pos.x,
+                y: bounds.min_section_y + i,
+                z: pos.z,
+            });
+        }
     }
 
     /// Block and sky light at a position (`None` if its section is not lit).
