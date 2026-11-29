@@ -393,3 +393,54 @@ fn storage_blob_round_trips_and_unlit_neighbors_are_errors() {
     let err = snapshot_from_world(&map, &light, SectionPos { x: 1, y: 3, z: 0 }, &props, true);
     assert!(matches!(err, Err(WorldLightError::NotLit(_))));
 }
+
+/// T1-26: removing a column by its sections' keys leaves exactly what the
+/// reference (a scan of every lit section) leaves.
+#[test]
+fn removing_a_column_by_key_matches_the_reference_scan() {
+    use light::{Nibbles, SectionLight};
+    let fill = || {
+        let mut w = WorldLight::new();
+        for x in -5..=5 {
+            for z in -5..=5 {
+                // Some sections unlit, as above the terrain.
+                for i in 0..BOUNDS.section_count as i32 {
+                    if (x + z + i).rem_euclid(5) == 0 {
+                        continue;
+                    }
+                    let level = ((x * 7 + z * 3 + i).rem_euclid(16)) as u8;
+                    w.insert(
+                        SectionPos { x, y: i, z },
+                        SectionLight {
+                            block: Nibbles::Single(level),
+                            sky: Nibbles::Single(15 - level),
+                        },
+                    );
+                }
+            }
+        }
+        w
+    };
+    let (mut by_key, mut reference) = (fill(), fill());
+    let gone = [
+        ColumnPos { x: 0, z: 0 },
+        ColumnPos { x: -5, z: 3 },
+        ColumnPos { x: 5, z: 5 },
+        // Not loaded at all.
+        ColumnPos { x: 40, z: -40 },
+    ];
+    for c in gone {
+        by_key.remove_column_in(c, BOUNDS);
+        reference.remove_column(c);
+    }
+    assert_eq!(by_key.len(), reference.len());
+    assert!(by_key.len() < fill().len());
+    for x in -6..=6 {
+        for z in -6..=6 {
+            for y in -1..=BOUNDS.section_count as i32 {
+                let p = SectionPos { x, y, z };
+                assert_eq!(by_key.get(p), reference.get(p), "{p:?}");
+            }
+        }
+    }
+}

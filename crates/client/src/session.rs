@@ -29,7 +29,7 @@ use netcode::input::{apply_fly_steps, corrected, intent, physics_input, state_ha
 use protocol::{Correction, InputDatagram, Intent};
 
 use crate::edit::{BatchSync, Editor, Placer, dig, pick, place};
-use crate::loading::{LoadConfig, Loader, Viewer};
+use crate::loading::{LoadConfig, Loader, LoaderCost, Viewer};
 use crate::others::{OtherEntity, Others};
 use crate::remote::{ConnectOptions, Focus, Remote, RemoteError, RemoteEvent};
 
@@ -123,6 +123,17 @@ pub struct UpdateCost {
     /// The autosave request, if it ran in this call (zero otherwise; the
     /// embedded server saves on its own thread).
     pub autosave: Duration,
+    /// Inside the loader tick (T1-26).
+    pub loader_detail: LoaderCost,
+}
+
+/// Where the last [`Session::fixed_tick`] spent its time (T1-26).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TickCost {
+    /// The player's physics step against the loaded map.
+    pub physics: Duration,
+    /// Prediction history and sending the input datagram.
+    pub send: Duration,
 }
 
 /// Intents repeated in each input datagram against loss.
@@ -240,6 +251,7 @@ pub struct Session {
     last_save: Instant,
     config: SessionConfig,
     cost: UpdateCost,
+    tick_cost: TickCost,
 }
 
 impl Session {
@@ -438,6 +450,7 @@ impl Session {
             last_save: Instant::now(),
             config,
             cost: UpdateCost::default(),
+            tick_cost: TickCost::default(),
         })
     }
 
@@ -838,6 +851,7 @@ impl Session {
                     pool,
                     Some(&mut source),
                 );
+                cost.loader_detail = self.loader.last_cost();
             }
         }
         let t1 = Instant::now();
@@ -911,9 +925,11 @@ impl Session {
     /// columns around it are ready (no falling through unloaded ground).
     pub fn fixed_tick(&mut self, input: &PlayerInput) {
         self.prev = self.body;
+        self.tick_cost = TickCost::default();
         if !self.is_playing() {
             return;
         }
+        let t0 = Instant::now();
         let world = MapBlocks {
             map: &self.map,
             swim: &self.swim,
@@ -935,6 +951,8 @@ impl Session {
                 &self.physics,
                 &world,
             );
+            let t1 = Instant::now();
+            self.tick_cost.physics = t1 - t0;
             i.state_hash = state_hash(&self.body, self.fly_speed);
             link.history.push_back(Predicted {
                 intent: i,
@@ -953,7 +971,14 @@ impl Session {
                 intents: link.recent.iter().copied().collect(),
             });
             link.tick = link.tick.wrapping_add(1);
+            self.tick_cost.send = t1.elapsed();
         }
+    }
+
+    /// Where the last [`Self::fixed_tick`] spent its time.
+    #[must_use]
+    pub fn last_tick_cost(&self) -> TickCost {
+        self.tick_cost
     }
 
     /// Whether the player is flying.

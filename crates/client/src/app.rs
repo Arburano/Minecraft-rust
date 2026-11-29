@@ -618,12 +618,17 @@ impl App {
                 game.acc = (game.acc + dt).min(TICK * 5);
                 while game.acc >= TICK {
                     // The flight toggle is a one-tick event.
+                    let ti = Instant::now();
                     let input = match &mut self.bench {
                         Some(b) => b.input(&mut game.session, game.playing_since),
                         None => game.keys.input(),
                     };
+                    self.cost.tick_input += ti.elapsed();
                     game.keys.toggle_fly = false;
                     game.session.fixed_tick(&input);
+                    let tc = game.session.last_tick_cost();
+                    self.cost.tick_physics += tc.physics;
+                    self.cost.tick_send += tc.send;
                     game.acc -= TICK;
                     self.cost.tick_count += 1;
                 }
@@ -729,6 +734,7 @@ impl App {
                 alpha,
             );
             self.cost.prepare = prepare_start.elapsed();
+            self.cost.prepare_detail = game.view.last_prepare_cost();
         }
         let encode_start = Instant::now();
         let clear = if self.game.is_some() {

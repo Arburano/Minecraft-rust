@@ -27,6 +27,10 @@ pub struct WorldView {
     boxes: BoxRenderer,
     box_list: Vec<BoxInstance>,
     visible: HashSet<IVec3>,
+    /// The loader's cave-culling visibility, re-keyed for `cave_visible`
+    /// (kept between frames so the copy does not allocate).
+    visibility: HashMap<IVec3, mesh::ChunkVisibility>,
+    prepare_cost: PrepareCost,
     upload_errors: u32,
     /// The camera of the last `prepare` (render graphs need it).
     last_camera: Option<CameraParams>,
@@ -34,6 +38,21 @@ pub struct WorldView {
 
 /// The most a shader pack's render targets may take (T1-22).
 const GRAPH_TARGET_BUDGET: u64 = 256 << 20;
+
+/// Where the last [`WorldView::prepare`] spent its time (T1-26).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PrepareCost {
+    /// Copying the loader's visibility for cave culling.
+    pub visibility: Duration,
+    /// Cave culling and the frustum (the visible mesh chunks).
+    pub cull: Duration,
+    /// Other players' boxes.
+    pub boxes: Duration,
+    /// The terrain renderer: draw lists, the light index and their uploads.
+    pub terrain: Duration,
+    /// Mesh chunks found visible.
+    pub visible: u32,
+}
 
 /// What one [`WorldView::sync`] uploaded and how long it took.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -88,6 +107,8 @@ impl WorldView {
             boxes: BoxRenderer::new(device, format),
             box_list: Vec::new(),
             visible: HashSet::new(),
+            visibility: HashMap::new(),
+            prepare_cost: PrepareCost::default(),
             upload_errors: 0,
             last_camera: None,
         }
@@ -254,24 +275,33 @@ impl WorldView {
             sky: SKY,
         };
         self.last_camera = Some(camera);
+        let mut cost = PrepareCost::default();
+        let t0 = Instant::now();
         let visible = if settings.cave_culling {
-            let vis: HashMap<IVec3, mesh::ChunkVisibility> = session
-                .loader()
-                .visibility()
-                .iter()
-                .map(|(m, v)| (IVec3::new(m.x, m.y, m.z), *v))
-                .collect();
+            self.visibility.clear();
+            self.visibility.extend(
+                session
+                    .loader()
+                    .visibility()
+                    .iter()
+                    .map(|(m, v)| (IVec3::new(m.x, m.y, m.z), *v)),
+            );
+            let t1 = Instant::now();
+            cost.visibility = t1 - t0;
             let frustum = Frustum::from_view_proj(view_proj);
             let cam = (eye / 32.0).floor().as_ivec3();
             let radius = (far / 32.0).ceil() as i32 + 1;
             self.visible.clear();
-            for c in cave_visible(cam, &vis, Some(&frustum), radius, 32.0) {
+            for c in cave_visible(cam, &self.visibility, Some(&frustum), radius, 32.0) {
                 self.visible.insert(c.div_euclid(IVec3::splat(2)));
             }
+            cost.cull = t1.elapsed();
+            cost.visible = self.visible.len() as u32;
             Some(&self.visible)
         } else {
             None
         };
+        let t2 = Instant::now();
         // Other players on a server, as boxes until models exist.
         self.box_list.clear();
         for o in session.others() {
@@ -297,7 +327,18 @@ impl WorldView {
             },
             &self.box_list,
         );
-        self.terrain.prepare(queue, &camera, visible)
+        let t3 = Instant::now();
+        cost.boxes = t3 - t2;
+        let stats = self.terrain.prepare(queue, &camera, visible);
+        cost.terrain = t3.elapsed();
+        self.prepare_cost = cost;
+        stats
+    }
+
+    /// Where the last [`Self::prepare`] spent its time.
+    #[must_use]
+    pub fn last_prepare_cost(&self) -> PrepareCost {
+        self.prepare_cost
     }
 
     /// Records the terrain into a pass with the renderer's depth format.

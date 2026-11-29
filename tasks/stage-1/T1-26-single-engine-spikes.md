@@ -1,6 +1,6 @@
 # T1-26. Single engine spikes left after T1-25
 
-- **Status:** todo
+- **Status:** in-progress (cloud part done 2026-11-29: counters, the unload fix; owner: laptop re-run)
 - **Depends on:** T1-25
 - **Owner:** agent (cloud) for the investigation and fixes; owner's laptop for the re-run
 
@@ -24,6 +24,18 @@ The full T1-25 laptop run ([full run](../../docs/research/t1-25-2026-11-28/full-
 - Finer counters inside the three phases: in `generation`, the columns inserted, meshes taken and jobs started; in `ticks`, physics against the collision cache and prediction; in `prepare`, buffer growth and reallocation. Written to `spikes-<time>.csv`, with no allocation per frame.
 - A fix for each spike that is engine work, with a before/after benchmark. A spike shown to be the OS preempting the thread is documented, not fixed.
 - A laptop re-run: `scripts\stage1_exit.ps1 -Mode fly -Runs 1` and one walk run.
+
+## Progress (2026-11-29)
+
+- Done (cloud): finer counters in `spikes-<time>.csv`, 18 columns after the existing ones:
+  - inside the loader (`LoaderCost`): `unload_ms`, `apply_ms`, `scan_ms`, `submit_ms`, `longest_submit_ms`, `applied`, `candidates`, `light_jobs`, `mesh_jobs`, `meshes_dropped`;
+  - inside the ticks: `tick_input_ms` (the route), `tick_physics_ms`, `tick_send_ms`;
+  - inside `prepare` (`PrepareCost`): `visibility_ms`, `cull_ms`, `boxes_ms`, `terrain_ms`, `visible`.
+- Done (cloud): `cargo run --release -p client --example update_route -- [seconds] [radius] [threshold_ms]` flies the bench route without a GPU and prints every frame whose main-thread work is over the threshold, split by these counters.
+- Found and fixed on the VM: unloading a row of 37 columns at 16 chunks took **8–13.7 ms** in one frame. `WorldLight::remove_column` scanned every lit section (≈ 33,000) once per column. `remove_column_in` removes the column's 24 sections by key; the scan stays as the reference, and a test compares them. Benchmark `light/world_light_unload_row` (VM, 2 runs): 3.5–4.7 ms → 22–23 µs per row. Route on the VM (180 s at 16 chunks, 1 run each): `update` max 13.7 → 7.6 ms, p99.9 6.7 → 2.3 ms, frames over 8 ms 6 → 0.
+- Not explained yet: the laptop's 51 ms `generation` frame had no columns unloaded, so this fix is not its cause. Neither the 31 ms tick nor the 32 ms `prepare` shows on the VM (tick max 1.05 ms). The laptop re-run with the new counters decides.
+- The cave-culling copy of the loader's visibility no longer allocates a new map every frame. `cave_visible` itself still allocates its queue and sets each frame; that is left as is until a counter shows it matters.
+- Next (owner's laptop): `powershell -File scripts\stage1_exit.ps1 -Mode fly -Runs 1` and `powershell -File scripts\stage1_exit.ps1 -Runs 1` (walk), on this branch or on `main` after the merge. Send the `spikes-*.csv` and `summary-*.txt`.
 
 ## Acceptance criteria
 
