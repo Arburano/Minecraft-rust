@@ -67,8 +67,31 @@ These numbers show the call overhead only. The real effect is on DX12 on the lap
 - The bench summary's GPU line now says `vsync` or `no vsync`.
 - The default stays vsync: that is what players get. The no-vsync run shows the engine's own cost on the GTX 1660 Ti.
 
-**Still open:**
+**Still open (at fix 1):**
 
 - the laptop re-run on the current `main` (the embedded server changes the update phase);
 - the Vega 10 `acquire` waits at 16 chunks (a GPU-load question for the High profile, not a stall);
 - the 7 `generation` spikes in the fly run (main-thread generation work around new columns), to look at after the re-run.
+
+## Closing (2026-11-29): full laptop run accepted
+
+**What was done:** the owner's laptop ran 6 × 30 min on `5c27641` (bare metal, ASUS TUF FX505DU; [full run](../docs/research/t1-25-2026-11-28/full-after-fix.md)).
+
+| Run | Frames > 33 ms | Max |
+| --- | --- | --- |
+| Vega 10 walk, 12 chunks (3 runs) | 9 / 0 / 8 | 581.8 / 27.3 / 520.6 ms |
+| GTX 1660 Ti walk, 12 chunks | 1 | 34.5 ms |
+| Vega 10 fly, 16 chunks | 1 (was 36–189) | 53.8 ms |
+| GTX 1660 Ti fly, 16 chunks | 5 (was 98) | 42.8 ms |
+
+`upload_light` is 0.00 ms in every run. Average FPS was 296–360, 1% low 131–197 and RAM 294–356 MiB, all within targets. `performance-budgets.md` (Frame spike) and the task file are updated.
+
+**What went wrong:** during the runs the power went out twice for a few seconds, and the laptop ran on battery. The grouped `submit` and `acquire` pauses of 100–565 ms on the Vega 10 coincide with this and are outside the engine. The owner accepted the run with them rather than repeat it.
+
+**Issues encountered:** three single engine spikes remain, one each per 30 min, moved to T1-26:
+
+- `generation` 51.1 ms (Vega 10 fly);
+- `ticks` 30.8 ms in one tick (Vega 10 walk #1);
+- `prepare` 31.6 ms with nothing uploaded (GTX 1660 Ti walk; possibly the OS preempting the thread).
+
+The `generation` 33.1 ms frame of walk #3 follows a 510 ms driver pause and is counted with it. The stage 1 exit decision (T1-20) can now use these numbers.

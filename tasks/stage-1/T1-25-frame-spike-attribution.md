@@ -2,7 +2,7 @@
 
 Numbered T1-25 because T1-21 … T1-24 are taken on the unmerged branch `ccr-1493f683-03fpg7` (render reference scene, render graph, mesher trait, modular base game).
 
-- **Status:** in-progress (cloud part 1 done: attribution and walking route; owner: laptop runs; then fixes)
+- **Status:** done (2026-11-29, owner accepted the full laptop run; remaining engine spikes → [T1-26](T1-26-single-engine-spikes.md))
 - **Depends on:** T1-15
 - **Owner:** agent (cloud) writes the instrumentation and fixes; owner's laptop runs the route
 
@@ -34,13 +34,14 @@ The stage 1 exit runs (T1-15, [review](../../docs/research/stage-1-exit-2026-11-
 - Done (cloud): `--no-vsync` and `scripts\stage1_exit.ps1 -NoVsync`; the summary names the present mode. The GTX 1660 Ti's ≈ 33 ms `present` is display pacing (switchable graphics), not engine work.
 - Next (owner's laptop): `scripts\stage1_exit.ps1 -Seconds 300 -Runs 1 -Mode fly` and `-Mode walk` on the current `main` (now with the embedded server, T2-08), with and without `-NoVsync`.
 - Done (laptop full run after fix 1, `5c27641`): 3 × 30 min `walk` + 1 × 30 min `fly` on Vega 10 and 1 × 30 min `walk` + 1 × 30 min `fly` on GTX 1660 Ti recorded in [t1-25-2026-11-28/full-after-fix.md](../../docs/research/t1-25-2026-11-28/full-after-fix.md). `upload_light` = 0.00 ms in all 6 runs; Vega 10 `walk` #2 had 0 spikes, `fly` dropped from 36–189 spikes to 1.
+- Owner decision (2026-11-29): the run is accepted. The power went out twice for a few seconds during the runs, so the laptop briefly ran on battery. The grouped driver pauses on the Vega 10 (`submit` and `acquire` 100–565 ms, frames 269333–270681 of walk #1 and 213820–213827 of walk #3) match those moments: the GPU and the CPU change power states. They are outside the engine. Three single engine spikes remain (`generation` 51 ms in fly, `ticks` 31 ms in walk #1, `prepare` 32 ms on the GTX 1660 Ti), one each per 30 min; they go to [T1-26](T1-26-single-engine-spikes.md).
 
 ## Acceptance criteria
 
 - [x] Every frame over 33 ms in a laptop run is attributed to a named phase, or shown to be outside the engine (time between frames with no engine phase over budget).
-- [ ] 3 × 30 min walking runs at 12 chunks on the Vega 10 with 0 frames over 33 ms, or the remaining spikes are explained and the decision goes to the owner.
+- [x] 3 × 30 min walking runs at 12 chunks on the Vega 10 with 0 frames over 33 ms, or the remaining spikes are explained and the decision goes to the owner (9, 0 and 8 frames; driver and power-state pauses during two power cuts, plus 1 engine spike; accepted by the owner 2026-11-29).
 - [x] The fly route at 16 chunks reported before and after.
-- [ ] `performance-budgets.md` Frame spike row updated.
+- [x] `performance-budgets.md` Frame spike row updated.
 
 ## Out of scope
 
