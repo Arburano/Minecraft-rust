@@ -254,3 +254,121 @@ fn configs_are_checked() {
         Some(ConfigError::Invalid(_))
     ));
 }
+
+/// T1-27 part 2: a mod that extends `worldgen:overworld` adds a biome and a
+/// tree kind to `overworld_plus` without copying its file; generation stays
+/// deterministic; a biome id used twice is refused with both mods named.
+#[test]
+fn a_mod_adds_a_biome_and_a_tree_kind_to_the_climate_generator() {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).expect("mkdir");
+        for e in std::fs::read_dir(from).expect("read_dir").flatten() {
+            let (p, t) = (e.path(), to.join(e.file_name()));
+            if p.is_dir() {
+                copy_dir(&p, &t);
+            } else {
+                std::fs::copy(&p, &t).expect("copy");
+            }
+        }
+    }
+    let root = std::env::temp_dir().join(format!("worldgen-merge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(&world::modset::source_tree().0, &root);
+    let add_mod = |id: &str, biome: &str| {
+        let dir = root.join(id);
+        std::fs::create_dir_all(dir.join("data/worldgen")).expect("mkdir");
+        std::fs::write(
+            dir.join("mod.toml"),
+            format!(
+                "[mod]\nid = \"{id}\"\nversion = \"0.1.0\"\nextends = [\"worldgen:overworld\"]\n\n\
+                 [dependencies]\noverworld_plus = \"^0.1\"\n"
+            ),
+        )
+        .expect("write");
+        std::fs::write(
+            dir.join("data/worldgen/overworld.toml"),
+            format!(
+                "[[biomes]]\nid = \"{biome}\"\nclimate = {{ humidity = [0.85, 1.0], temperature = [0.5, 1.0] }}\n\
+                 top = \"core:dirt\"\nfiller = \"core:dirt\"\nfiller_depth = 2\ntrees_per_column = 2.0\n\
+                 trees = [\"{id}_tree\"]\n\n\
+                 [[tree_kinds]]\nid = \"{id}_tree\"\nlog = \"core:oak_log\"\nleaves = \"overworld_plus:birch_leaves\"\n\
+                 min_trunk = 7\nmax_trunk = 9\n"
+            ),
+        )
+        .expect("write");
+    };
+    add_mod("swamp_test", "test_swamp");
+    let mods = world::ModSet::resolve(
+        "merge_test",
+        &["core", "movement", "overworld_plus", "swamp_test"],
+        &root,
+    )
+    .expect("build");
+    let reg = mods
+        .registry_builder()
+        .expect("blocks")
+        .build()
+        .expect("registry");
+    let slot = world::modset::worldgen_slot("overworld");
+    let src = mods
+        .read_slot(&slot, "worldgen/overworld.toml")
+        .expect("merged");
+    let config = WorldgenConfig::from_toml(&src, &reg).expect("valid merged config");
+    let ids: Vec<&str> = config.biomes.iter().map(|b| b.id.as_str()).collect();
+    let at = |id: &str| ids.iter().position(|b| *b == id).expect(id);
+    assert_eq!(
+        ids.last(),
+        Some(&"plains"),
+        "the catch-all stays last: {ids:?}"
+    );
+    assert_eq!(at("test_swamp"), at("plains") - 1, "{ids:?}");
+    assert_eq!(
+        config.tree_kinds.len(),
+        4,
+        "default, birch, spruce and the new one"
+    );
+    // Deterministic with the merged lists.
+    let pipeline = Pipeline::overworld();
+    let a = GenContext::new(5, config.clone(), WorldBounds::default());
+    let b = GenContext::new(5, config, WorldBounds::default());
+    for x in -2..2 {
+        for z in -2..2 {
+            let p = ColumnPos {
+                x: x * 40,
+                z: z * 40,
+            };
+            assert_eq!(
+                pipeline.generate(&a, p).hash(),
+                pipeline.generate(&b, p).hash()
+            );
+        }
+    }
+    // Without the extending mod the build reads the provider's lists only.
+    let plain = world::ModSet::resolve("plain", &["core", "movement", "overworld_plus"], &root)
+        .expect("build");
+    let src = plain
+        .read_slot(&slot, "worldgen/overworld.toml")
+        .expect("read");
+    let config = WorldgenConfig::from_toml(&src, &reg).expect("valid");
+    assert!(config.biomes.iter().all(|b| b.id != "test_swamp"));
+    // A second mod reusing the biome id is refused, naming both mods.
+    add_mod("swamp_copy", "test_swamp");
+    let both = world::ModSet::resolve(
+        "dup",
+        &[
+            "core",
+            "movement",
+            "overworld_plus",
+            "swamp_test",
+            "swamp_copy",
+        ],
+        &root,
+    )
+    .expect("build");
+    let e = both
+        .read_slot(&slot, "worldgen/overworld.toml")
+        .expect_err("duplicate biome")
+        .to_string();
+    assert!(e.contains("swamp_test") && e.contains("swamp_copy"), "{e}");
+    let _ = std::fs::remove_dir_all(&root);
+}

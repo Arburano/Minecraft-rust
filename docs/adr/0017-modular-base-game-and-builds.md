@@ -36,3 +36,7 @@ Status: Accepted (owner, 2026-11-27)
 - **Keep one `core` and switch features off with flags.** Everything is still installed and loaded; flags spread through the data and code; third-party builds cannot remove what they do not want.
 - **Rename all blocks into per-world namespaces now** (`overworld:grass_block`). Cleaner on paper, but breaks every saved world's ID table for no gain: the classic blocks are shared by every planned build.
 - **One mod per feature at a fine grain** (a mod per block family, per mob). Too many manifests and load-order edges for little saving; the unit of choice for a build is a concern (a world, mobs, movement), not a block.
+
+## Amendments
+
+- **2026-11-29 (owner, open question 23; T1-27).** Rule 3 gets a third way to combine data, *extended*: a provided file may declare lists other mods add to (`[merge]`), and mods that declare `extends = ["<slot>"]` add entries to them. Everything else in the file stays the provider's, and a key used by two mods is an error. A build file may also present the game: `title`, `accent`, `menu_background`, `default_world_name`. Client single-player worlds record the build that first opened them and refuse another. Details: `docs/modding/builds.md`.

@@ -39,6 +39,30 @@ pub struct WorldInfo {
     /// The player.
     #[serde(default)]
     pub player: PlayerSave,
+    /// The build that plays this world (T1-27); recorded the first time it
+    /// is opened. Absent in worlds from before builds were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+}
+
+impl WorldInfo {
+    /// Checks that `build` may open this world and records it the first
+    /// time. A world belongs to the build that first opened it: another
+    /// build would mix its generator and content into the saved terrain.
+    pub fn claim(&mut self, build: &str) -> Result<bool, String> {
+        match &self.build {
+            Some(b) if b != build => Err(format!(
+                "world \"{}\" belongs to the build \"{b}\"; this game runs \"{build}\" \
+                 (start the game with --build {b})",
+                self.name
+            )),
+            Some(_) => Ok(false),
+            None => {
+                self.build = Some(build.to_owned());
+                Ok(true)
+            }
+        }
+    }
 }
 
 /// Errors of world management.
@@ -134,6 +158,7 @@ pub fn create(root: &Path, name: &str, seed: u64) -> Result<PathBuf, WorldsError
         created: t,
         last_played: t,
         player: PlayerSave::default(),
+        build: None,
     }
     .save(&dir)?;
     Ok(dir)
@@ -189,6 +214,31 @@ mod tests {
         assert_eq!(list(&root).len(), 1);
         assert_eq!(seed_from_text("42"), 42);
         assert_eq!(seed_from_text("hello"), seed_from_text("hello"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_world_belongs_to_the_build_that_first_opened_it() {
+        let root = std::env::temp_dir().join(format!("client-worlds-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = create(&root, "Old", 1).expect("create");
+        let mut info = WorldInfo::load(&dir).expect("load");
+        assert_eq!(info.build, None, "older worlds have no build");
+        assert!(
+            !std::fs::read_to_string(dir.join("world.toml"))
+                .expect("read")
+                .contains("build")
+        );
+        assert_eq!(info.claim("classic_plus"), Ok(true));
+        info.save(&dir).expect("save");
+        let mut info = WorldInfo::load(&dir).expect("load");
+        assert_eq!(info.build.as_deref(), Some("classic_plus"));
+        assert_eq!(info.claim("classic_plus"), Ok(false));
+        let e = info.claim("classic").expect_err("another build");
+        assert!(
+            e.contains("classic_plus") && e.contains("--build classic_plus"),
+            "{e}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -1,6 +1,6 @@
 # T1-27. Build presentation and merged data lists
 
-- **Status:** todo
+- **Status:** done (2026-11-29; open question 23 decided: yes)
 - **Depends on:** T1-24, T1-17 part 1; part 2 waits for [open question 23](../../docs/open-questions.md)
 - **Owner:** agent (cloud)
 
@@ -33,8 +33,10 @@ Two ideas from the [VoxelCore review](../../docs/research/voxelcore-review-2026-
 
 ## Acceptance criteria
 
-- [ ] Part 1: two builds show different titles and menu looks; a world reopens with its build; tests for parsing and defaults.
-- [ ] Part 2: a test mod adds a biome to `overworld_plus` without copying its file; a duplicate id is a clear error; generation stays deterministic (T1-03 tests).
+- [x] Part 1: two builds show different titles and menu looks (`classic_plus` and `classic_agile` set a title and an accent; the owner checks the look); a world reopens with its build; tests for parsing and defaults.
+- [x] Part 2: a test mod adds a biome to `overworld_plus` without copying its file; a duplicate id is a clear error; generation stays deterministic (T1-03 tests).
+
+Report: [t1-27](../../task-reports/t1-27-build-presentation-and-merged-data.md).
 
 ## Out of scope
 
