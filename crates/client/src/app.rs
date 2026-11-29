@@ -636,6 +636,11 @@ impl App {
             }
         }
         if let Some(e) = failed {
+            if let Some(b) = &mut self.bench {
+                b.abort(format!("the world stopped: {e}"));
+                self.finish_bench(event_loop);
+                return;
+            }
             self.close_world();
             self.menu.message = Some(format!("The world stopped: {e}"));
         }
@@ -1271,7 +1276,19 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // A bench run must end even when no frame is drawn (T1-26).
+        let stop = match &mut self.bench {
+            Some(b) => b.watchdog(
+                self.game.as_ref().map(|g| &g.session),
+                self.game.as_ref().and_then(|g| g.playing_since),
+            ),
+            None => false,
+        };
+        if stop {
+            self.finish_bench(event_loop);
+            return;
+        }
         if let Some(w) = &self.window {
             w.request_redraw();
         }

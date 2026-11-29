@@ -6,7 +6,11 @@
 //! frame whose main-thread work went over the threshold, split by the T1-26
 //! counters, so the loader's and the tick's own spikes show on any machine.
 //!
-//! `cargo run --release -p client --example update_route -- [seconds] [radius] [threshold_ms]`
+//! `cargo run --release -p client --example update_route -- [seconds] [radius] [threshold_ms] [fly|walk]`
+//!
+//! `walk` sprints on the ground like the bench's walk route (jump when
+//! blocked, turn 90° when stuck) and prints a line every 30 s with whether
+//! the player is playing, to look for runs that stop making progress.
 
 use std::time::{Duration, Instant};
 
@@ -28,6 +32,10 @@ fn main() {
     let seconds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(120);
     let radius: i32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(16);
     let threshold: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8.0);
+    let walk = args.next().as_deref() == Some("walk");
+    let mut stuck = Stuck::default();
+    let mut last_line = Instant::now();
+    let mut not_playing = Duration::ZERO;
 
     let root = std::env::temp_dir().join(format!("update-route-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -62,11 +70,32 @@ fn main() {
         };
         let mut tick_time = Duration::ZERO;
         while Instant::now() >= next_tick {
-            let input = route_input(&mut s, since, &mut fly_requested, &mut segment);
+            let input = if walk {
+                walk_input(&mut s, since, &mut stuck)
+            } else {
+                route_input(&mut s, since, &mut fly_requested, &mut segment)
+            };
             let t = Instant::now();
             s.fixed_tick(&input);
             tick_time += t.elapsed();
             next_tick += TICK;
+        }
+        if !s.is_playing() {
+            not_playing += FRAME;
+        }
+        if walk && last_line.elapsed() >= Duration::from_secs(30) {
+            last_line = Instant::now();
+            let p = s.player().pos;
+            println!(
+                "{:>4} s: playing {}, terrain loading {}, at {:.0} {:.0} {:.0}, not playing so far ≈ {:.1} s",
+                since.elapsed().as_secs(),
+                s.is_playing(),
+                s.terrain_loading(),
+                p.x,
+                p.y,
+                p.z,
+                not_playing.as_secs_f64()
+            );
         }
         let measuring = since.elapsed() >= WARMUP;
         if measuring {
@@ -168,6 +197,38 @@ fn route_input(
         forward: 1.0,
         jump: p.y < target,
         descend: p.y > target + 4.0,
+        ..PlayerInput::default()
+    }
+}
+
+#[derive(Default)]
+struct Stuck {
+    ticks: u32,
+    from: Option<[f64; 2]>,
+}
+
+/// The bench's walk route: sprint forward, jump when blocked or in water,
+/// turn 90° after 3 s with less than 2 blocks of progress.
+fn walk_input(s: &mut Session, since: Instant, stuck: &mut Stuck) -> PlayerInput {
+    if since.elapsed() < Duration::from_secs(5) {
+        return PlayerInput::default();
+    }
+    let body = *s.player();
+    let p = [body.pos.x, body.pos.z];
+    let from = *stuck.from.get_or_insert(p);
+    stuck.ticks += 1;
+    if stuck.ticks >= 60 {
+        if (p[0] - from[0]).hypot(p[1] - from[1]) < 2.0 {
+            s.look(std::f64::consts::FRAC_PI_2, 0.0);
+        }
+        stuck.ticks = 0;
+        stuck.from = Some(p);
+    }
+    let blocked = body.on_ground && body.vel.x.hypot(body.vel.z) < 0.1;
+    PlayerInput {
+        forward: 1.0,
+        sprint: true,
+        jump: body.in_fluid || blocked,
         ..PlayerInput::default()
     }
 }
