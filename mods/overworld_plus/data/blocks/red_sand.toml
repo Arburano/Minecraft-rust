@@ -1,0 +1,6 @@
+id = "overworld_plus:red_sand"
+model = "core:models/cube_all"
+textures = { all = "minecraft:block/red_sand" }   # fallback: core:fallback/red_sand
+hardness = 0.5
+tool = "shovel"
+opaque = true

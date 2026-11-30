@@ -50,10 +50,26 @@ A **landscape engine** decides the shape of the land: height and biome of every 
 - **Tree kinds:** `[trees]` is the default kind (`"default"`); `[[tree_kinds]]` add named kinds with their own log, leaves, trunk heights and crown `shape` (`round` like oak and birch, `cone` like spruce); a biome lists the kinds that grow in it (`trees = ["spruce"]`), one picked per tree. Crowns stay within a radius of 2, so the cross-border rule below still holds (tested per kind).
 - **Determinism:** both engines are pure functions of `(seed, position)`; the classic engine's output is bit-identical to before engines existed (the server determinism golden hash is unchanged).
 - **A world keeps its generator:** `server.toml` records `<module>:<engine>` (e.g. `overworld:classic`); a build with a different overworld generator refuses to open the world, because new terrain would not fit the saved terrain at the borders.
-- **Speed** (cloud VM, 4 vCPU Xeon 2.1 GHz, one criterion run): a full column with all stages 0.35 ms (`classic`) / 0.37 ms (`climate`); the 2D surface pass for 256 block columns 16 µs / 58 µs; 64 columns on 4 threads 6.5 / 7.5 ms. Both stay under the 1 ms per column budget.
+- **Speed** (cloud VM, 4 vCPU Xeon 2.1 GHz, one criterion run): a full column with all stages 0.35 ms (`classic`) / 0.37 ms (`climate`); the 2D surface pass for 256 block columns 16 µs / 58 µs; 64 columns on 4 threads 6.5 / 7.5 ms. Both stay under the 1 ms per column budget. After T1-17 part 2 (same VM, 2026-11-30): `climate` all stages 0.46–0.48 ms with rivers, tunnels and frayed borders (0.50 ms before them in the same session), surface pass 102–105 µs (73 µs before); `classic` 0.27 ms.
 - **Slot and feature (T1-18):** the overworld generator is the `worldgen:overworld` slot; exactly one mod of a build fills it (`provides`). The built-in stages sit behind the `builtin-overworld` cargo feature of `worldgen` (on by default; CI checks the crate without it), so a build with its own generator can leave them out once mods can register stages (stage 3).
 - **Adding an engine** (until mods can register stages through the WIT API in stage 3): a new `Engine` variant in `worldgen::config` with its data table, a branch in `GenContext::surface`, determinism, continuity and cross-border tests, and a module that selects it. Planned ideas: `flat` for test builds, `islands` (archipelagos), a fantasy engine with tall mountain ranges, an `amplified`-style one. Caves, rivers and structures per engine come as stages.
-- Not yet: biome blending of surface blocks (borders between biome tops are sharp), rivers, more cave types, ground cover (grass, flowers: needs block models), animals per biome (the `mobs` module, stage 4: biomes will get spawn lists).
+- **Rivers (T1-17 part 2, `[climate.rivers]`):**
+  - Where a river noise crosses zero, the land is cut into a valley with banks above the beach line and a channel down to `depth` blocks under the sea level; the sea fill makes it water.
+  - The river noise is SuperSimplex read at a meandering, warped position. Perlin's few gradient directions drew straight river lines along cell diagonals.
+  - Rivers stay out of the sea and fade towards high land by the land's smooth "potential" height (continentalness and erosion without the ridge detail), so the fade never makes a cliff on a mountain's flank.
+  - The deeper a cut, the wider its valley, so valley sides stay walkable: neighbors differ by at most 4 blocks near rivers, checked block by block over 1,024 × 1,024 blocks.
+  - In foothills the cut gets shallower, leaving a dry valley. Only a channel under the sea level reports river strength for biomes, so the `river` biome (`climate = { river = [...] }`) always lines water.
+  - The climate (temperature cooling with height) follows the land before the cut, so valleys do not turn into warmer biomes.
+- **Spaghetti caves (`[caves] spaghetti`):** tunnels where two more 3D noises are both near zero, on the same 4-block grid as the caverns. The cave stage now interpolates x and z once per grid level and block column, which made it faster for both engines (the arithmetic is unchanged, so classic worlds stay bit-identical).
+- **Frayed biome borders (`blend`, 0–8 blocks):**
+  - Each block column chooses its biome from its climate nudged by a per-block hash: about one block's change of temperature, humidity and continentalness, and `blend` blocks of height, per block of `blend`.
+  - Within a few blocks of a border, the surface blocks and trees therefore dither between both biomes.
+  - It is a pure function of the position, so trees across column borders stay exact. It costs no extra noise.
+  - Heights never change.
+  - Where the climate changes very slowly (a flat temperature gradient), the dithered strip is wider.
+- `overworld_plus` adds the biomes `river`, `badlands` (new blocks `overworld_plus:red_sand` and `overworld_plus:terracotta`), `savanna` and `swamp`.
+- `cargo run --release -p worldgen --example map_preview -- out.bmp [seed] [radius] classic_plus` draws a top-down map; `--example steep_probe` finds the steepest step.
+- Not yet: ground cover (grass, flowers: needs block models), animals per biome (the `mobs` module, stage 4: biomes will get spawn lists), water above the sea level (lakes and rivers in highlands), aquifers.
 
 ## Implementation (T1-03)
 

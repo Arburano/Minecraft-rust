@@ -777,6 +777,44 @@ pub fn source_build(id: &str) -> Result<ModSet, ModSetError> {
 /// The default build's id.
 pub const DEFAULT_BUILD: &str = "classic";
 
+/// The builds a game can offer (T1-17: the build choice when creating a
+/// world): `(id, name)` of every readable `builds/*.toml` next to the mods
+/// folder and in the source tree, by id, the first found winning.
+#[must_use]
+pub fn list_builds(mods_root: Option<&Path>) -> Vec<(String, String)> {
+    let (tree_mods, tree_builds) = source_tree();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let mods = mods_root.map(Path::to_path_buf).unwrap_or_else(|| {
+        exe_dir
+            .as_ref()
+            .map(|d| d.join("mods"))
+            .filter(|d| d.is_dir())
+            .unwrap_or(tree_mods)
+    });
+    let dirs = [mods.parent().map(|p| p.join("builds")), Some(tree_builds)];
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for dir in dirs.into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().is_none_or(|x| x != "toml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Ok(m) = toml::from_str::<BuildManifest>(&text) {
+                out.entry(m.build.id).or_insert(m.build.name);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Finds and resolves a build for a binary (`server`, `client`, `bots`).
 ///
 /// - `build`: a build id (`classic`) or a path to a build file (`*.toml`);
@@ -1035,6 +1073,10 @@ mod tests {
         }
         let classic = source_build(DEFAULT_BUILD).expect("classic");
         assert!(classic.contains("core") && classic.contains("overworld"));
+        let listed = list_builds(None);
+        for id in ["classic", "classic_plus", "classic_agile"] {
+            assert!(listed.iter().any(|(b, _)| b == id), "{id} in {listed:?}");
+        }
         assert!(classic.find("worldgen/overworld.toml").is_some());
         assert!(classic.find("movement/profile.toml").is_some());
         assert!(classic.require_slot(MOVEMENT_SLOT).is_ok());

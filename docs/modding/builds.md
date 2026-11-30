@@ -31,7 +31,7 @@ menu_background = "menu/background.png"   # a PNG under one of the build's mods'
 default_world_name = "New factory" # the name a new world gets
 ```
 
-The fields are checked when the build is read: a title of 1–64 characters, a `#rrggbb` color, a `.png` that a mod of the build has. A world records the build that first opens it (`build` in `world.toml`); another build refuses it and names the right one, because its generator and content would mix into the saved terrain. Worlds from before T1-27 take the build of the first game that opens them.
+The fields are checked when the build is read: a title of 1–64 characters, a `#rrggbb` color, a `.png` that a mod of the build has. A world records its build (`build` in `world.toml`): the one chosen on the world creation screen (T1-17), or, for a world from before T1-27, the build of the first game that opens it. The client always opens a world with its own build, whatever build the game started with, so its generator and content never mix with another build's; a build that is not installed is a clear error naming it.
 
 Running a build:
 

@@ -84,11 +84,27 @@ struct RawClimate {
     inland: [f64; 2],
     #[serde(default)]
     height_cooling: f64,
+    #[serde(default)]
+    rivers: Option<RawRivers>,
+    /// Biome border jitter radius in blocks (0: sharp borders).
+    #[serde(default)]
+    blend: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRivers {
+    scale: f64,
+    width: f64,
+    valley: f64,
+    depth: f64,
+    max_height: i32,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawRanges {
+    river: Option<[f64; 2]>,
     temperature: Option<[f64; 2]>,
     humidity: Option<[f64; 2]>,
     continentalness: Option<[f64; 2]>,
@@ -128,6 +144,15 @@ struct RawCaves {
     scale: f64,
     min_y: i32,
     max_below_surface: i32,
+    #[serde(default)]
+    spaghetti: Option<RawSpaghetti>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSpaghetti {
+    scale: f64,
+    radius: f64,
 }
 
 #[derive(Deserialize)]
@@ -247,12 +272,37 @@ pub struct Climate {
     pub inland: [f64; 2],
     /// Temperature drop per block above the sea level (snowy peaks).
     pub height_cooling: f64,
+    /// River valleys, if any.
+    pub rivers: Option<Rivers>,
+    /// Biome border jitter radius in blocks: a block column takes its
+    /// surface blocks and trees from the biome at a nearby point, so borders
+    /// fray instead of following the noise contour (0: sharp).
+    pub blend: i32,
+}
+
+/// River valleys of the `climate` engine: where a river noise crosses zero
+/// the land is cut down to a bed under the sea level, which the sea fill
+/// turns into water.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rivers {
+    /// Frequency of the river noise (lower: longer, fewer rivers).
+    pub scale: f64,
+    /// Half-width of the water channel, in noise units.
+    pub width: f64,
+    /// The valley around the channel, as a multiple of `width`.
+    pub valley: f64,
+    /// Bed depth under the sea level at the center, in blocks.
+    pub depth: f64,
+    /// No rivers on land higher than this (mountains keep their slopes).
+    pub max_height: i32,
 }
 
 /// Climate ranges a biome occupies (`climate` engine); the first biome in file
 /// order whose ranges all hold is chosen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClimateRange {
+    /// River strength 0..1 (1 in the channel, 0 away from rivers).
+    pub river: [f64; 2],
     /// Temperature 0..1 (after height cooling).
     pub temperature: [f64; 2],
     /// Humidity 0..1.
@@ -268,13 +318,15 @@ impl ClimateRange {
     #[must_use]
     pub fn contains(
         &self,
+        river: f64,
         temperature: f64,
         humidity: f64,
         continentalness: f64,
         height: i32,
     ) -> bool {
         let inside = |r: [f64; 2], v: f64| r[0] <= v && v <= r[1];
-        inside(self.temperature, temperature)
+        inside(self.river, river)
+            && inside(self.temperature, temperature)
             && inside(self.humidity, humidity)
             && inside(self.continentalness, continentalness)
             && self.height[0] <= height
@@ -288,7 +340,7 @@ pub enum Engine {
     /// One hills noise; biomes by temperature (`max_temperature`).
     Classic,
     /// Multi-noise climate shaping; biomes by [`ClimateRange`].
-    Climate(Climate),
+    Climate(Box<Climate>),
 }
 
 impl Engine {
@@ -332,6 +384,17 @@ pub struct Caves {
     pub min_y: i32,
     /// Keep this many blocks under the surface intact.
     pub max_below_surface: i32,
+    /// Winding tunnels, if any.
+    pub spaghetti: Option<Spaghetti>,
+}
+
+/// Spaghetti caves: tunnels where two 3D noises are both near zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spaghetti {
+    /// Noise frequency (lower: longer tunnels).
+    pub scale: f64,
+    /// Tunnel radius in noise units.
+    pub radius: f64,
 }
 
 /// A biome: surface blocks and decoration density.
@@ -474,7 +537,7 @@ impl WorldgenConfig {
                     "[climate] is only for engine = \"climate\"".into(),
                 ));
             }
-            ("climate", Some(c)) => Engine::Climate(Climate {
+            ("climate", Some(c)) => Engine::Climate(Box::new(Climate {
                 continentalness_scale: c.continentalness_scale,
                 erosion_scale: c.erosion_scale,
                 ridge_scale: c.ridge_scale,
@@ -487,7 +550,30 @@ impl WorldgenConfig {
                 ridges: Spline::new("ridges", c.ridges)?,
                 inland: c.inland,
                 height_cooling: c.height_cooling,
-            }),
+                rivers: match c.rivers {
+                    None => None,
+                    Some(r) => {
+                        if !(r.scale > 0.0 && r.width > 0.0 && r.valley >= 1.0 && r.depth >= 0.0) {
+                            return Err(ConfigError::Invalid(
+                                "climate.rivers: scale and width > 0, valley >= 1, depth >= 0"
+                                    .into(),
+                            ));
+                        }
+                        Some(Rivers {
+                            scale: r.scale,
+                            width: r.width,
+                            valley: r.valley,
+                            depth: r.depth,
+                            max_height: r.max_height,
+                        })
+                    }
+                },
+                blend: if (0..=8).contains(&c.blend) {
+                    c.blend
+                } else {
+                    return Err(ConfigError::Invalid("climate.blend: 0..=8 blocks".into()));
+                },
+            })),
             ("climate", None) => {
                 return Err(ConfigError::Invalid(
                     "engine = \"climate\" needs a [climate] table".into(),
@@ -506,6 +592,7 @@ impl WorldgenConfig {
             .map(|b| {
                 let climate = match (&b.climate, climate_engine) {
                     (Some(r), true) => Some(ClimateRange {
+                        river: r.river.unwrap_or([f64::MIN, f64::MAX]),
                         temperature: r.temperature.unwrap_or([f64::MIN, f64::MAX]),
                         humidity: r.humidity.unwrap_or([f64::MIN, f64::MAX]),
                         continentalness: r.continentalness.unwrap_or([f64::MIN, f64::MAX]),
@@ -565,6 +652,20 @@ impl WorldgenConfig {
                 scale: raw.caves.scale,
                 min_y: raw.caves.min_y,
                 max_below_surface: raw.caves.max_below_surface,
+                spaghetti: match raw.caves.spaghetti {
+                    None => None,
+                    Some(sp) if sp.scale > 0.0 && sp.radius > 0.0 && sp.radius < 1.0 => {
+                        Some(Spaghetti {
+                            scale: sp.scale,
+                            radius: sp.radius,
+                        })
+                    }
+                    Some(_) => {
+                        return Err(ConfigError::Invalid(
+                            "caves.spaghetti: scale > 0, 0 < radius < 1".into(),
+                        ));
+                    }
+                },
             },
             biomes,
             beach: id(&raw.beach.block)?,
@@ -609,15 +710,17 @@ mod tests {
     #[test]
     fn climate_ranges_are_inclusive() {
         let r = ClimateRange {
+            river: [f64::MIN, 0.5],
             temperature: [0.2, 0.4],
             humidity: [f64::MIN, f64::MAX],
             continentalness: [-1.0, 0.0],
             height: [60, 100],
         };
-        assert!(r.contains(0.2, 0.9, -1.0, 60));
-        assert!(r.contains(0.4, 0.0, 0.0, 100));
-        assert!(!r.contains(0.41, 0.5, -0.5, 80));
-        assert!(!r.contains(0.3, 0.5, 0.1, 80));
-        assert!(!r.contains(0.3, 0.5, -0.5, 101));
+        assert!(r.contains(0.0, 0.2, 0.9, -1.0, 60));
+        assert!(r.contains(0.5, 0.4, 0.0, 0.0, 100));
+        assert!(!r.contains(0.0, 0.41, 0.5, -0.5, 80));
+        assert!(!r.contains(0.0, 0.3, 0.5, 0.1, 80));
+        assert!(!r.contains(0.0, 0.3, 0.5, -0.5, 101));
+        assert!(!r.contains(0.6, 0.3, 0.5, -0.5, 80), "river range");
     }
 }

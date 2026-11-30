@@ -90,38 +90,72 @@ impl Stage for CaveCarver {
         // Noise at grid corners: 5 x ny x 5.
         let (bx, bz) = (col.pos.x * 16, col.pos.z * 16);
         let mut grid = vec![0.0f64; 5 * ny * 5];
+        // Spaghetti tunnels: two more noises on the same grid (T1-17 part 2).
+        let mut tunnels = if c.spaghetti.is_some() {
+            vec![[0.0f64; 2]; 5 * ny * 5]
+        } else {
+            Vec::new()
+        };
         for gy in 0..ny {
             for gz in 0..5 {
                 for gx in 0..5 {
-                    let p = [
-                        f64::from(bx + gx as i32 * CELL) * c.scale,
-                        f64::from(y0 + gy as i32 * CELL) * c.scale * 1.6,
-                        f64::from(bz + gz as i32 * CELL) * c.scale,
-                    ];
-                    grid[(gy * 5 + gz) * 5 + gx] = ctx.caves.get(p);
+                    let (wx, wy, wz) = (
+                        f64::from(bx + gx as i32 * CELL),
+                        f64::from(y0 + gy as i32 * CELL),
+                        f64::from(bz + gz as i32 * CELL),
+                    );
+                    let p = [wx * c.scale, wy * c.scale * 1.6, wz * c.scale];
+                    let i = (gy * 5 + gz) * 5 + gx;
+                    grid[i] = ctx.caves.get(p);
+                    if let Some(sp) = &c.spaghetti {
+                        // Flatter vertically: tunnels run mostly sideways.
+                        let q = [wx * sp.scale, wy * sp.scale * 1.8, wz * sp.scale];
+                        tunnels[i] = [ctx.tunnels[0].get(q), ctx.tunnels[1].get(q)];
+                    }
                 }
             }
         }
         let at = |gx: usize, gy: usize, gz: usize| grid[(gy * 5 + gz) * 5 + gx];
+        let tunnel = |gx: usize, gy: usize, gz: usize, k: usize| tunnels[(gy * 5 + gz) * 5 + gx][k];
+        let radius2 = c.spaghetti.map_or(0.0, |sp| sp.radius * sp.radius);
         let fluid = ctx.config.terrain.fluid;
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        // Per block column: the x/z interpolation at every grid level once
+        // (the same arithmetic as per block, so the result is unchanged).
+        let mut planes = vec![0.0f64; ny];
+        let mut tplanes = vec![[0.0f64; 2]; if radius2 > 0.0 { ny } else { 0 }];
         for z in 0..16 {
             for x in 0..16 {
                 let limit = col.surface[z * 16 + x].height - c.max_below_surface;
                 let (gx, fx) = (x / 4, (x % 4) as f64 / 4.0);
                 let (gz, fz) = (z / 4, (z % 4) as f64 / 4.0);
+                for (gy, p) in planes.iter_mut().enumerate() {
+                    *p = lerp(
+                        lerp(at(gx, gy, gz), at(gx + 1, gy, gz), fx),
+                        lerp(at(gx, gy, gz + 1), at(gx + 1, gy, gz + 1), fx),
+                        fz,
+                    );
+                }
+                for (gy, p) in tplanes.iter_mut().enumerate() {
+                    for (k, v) in p.iter_mut().enumerate() {
+                        *v = lerp(
+                            lerp(tunnel(gx, gy, gz, k), tunnel(gx + 1, gy, gz, k), fx),
+                            lerp(tunnel(gx, gy, gz + 1, k), tunnel(gx + 1, gy, gz + 1, k), fx),
+                            fz,
+                        );
+                    }
+                }
                 for y in y0.max(c.min_y)..limit.min(y1 + 1) {
                     let gy = ((y - y0) / CELL) as usize;
                     let fy = f64::from((y - y0) % CELL) / f64::from(CELL);
-                    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-                    let plane = |gy: usize| {
-                        lerp(
-                            lerp(at(gx, gy, gz), at(gx + 1, gy, gz), fx),
-                            lerp(at(gx, gy, gz + 1), at(gx + 1, gy, gz + 1), fx),
-                            fz,
-                        )
-                    };
-                    let n = lerp(plane(gy), plane(gy + 1), fy);
-                    if n.abs() > c.threshold && col.get(x, y, z) != fluid {
+                    let n = lerp(planes[gy], planes[gy + 1], fy);
+                    let mut carve = n.abs() > c.threshold;
+                    if !carve && radius2 > 0.0 {
+                        let a = lerp(tplanes[gy][0], tplanes[gy + 1][0], fy);
+                        let b = lerp(tplanes[gy][1], tplanes[gy + 1][1], fy);
+                        carve = a * a + b * b < radius2;
+                    }
+                    if carve && col.get(x, y, z) != fluid {
                         col.set(x, y, z, c.air);
                     }
                 }

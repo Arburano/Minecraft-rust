@@ -372,3 +372,91 @@ fn a_mod_adds_a_biome_and_a_tree_kind_to_the_climate_generator() {
     assert!(e.contains("swamp_test") && e.contains("swamp_copy"), "{e}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// T1-17 part 2: rivers cut water channels into land and the `river` biome
+/// lines them; spaghetti tunnels add caves; frayed borders change some
+/// border columns and nothing far from a border.
+#[test]
+fn rivers_tunnels_and_frayed_borders() {
+    let reg = registry();
+    let ctx = context(&reg, 2026);
+    let sea = ctx.config.sea_level;
+    let river_biome = ctx
+        .config
+        .biomes
+        .iter()
+        .position(|b| b.id == "river")
+        .expect("river biome") as u8;
+    let (mut channels, mut lined) = (0, 0);
+    for gz in -100..100 {
+        for gx in -100..100 {
+            let (x, z) = (gx * 24, gz * 24);
+            let (h, k) = ctx.climate(x, z);
+            if k.river >= 0.5 && k.continentalness > 0.0 {
+                assert!(h < sea, "a river channel at {x},{z} is dry: height {h}");
+                channels += 1;
+                lined += usize::from(ctx.surface(x, z).biome == river_biome);
+            }
+        }
+    }
+    assert!(channels > 20, "only {channels} river channel samples");
+    assert_eq!(lined, channels, "every channel is the river biome");
+
+    // Tunnels: the same columns with and without spaghetti.
+    let air_under = |src: &str| {
+        let cfg = WorldgenConfig::from_toml(src, &reg).expect("config");
+        assert!(cfg.caves.spaghetti.is_some() == src.contains("spaghetti ="));
+        let c = GenContext::new(7, cfg, WorldBounds::default());
+        let p = Pipeline::overworld();
+        let mut air = 0;
+        for x in 0..4 {
+            for z in 0..4 {
+                let col = p.generate(&c, ColumnPos { x: x * 3, z: z * 3 });
+                for y in -60..30 {
+                    for (bx, bz) in [(3, 3), (8, 8), (12, 4)] {
+                        air += usize::from(col.get(bx, y, bz) == BlockStateId::AIR);
+                    }
+                }
+            }
+        }
+        air
+    };
+    let src = source();
+    let without: String = src
+        .lines()
+        .filter(|l| !l.starts_with("spaghetti ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (with, plain) = (air_under(&src), air_under(&without));
+    assert!(
+        with > plain,
+        "tunnels add caves: {with} vs {plain} air blocks"
+    );
+
+    // Frayed borders: with `blend = 0` the biome map has clean contours.
+    let sharp_src = src.replace("blend = 3", "blend = 0");
+    assert_ne!(sharp_src, src);
+    let sharp = GenContext::new(
+        2026,
+        WorldgenConfig::from_toml(&sharp_src, &reg).expect("config"),
+        WorldBounds::default(),
+    );
+    let (mut differ, mut far_differ) = (0, 0);
+    for z in 0..400 {
+        for x in 0..400 {
+            let (a, b) = (ctx.surface(x, z), sharp.surface(x, z));
+            assert_eq!(a.height, b.height, "blending never moves the ground");
+            if a.biome != b.biome {
+                differ += 1;
+                // A frayed column has the other biome within a few blocks.
+                let near = (-12..=12).any(|d| {
+                    sharp.surface(x + d, z).biome == a.biome
+                        || sharp.surface(x, z + d).biome == a.biome
+                });
+                far_differ += usize::from(!near);
+            }
+        }
+    }
+    assert!(differ > 0, "borders fray");
+    assert_eq!(far_differ, 0, "fraying stays near borders");
+}

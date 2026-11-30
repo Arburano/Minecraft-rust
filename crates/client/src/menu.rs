@@ -77,6 +77,9 @@ pub struct Menu {
     add_address: String,
     lan: Option<client::lan::LanListener>,
     look: Look,
+    /// Builds a new world can be made with (`id`, name), and the choice.
+    builds: Vec<(String, String)>,
+    new_build: String,
 }
 
 /// How the build wants the menu to look (T1-27).
@@ -147,6 +150,12 @@ impl Menu {
         }
     }
 
+    /// The builds offered for new worlds, `default` chosen first (T1-17).
+    pub fn set_builds(&mut self, builds: Vec<(String, String)>, default: &str) {
+        self.builds = builds;
+        default.clone_into(&mut self.new_build);
+    }
+
     /// The title the build gives the game.
     #[must_use]
     pub fn title(&self) -> &str {
@@ -178,6 +187,8 @@ impl Menu {
             add_address: String::new(),
             lan: None,
             look: Look::default(),
+            builds: Vec::new(),
+            new_build: String::new(),
         }
     }
 
@@ -476,10 +487,35 @@ impl Menu {
             ui.label("Seed (empty = random)");
             ui.text_edit_singleline(&mut self.new_seed);
             ui.end_row();
+            if self.builds.len() > 1 {
+                // The world keeps this build (its generator and content).
+                ui.label("Build");
+                let shown = self
+                    .builds
+                    .iter()
+                    .find(|(id, _)| *id == self.new_build)
+                    .map_or(self.new_build.clone(), |(_, name)| name.clone());
+                egui::ComboBox::from_id_salt("new_world_build")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &self.builds {
+                            ui.selectable_value(&mut self.new_build, id.clone(), name);
+                        }
+                    });
+                ui.end_row();
+            }
         });
         if ui.button("Create and play").clicked() {
             let seed = worlds::seed_from_text(&self.new_seed);
-            match worlds::create(&self.worlds_root, &self.new_name, seed) {
+            let made = worlds::create(&self.worlds_root, &self.new_name, seed).and_then(|dir| {
+                if !self.new_build.is_empty() {
+                    let mut info = WorldInfo::load(&dir)?;
+                    info.build = Some(self.new_build.clone());
+                    info.save(&dir)?;
+                }
+                Ok(dir)
+            });
+            match made {
                 Ok(dir) => action = MenuAction::Play(dir),
                 Err(e) => self.message = Some(e.to_string()),
             }

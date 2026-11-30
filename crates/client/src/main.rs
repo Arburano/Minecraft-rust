@@ -126,6 +126,7 @@ fn main() -> ExitCode {
             .clone()
             .unwrap_or_else(client::settings::default_data_dir),
         mods,
+        mods_dir: args.mods_dir.clone(),
         offline_name: args.offline_name.clone(),
         measure_startup: args.measure_startup,
         start,
