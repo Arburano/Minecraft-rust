@@ -64,6 +64,7 @@ A climate column with packing is ≈ 0.8 ms, under the 1 ms budget.
   - the first hash-nudge amplitude dithered tens of blocks.
 
   Each was replaced as described above.
+- The workspace run caught the committed fallback texture array: the two new blocks change it. Regenerated with `UPDATE_GOLDEN=1` and bumped `assets::CONVERTER_VERSION` to 3, so cached arrays are rebuilt.
 - The first test caught river channels with a height of exactly the sea level (no water), from rounding; the strength now uses the rounded height.
 
 ## Issues encountered
