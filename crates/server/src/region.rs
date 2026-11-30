@@ -215,6 +215,8 @@ pub struct RegionOutput {
     pub time: std::time::Duration,
     /// Player steps undone because they entered a zone that denies entry.
     pub zone_refusals: u64,
+    /// Grid physics time this tick, ms (capability `moving_grids`).
+    pub grid_ms: f64,
 }
 
 /// One region.
@@ -230,6 +232,10 @@ pub struct Region {
     /// Simulated entities by network ID.
     pub(crate) walkers: BTreeMap<NetId, Entity>,
     dirty: Vec<world::coords::SectionPos>,
+    /// Its moving grids and their Rapier world, created with the first grid
+    /// (capability `moving_grids`, T4-03).
+    #[cfg(feature = "moving_grids")]
+    pub(crate) grids: Option<sim::grids::GridWorld>,
 }
 
 impl Region {
@@ -246,6 +252,8 @@ impl Region {
             out: RegionOutput::default(),
             walkers: BTreeMap::new(),
             dirty: Vec::new(),
+            #[cfg(feature = "moving_grids")]
+            grids: None,
         }
     }
 
@@ -378,6 +386,8 @@ impl Region {
         let ids: Vec<Entity> = self.index.values().copied().collect();
         self.spawn_waiting(&ids, sh);
         self.move_players(&ids, sh);
+        #[cfg(feature = "moving_grids")]
+        self.tick_grids(&ids);
         self.tick_walkers(&ids, sh);
         let edited = self.apply_edits(sh);
         self.stream(&ids, sh, &edited);
@@ -391,6 +401,35 @@ impl Region {
         self.map.take_dirty(DirtyKind::Mesh, &mut self.dirty);
         self.map.take_dirty(DirtyKind::Light, &mut self.dirty);
         self.out.time = start.elapsed();
+    }
+
+    /// Whether the region simulates grids now.
+    #[must_use]
+    pub fn has_grids(&self) -> bool {
+        #[cfg(feature = "moving_grids")]
+        {
+            self.grids.as_ref().is_some_and(|g| !g.is_empty())
+        }
+        #[cfg(not(feature = "moving_grids"))]
+        {
+            false
+        }
+    }
+
+    /// One 20 Hz grid physics step against this region's live columns
+    /// (ADR-0019 §2); players choose which grids freeze over budget.
+    #[cfg(feature = "moving_grids")]
+    fn tick_grids(&mut self, ids: &[Entity]) {
+        let Some(grids) = self.grids.as_mut().filter(|g| !g.is_empty()) else {
+            return;
+        };
+        let players: Vec<DVec3> = ids
+            .iter()
+            .filter_map(|&e| self.ecs.get::<Player>(e))
+            .filter(|p| p.spawned)
+            .map(|p| p.body.pos)
+            .collect();
+        self.out.grid_ms = grids.step(&self.map, &players).physics_ms;
     }
 
     /// Entities: physics and path following every tick, decisions at the

@@ -289,6 +289,10 @@ pub struct World {
     zones: Option<Arc<world::zones::ZoneIndex>>,
     /// Dimension index and id (T4-02).
     dimension: (u8, String),
+    /// Moving grids outside the regions, and their owners (capability
+    /// `moving_grids`, T4-03); `None` unless [`World::enable_grids`] ran.
+    #[cfg(feature = "moving_grids")]
+    grids: Option<crate::grids::NodeGrids>,
 }
 
 /// A player's saved state in dimension `dim` (T4-02).
@@ -390,6 +394,8 @@ impl World {
             zones: setup.subsystems.zones(),
             subsystems: setup.subsystems,
             dimension: setup.dimension,
+            #[cfg(feature = "moving_grids")]
+            grids: None,
         })
     }
 
@@ -458,6 +464,8 @@ impl World {
         let t = Instant::now();
         self.restructure();
         self.relocate_walkers();
+        #[cfg(feature = "moving_grids")]
+        self.relocate_grids();
         let restructure = t.elapsed();
         // Simulate.
         let simulate = Instant::now();
@@ -793,6 +801,8 @@ impl World {
                 }
             }
         }
+        #[cfg(feature = "moving_grids")]
+        self.grid_members(&mut m);
         m.sort_by(|a, b| a.key.cmp(&b.key));
         m
     }
@@ -915,6 +925,10 @@ impl World {
                 self.anchor_region = to;
                 continue;
             }
+            #[cfg(feature = "moving_grids")]
+            if m.key.starts_with(crate::grids::GRID_KEY) {
+                continue; // grids follow in `relocate_grids`
+            }
             let from = m.region.unwrap_or(to);
             if from == to {
                 continue;
@@ -973,8 +987,9 @@ impl World {
         }
         // Regions with nobody (and not the spawn's) disappear.
         let anchor = self.anchor_region;
-        self.regions
-            .retain(|r| r.id == anchor || !r.index.is_empty() || !r.map.is_empty());
+        self.regions.retain(|r| {
+            r.id == anchor || !r.index.is_empty() || !r.map.is_empty() || r.has_grids()
+        });
         self.regions.sort_by_key(|r| r.id);
         // Nearest to a member first (players need the ground under them).
         let mut nearest: HashMap<ColumnPos, i32> = HashMap::with_capacity(self.coverage.len());
@@ -1326,6 +1341,12 @@ impl World {
         });
     }
 
+    /// Saves now what the 30-second autosave saves: edited columns, players
+    /// and grids (tools and tests).
+    pub fn autosave_now(&mut self) {
+        self.autosave();
+    }
+
     /// Writes edited live columns and every player (they stay loaded).
     fn autosave(&mut self) {
         let mut records = Vec::new();
@@ -1347,9 +1368,13 @@ impl World {
         if !records.is_empty() {
             let _ = self.storage.tx.send(Request::Save(records));
         }
+        #[cfg(feature = "moving_grids")]
+        self.save_grids();
     }
 
     fn shutdown(&mut self) {
+        #[cfg(feature = "moving_grids")]
+        self.save_grids();
         self.subsystems.shutdown();
         let mut records = Vec::new();
         let (physics, swim) = (self.physics.clone(), self.swim.clone());
@@ -1532,6 +1557,266 @@ impl World {
             .find(|r| r.id == *rid)?
             .player(id)
             .map(|p| p.body.pos)
+    }
+}
+
+/// Moving grids (capability `moving_grids`, ADR-0019, T4-03 part 2; see
+/// [`crate::grids`]).
+#[cfg(feature = "moving_grids")]
+impl World {
+    /// Turns grids on for this world: reads the dimension's grid store (its
+    /// grids wake in the regions covering them from the next tick). The
+    /// server calls it when the build requires `moving_grids`.
+    pub fn enable_grids(&mut self, setup: crate::grids::GridSetup) -> Result<(), String> {
+        let node =
+            crate::grids::NodeGrids::open(setup, &self.dir, &self.dimension.1, &self.registry)?;
+        self.grids = Some(node);
+        Ok(())
+    }
+
+    /// Adds a grid at its stored pose (assembly is T4-04; tools and tests
+    /// build grids directly). A grid with id 0 gets a fresh id. It is placed
+    /// into the region covering it at the next tick, or stays dormant.
+    pub fn insert_grid(
+        &mut self,
+        mut grid: sim::grids::Grid,
+    ) -> Result<sim::grids::GridId, String> {
+        let Some(node) = self.grids.as_mut() else {
+            return Err("this world does not run moving grids".into());
+        };
+        if grid.block_count() > node.setup.limits.max_blocks_per_grid {
+            return Err(format!(
+                "a grid holds at most {} blocks",
+                node.setup.limits.max_blocks_per_grid
+            ));
+        }
+        if grid.id().0 == 0 {
+            grid = grid.with_id(sim::grids::GridId(node.next_id));
+        }
+        let id = grid.id();
+        if node.owner.contains_key(&id) || node.dormant.contains_key(&id) {
+            return Err(format!("grid {} exists already", id.0));
+        }
+        node.next_id = node.next_id.max(id.0 + 1);
+        node.dormant.insert(id, grid);
+        Ok(id)
+    }
+
+    /// Every grid id of this world, sorted.
+    #[must_use]
+    pub fn grid_ids(&self) -> Vec<sim::grids::GridId> {
+        let Some(node) = &self.grids else {
+            return Vec::new();
+        };
+        let mut ids: Vec<_> = node
+            .owner
+            .keys()
+            .chain(node.dormant.keys())
+            .copied()
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Where a grid is and how it is simulated.
+    #[must_use]
+    pub fn grid_info(&self, id: sim::grids::GridId) -> Option<crate::grids::GridInfo> {
+        let node = self.grids.as_ref()?;
+        if let Some(g) = node.dormant.get(&id) {
+            return Some(crate::grids::GridInfo {
+                pose: g.pose,
+                velocity: g.velocity,
+                state: None,
+                region: None,
+                blocks: g.block_count(),
+            });
+        }
+        let rid = *node.owner.get(&id)?;
+        let gw = self.regions.iter().find(|r| r.id == rid)?.grids.as_ref()?;
+        let g = gw.grid(id)?;
+        Some(crate::grids::GridInfo {
+            pose: g.pose,
+            velocity: g.velocity,
+            state: gw.state(id),
+            region: Some(rid),
+            blocks: g.block_count(),
+        })
+    }
+
+    /// Queues a force at a local point of a simulated grid for the next tick
+    /// (the native force API; mods get it with T4-04). Returns `false` for a
+    /// dormant or unknown grid.
+    pub fn apply_grid_force(
+        &mut self,
+        id: sim::grids::GridId,
+        local: glam::Vec3,
+        force: glam::Vec3,
+    ) -> bool {
+        self.grid_world_of(id)
+            .map(|gw| gw.apply_force(id, local, force))
+            .is_some()
+    }
+
+    /// Queues a torque (world axes) on a simulated grid for the next tick.
+    pub fn apply_grid_torque(&mut self, id: sim::grids::GridId, torque: glam::Vec3) -> bool {
+        self.grid_world_of(id)
+            .map(|gw| gw.apply_torque(id, torque))
+            .is_some()
+    }
+
+    /// The slowest region's grid physics time of the last tick, ms.
+    #[must_use]
+    pub fn grid_ms(&self) -> f64 {
+        self.regions
+            .iter()
+            .map(|r| r.out.grid_ms)
+            .fold(0.0, f64::max)
+    }
+
+    fn grid_world_of(&mut self, id: sim::grids::GridId) -> Option<&mut sim::grids::GridWorld> {
+        let rid = *self.grids.as_ref()?.owner.get(&id)?;
+        self.regions
+            .iter_mut()
+            .find(|r| r.id == rid)?
+            .grids
+            .as_mut()
+    }
+
+    /// Grids near a player of their region occupy their swept bounds plus
+    /// 2 columns in the partition (ADR-0019 "Crossing region borders").
+    fn grid_members(&self, members: &mut Vec<Member>) {
+        if self.grids.is_none() {
+            return;
+        }
+        let reach = f64::from(self.view * 16);
+        for r in &self.regions {
+            let Some(gw) = r.grids.as_ref() else {
+                continue;
+            };
+            let players: Vec<DVec3> = r
+                .player_ids()
+                .filter_map(|id| r.player(id))
+                .map(|p| p.body.pos)
+                .collect();
+            for id in gw.ids() {
+                let (Some(com), Some((lo, hi))) = (gw.center_of_mass(id), gw.swept_bounds(id, 0.0))
+                else {
+                    continue;
+                };
+                let near = players
+                    .iter()
+                    .any(|p| (p.x - com.x).abs().max((p.z - com.z).abs()) <= reach);
+                if !near {
+                    continue;
+                }
+                let (column, radius) = crate::grids::occupied(lo, hi);
+                members.push(Member {
+                    key: format!("{}{}", crate::grids::GRID_KEY, id.0),
+                    column,
+                    radius,
+                    region: Some(r.id),
+                });
+            }
+        }
+    }
+
+    /// Grids follow the territories (between ticks, after the partition):
+    /// into the region covering their center of mass, or dormant outside
+    /// every territory or when that region is full. A handoff keeps pose and
+    /// velocity (the grid's own `f64` pose; each region's Rapier world has
+    /// its own origin).
+    fn relocate_grids(&mut self) {
+        let Some(node) = self.grids.as_mut() else {
+            return;
+        };
+        let mut moves: Vec<(RegionId, sim::grids::GridId, Option<RegionId>)> = Vec::new();
+        for r in &self.regions {
+            let Some(gw) = r.grids.as_ref() else {
+                continue;
+            };
+            for id in gw.ids() {
+                let Some(com) = gw.center_of_mass(id) else {
+                    continue;
+                };
+                let to = self
+                    .coverage
+                    .get(&crate::grids::column_of(com))
+                    .map(|e| e.0);
+                if to != Some(r.id) {
+                    moves.push((r.id, id, to));
+                }
+            }
+        }
+        let mut placing: Vec<(sim::grids::Grid, Option<RegionId>)> = Vec::new();
+        for (from, id, to) in moves {
+            let grid = self
+                .regions
+                .iter_mut()
+                .find(|r| r.id == from)
+                .and_then(|r| r.grids.as_mut())
+                .and_then(|gw| gw.remove(id));
+            node.owner.remove(&id);
+            if let Some(grid) = grid {
+                placing.push((grid, to));
+            }
+        }
+        // Dormant grids inside a territory wake.
+        let waking: Vec<(sim::grids::GridId, RegionId)> = node
+            .dormant
+            .iter()
+            .filter_map(|(&id, g)| {
+                self.coverage
+                    .get(&crate::grids::column_of(crate::grids::center_of(g)))
+                    .map(|e| (id, e.0))
+            })
+            .collect();
+        for (id, to) in waking {
+            if let Some(g) = node.dormant.remove(&id) {
+                placing.push((g, Some(to)));
+            }
+        }
+        for (grid, to) in placing {
+            let id = grid.id();
+            let region = to.and_then(|to| self.regions.iter_mut().find(|r| r.id == to));
+            let Some(region) = region else {
+                node.dormant.insert(id, grid);
+                continue;
+            };
+            let gw = region
+                .grids
+                .get_or_insert_with(|| node.world_at(grid.pose.position, &self.registry));
+            if gw.can_insert(&grid).is_err() {
+                // The region is at `max_grids`: stored until there is room.
+                node.dormant.insert(id, grid);
+                continue;
+            }
+            match gw.insert(grid) {
+                Ok(()) => {
+                    node.owner.insert(id, region.id);
+                }
+                Err(e) => eprintln!("server: grid {}: {e}", id.0),
+            }
+        }
+    }
+
+    /// Writes the grid store of this dimension: every grid, simulated or
+    /// dormant.
+    fn save_grids(&self) {
+        let Some(node) = &self.grids else {
+            return;
+        };
+        let simulated = self
+            .regions
+            .iter()
+            .filter_map(|r| r.grids.as_ref())
+            .flat_map(|gw| gw.ids().filter_map(move |id| gw.grid(id)));
+        if let Err(e) = crate::grids::save(
+            &node.store,
+            node.dormant.values().chain(simulated),
+            &self.registry,
+        ) {
+            eprintln!("server: saving grids to {}: {e}", node.store.display());
+        }
     }
 }
 

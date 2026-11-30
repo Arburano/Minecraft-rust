@@ -98,6 +98,23 @@ Separate from blocks: `SectionLight { block: Nibbles, sky: Nibbles }`, each is `
   - ID tables live in `<world>/world.redb` (table `id_tables`: number → newline-joined state names; `meta`: format version) rather than in each region header, and every record names its table: a world saved under several mod sets stays readable, and columns are remapped on load (`Registry::remap`, unknown → `core:missing`). The heightmap is recomputed on load, not stored.
   - Golden file: `crates/world/tests/golden/r.0.0.bin` (16 corpus columns).
 
+## Grid store (capability `moving_grids`, T4-03)
+
+Moving grids are saved per dimension in `<world>/grids/<dimension>.grids`, next to the column store, written atomically (a temporary file, then a rename) at autosave and shutdown:
+
+```text
+"GSTORE01"
+u32 name count, then per name: u16 length + UTF-8 canonical state name   # the id table
+u32 grid count, then per grid: u32 length + GRD1 record
+GRD1 record: "GRD1", u64 id, f64×3 position, f32×4 rotation (xyzw),
+             f32×3 linear velocity, f32×3 angular velocity,
+             u32 section count, then per section: i32×3 local section position + T1-02 section encoding
+```
+
+State ids in the records are those of the saved id table; loading remaps them to the session's registry (missing states become `core:missing`). Mass properties are recomputed from the blocks. The column format does not change.
+
+`WorldMap::section_version(pos)` gives each loaded section a version that changes on every block change and on every (re)insert of its column; versions are never reused (each map has its own range). Caches derived from terrain (grid terrain colliders) are keyed by it.
+
 ## Network format
 
 The same palette sections + zstd level 1. A zstd dictionary only after a test on real worlds (synthetic tests showed it hurts on whole columns).

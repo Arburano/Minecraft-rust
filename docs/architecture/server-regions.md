@@ -81,6 +81,10 @@ Measured (cloud VM 4 vCPU Xeon 2.1 GHz, release, `cargo run -p server --release 
 
 So on this VM one region holds ≈ 200 players within 25 ms p99 (all of them in view of each other — the worst case for replication, which is O(n²) per region). The laptop numbers (8 cores, the stage 2 exit check) are for the owner.
 
+## Moving grids (T4-03, capability `moving_grids`)
+
+A region that holds grids steps their Rapier world in its tick, after players move, against its own live columns; nothing is shared between regions. Between ticks, after the partition, grids follow the territories like test entities: each goes to the region covering the column of its center of mass, or becomes dormant (stored, not simulated) outside every territory or when the region is at `max_grids`. A grid within the view distance of a player of its region is a partition member: its swept bounds plus 2 columns are occupied, so regions merge before it reaches another region's terrain. Details: [moving-structures.md](moving-structures.md) "Regions and limits".
+
 ## Tests
 
 - 500 bots on 8 regions and on 1 region, 16 cores: tick p99 ≤ 25 ms on 8 regions; find the maximum for 1 region.

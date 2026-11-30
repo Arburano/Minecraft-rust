@@ -354,3 +354,41 @@ const GOLDEN: [([f64; 3], [f32; 4]); 3] = [
         [-0.015089844, -0.7069446, 0.7069465, -0.015115295],
     ),
 ];
+
+/// A terrain whose columns at x ≥ 0 are not loaded yet.
+struct HalfLoaded(MapTerrain, std::cell::Cell<bool>);
+
+impl sim::grids::TerrainSource for HalfLoaded {
+    fn section(&self, pos: world::coords::SectionPos) -> Option<(&world::Section, u64)> {
+        sim::grids::TerrainSource::section(&self.0, pos)
+    }
+
+    fn column_loaded(&self, x: i32, _z: i32) -> bool {
+        x < 0 || self.1.get()
+    }
+}
+
+#[test]
+fn a_grid_waits_for_its_terrain_to_load() {
+    let reg = registry();
+    let terrain = HalfLoaded(floor(&reg), std::cell::Cell::new(false));
+    let mut w = world(&reg, DimensionPhysics::default());
+    w.insert(cube(&reg, 1, "t:stone", 2, DVec3::new(4.0, 30.0, 4.0)))
+        .expect("insert");
+    for _ in 0..20 {
+        w.step(&terrain, &[]);
+    }
+    let g = w.grid(GridId(1)).expect("grid");
+    assert_eq!(w.state(GridId(1)), Some(GridState::Waiting));
+    assert_eq!(g.pose.position.y, 30.0, "held in place");
+    terrain.1.set(true);
+    for _ in 0..200 {
+        w.step(&terrain, &[]);
+    }
+    let g = w.grid(GridId(1)).expect("grid");
+    assert!(
+        (g.pose.position.y - 16.0).abs() < 0.05,
+        "{:?}",
+        g.pose.position
+    );
+}

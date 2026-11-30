@@ -50,6 +50,28 @@ pub trait TerrainSource {
     /// The section at `pos` and its version; `None` when not loaded (treated
     /// as empty).
     fn section(&self, pos: SectionPos) -> Option<(&Section, u64)>;
+
+    /// Whether the column `(x, z)` (in columns) is loaded. A grid whose swept
+    /// bounds touch a column that is not loaded waits, held in place, so it
+    /// never falls through terrain that has not arrived yet.
+    fn column_loaded(&self, x: i32, z: i32) -> bool {
+        let _ = (x, z);
+        true
+    }
+}
+
+/// The region's live columns: sections and their versions from the map.
+impl TerrainSource for world::WorldMap {
+    fn section(&self, pos: SectionPos) -> Option<(&Section, u64)> {
+        Some((
+            world::WorldMap::section(self, pos)?,
+            self.section_version(pos)?,
+        ))
+    }
+
+    fn column_loaded(&self, x: i32, z: i32) -> bool {
+        self.column(world::ColumnPos { x, z }).is_some()
+    }
 }
 
 /// A terrain made of a map of sections (tests, benchmarks, tools).
@@ -86,6 +108,8 @@ pub enum GridState {
     Sleeping,
     /// Frozen over the physics budget: fixed in place, still collidable.
     Frozen,
+    /// Held in place until the terrain its swept bounds touch is loaded.
+    Waiting,
 }
 
 /// What one step did.
@@ -122,6 +146,8 @@ struct GridEntry {
     body: RigidBodyHandle,
     colliders: BTreeMap<SectionPos, ColliderHandle>,
     frozen: Option<(Vec3, Vec3)>,
+    /// Held (frozen) until its terrain is loaded.
+    waiting: bool,
 }
 
 struct TerrainEntry {
@@ -254,16 +280,8 @@ impl GridWorld {
     /// its stored pose and velocity. Refused over `max_grids` or
     /// `max_blocks_per_grid`.
     pub fn insert(&mut self, mut grid: Grid) -> Result<(), GridError> {
+        self.can_insert(&grid)?;
         let limits = self.config.limits;
-        if self.grids.len() >= limits.max_grids {
-            return Err(GridError::Decode(format!(
-                "region holds {} grids already",
-                limits.max_grids
-            )));
-        }
-        if grid.block_count() > limits.max_blocks_per_grid {
-            return Err(GridError::TooManyBlocks(limits.max_blocks_per_grid));
-        }
         grid.set_max_blocks(limits.max_blocks_per_grid);
         let id = grid.id();
         let body = RigidBodyBuilder::dynamic()
@@ -284,12 +302,26 @@ impl GridWorld {
             body,
             colliders: BTreeMap::new(),
             frozen: None,
+            waiting: false,
         };
         for pos in all {
             rebuild_section(&mut self.world, &mut self.maker, &mut entry, pos);
         }
         update_mass(&mut self.world, &entry);
         self.grids.insert(id, entry);
+        Ok(())
+    }
+
+    /// Whether [`Self::insert`] would accept `grid` (it consumes the grid,
+    /// so a caller that must keep a refused grid checks first).
+    pub fn can_insert(&self, grid: &Grid) -> Result<(), GridError> {
+        let limits = self.config.limits;
+        if self.grids.len() >= limits.max_grids {
+            return Err(GridError::TooManyGrids(limits.max_grids));
+        }
+        if grid.block_count() > limits.max_blocks_per_grid {
+            return Err(GridError::TooManyBlocks(limits.max_blocks_per_grid));
+        }
         Ok(())
     }
 
@@ -326,6 +358,9 @@ impl GridWorld {
     #[must_use]
     pub fn state(&self, id: GridId) -> Option<GridState> {
         let e = self.grids.get(&id)?;
+        if e.waiting {
+            return Some(GridState::Waiting);
+        }
         if e.frozen.is_some() {
             return Some(GridState::Frozen);
         }
@@ -383,9 +418,35 @@ impl GridWorld {
         // 1. Edited sections.
         report.section_rebuilds = self.sync_edits();
 
-        // 2. Terrain near awake grids.
-        let tick = self.tick;
+        // 2. Grids wait while terrain they may touch is not loaded.
         let mut order = std::mem::take(&mut self.order);
+        order.clear();
+        for (id, e) in &self.grids {
+            let (lo, hi) = swept_aabb(&e.grid, 1.0);
+            let (a, b) = section_range(lo, hi);
+            let loaded = (a.z..=b.z).all(|z| (a.x..=b.x).all(|x| terrain.column_loaded(x, z)));
+            if loaded == e.waiting {
+                order.push((u64::from(loaded), *id));
+            }
+        }
+        for &(loaded, id) in &order {
+            if loaded == 1 {
+                if let Some(e) = self.grids.get_mut(&id) {
+                    e.waiting = false;
+                }
+                self.unfreeze(id);
+            } else {
+                if self.grids.get(&id).is_some_and(|e| e.frozen.is_none()) {
+                    self.freeze(id);
+                }
+                if let Some(e) = self.grids.get_mut(&id) {
+                    e.waiting = true;
+                }
+            }
+        }
+
+        // 3. Terrain near awake grids.
+        let tick = self.tick;
         order.clear();
         order.extend(self.grids.keys().map(|id| (0, *id)));
         for &(_, id) in &order {
@@ -433,13 +494,13 @@ impl GridWorld {
         });
         report.terrain_dropped = (before - self.terrain.len()) as u32;
 
-        // 3. Forces.
+        // 4. Forces.
         self.apply_forces(terrain);
 
-        // 4. Rapier.
+        // 5. Rapier.
         self.world.step();
 
-        // 5. Write back.
+        // 6. Write back.
         for entry in self.grids.values_mut() {
             let Some(body) = self.world.bodies.get_mut(entry.body) else {
                 continue;
@@ -451,7 +512,7 @@ impl GridWorld {
             write_back_with(&self.world, origin, entry);
         }
 
-        // 6. Budget.
+        // 7. Budget.
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         let budget = self.config.limits.physics_ms_per_tick;
         order.clear();
@@ -474,7 +535,7 @@ impl GridWorld {
             }
         } else if ms < budget * 0.5 {
             for (id, e) in &self.grids {
-                if e.frozen.is_some() {
+                if e.frozen.is_some() && !e.waiting {
                     order.push((distance_key(&e.grid, players), *id));
                 }
             }
