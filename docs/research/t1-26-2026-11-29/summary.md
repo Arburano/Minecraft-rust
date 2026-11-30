@@ -19,3 +19,12 @@
 
 - **Zero engine-caused spikes on `fly` (16 chunks):** on both Vega 10 and GTX 1660 Ti, every frame > 33 ms was in `outside`, `acquire`, `present`, or `submit`. Mean `generation` over spikes was 1.18 ms (Vega 10) and 0.33 ms (GTX 1660 Ti); `prepare` was 1.06 ms / 0.53 ms; `ticks` was 0.03 ms / 0.00 ms; `upload_light` was 0.00 ms.
 - **Note on `walk` (`-Runs 1`):** the subsequent `Vega 10 walk` run started at 19:54 and kept running for ~2 hours (~7500 s CPU) without finishing or writing `summary-*.txt` (the temporary world `stage1-exit-route-1795971251` continued updating on disk), so it was stopped by the owner.
+
+## Laptop `world_light` test and headless `update_route` (2026-11-30)
+
+- **Commit:** `1ff8447`
+- **New unit test:** `cargo test -p light --test world_light removing_a_column_by_key_matches_the_reference_scan -- --nocapture` — **1 passed; 0 failed** (`0.00s`).
+- **Headless route:** `cargo run --release -p client --example update_route` (`radius 16`, `3 worker threads`, `120 s` after `30s` warm-up):
+  - `update` (7,053 frames): p50 `0.31 ms`, p99 `1.81 ms`, p99.9 `2.13 ms`, max `3.34 ms`
+  - `ticks` (7,053 frames): p50 `0.00 ms`, p99 `0.04 ms`, p99.9 `0.06 ms`, max `0.08 ms`
+  - Frames over `8 ms`: **0** (`ended at x 8, z -814`)

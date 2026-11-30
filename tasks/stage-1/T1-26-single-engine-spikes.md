@@ -42,6 +42,7 @@ The full T1-25 laptop run ([full run](../../docs/research/t1-25-2026-11-28/full-
   - the reason is the first line of the summary (`RUN ABORTED: …`), with the player's state;
   - it prints a progress line every minute.
 - Next (owner's laptop): the walk run again (`powershell -File scripts\stage1_exit.ps1 -Runs 1`), with the display kept on. If it stops, the console and the summary say why.
+- Done (laptop `world_light` test & headless `update_route`, 2026-11-30): `removing_a_column_by_key_matches_the_reference_scan` passed (`1 passed; 0 failed`); `cargo run --release -p client --example update_route` (`120 s` after `30s` warm-up, radius `16`, 3 worker threads) ran 7,053 frames with `update` p50 `0.31 ms` / p99 `1.81 ms` / p99.9 `2.13 ms` / max `3.34 ms`, `ticks` max `0.08 ms`, and `0` frames over `8 ms`. Recorded in [t1-26-2026-11-29/summary.md](../../docs/research/t1-26-2026-11-29/summary.md).
 
 ## Acceptance criteria
 
