@@ -15,6 +15,7 @@
 
 pub mod abilities;
 pub mod fixture;
+pub mod grids;
 pub mod hash;
 pub mod ids;
 pub mod message;

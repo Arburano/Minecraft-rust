@@ -26,3 +26,4 @@ Thumbs.db
 *.jar
 .minecraft/
 **/assets/minecraft/
+dhat-heap.json

@@ -6,3 +6,6 @@ opaque = false
 transparent = true
 light_opacity = 1
 collision = "none"
+
+[physics]
+fluid = true                # grids float in water (ADR-0019 buoyancy)

@@ -1,6 +1,6 @@
 # Moving structures (grids)
 
-Decision: [ADR-0019](../adr/0019-moving-block-structures.md) (accepted 2026-11-27). Capability: `moving_grids` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md)). Background: [review of Create: Aeronautics and Sable](../research/moving-structures-review-2026-11-27.md). Status: design; nothing implemented (stage 4).
+Decision: [ADR-0019](../adr/0019-moving-block-structures.md) (accepted 2026-11-27). Capability: `moving_grids` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md)). Background: [review of Create: Aeronautics and Sable](../research/moving-structures-review-2026-11-27.md). Status: storage, block physics data, mass properties, colliders, forces, sleeping, limits and the grid record are implemented in `sim::grids` (T4-03 part 1, Rapier behind the `moving_grids` feature); server wiring (region tick, grid store, handoff in the Exchange phase, partition) is T4-03 part 2; the rest is T4-04 … T4-06.
 
 Goal: players build ships, aircraft, rockets and vehicles out of blocks; once assembled they fly, float, drive and crash with real physics, the machines on board keep working, and players walk on deck while they move.
 
@@ -18,7 +18,7 @@ Grid
   attached: [EntityId]                                           # entities in the grid frame
 ```
 
-- **Local coordinates:** block `(0,0,0)` of the grid is the assembly seed. The world transform maps a local point `p` to `position + rotation × (p − center) + center_world_offset`; the stored pose is that of the center of mass so that Rapier and the grid agree.
+- **Local coordinates:** block `(0,0,0)` of the grid is the assembly seed. The stored pose is that of the local origin (the corner of block `(0,0,0)`): a local point `p` is at `position + rotation × p`. The center of mass is a local point of the mass properties, which is how Rapier stores a body too, so the pose does not move when blocks change the center of mass (T4-03; the first draft stored the pose of the center of mass).
 - **Units:** one block = 1 m; mass in arbitrary "kg"; 20 TPS tick.
 - **No column writes:** while a grid exists, its blocks are not in any column. World queries (raycasts, explosions, mob pathfinding) check grids near the query explicitly through the grid index of the region.
 
@@ -38,7 +38,7 @@ break_energy = 400.0
 lift = 0.0            # floating force per block at pressure 1 (floating blocks)
 ```
 
-- Defaults are derived from the block's collision shape, so most blocks need nothing.
+- Defaults are derived from the block's collision shape, so most blocks need nothing. `fluid = true` marks a fluid grids float in (water); it needs `collision = "none"`.
 - The engine reads `lift` only as data: a lifting block applies `lift × pressure(altitude)` upward. Richer lift rules (balloons that need heat, propellers that need rotation speed) are mods.
 - Physics tags: `physics:light`, `physics:heavy`, `physics:slippery`, `physics:bouncy`, `physics:structural` (counts as connected for assembly).
 
@@ -52,6 +52,8 @@ Per region, inside the region tick (ADR-0008), only when the `moving_grids` capa
 4. Write back poses and velocities; update attached entities (next section).
 5. Contacts above the break energy break `fragile` blocks (queued as edits, applied in the region's edit phase); report impacts to mods as events.
 6. Grids at rest sleep (Rapier islands); sleeping grids cost nothing.
+
+As implemented in T4-03 part 1 (`sim::grids::GridWorld::step`): drag is `drag × pressure × blocks^(2/3) × |v|·v`, and angular drag uses the radius of gyration as the lever arm; buoyancy counts each block whose center is inside a fluid block (only for grids whose bounds touch a terrain section that holds fluid); lift acts at the lift-weighted centroid with the pressure at that height; mod forces are given in the grid frame. Rapier works in `f32` around the region origin, and poses are kept in `f64` world space. Over the time budget, the awake grid farthest from players is frozen each tick (a fixed body, still walkable); frozen grids wake nearest-first while a step takes under half the budget. Impact events and fragile blocks (step 5) come with T4-04.
 
 ### Colliders from blocks
 

@@ -15,6 +15,7 @@ pub mod dimension;
 pub mod map;
 pub mod merge;
 pub mod modset;
+pub mod physics;
 pub mod registry;
 pub mod section;
 pub mod storage;
@@ -24,6 +25,7 @@ pub use capability::{Capabilities, Capability};
 pub use column::{Column, ColumnPos, ColumnState, WorldBounds};
 pub use map::{DirtyKind, WorldError, WorldMap};
 pub use modset::{ModSet, ModSetError};
+pub use physics::BlockPhysics;
 pub use registry::{
     BlockDef, BlockProps, Collision, IdTable, MesherKind, Registry, RegistryBuilder, RegistryError,
 };
