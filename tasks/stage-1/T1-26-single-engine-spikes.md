@@ -37,6 +37,11 @@ The full T1-25 laptop run ([full run](../../docs/research/t1-25-2026-11-28/full-
 - The cave-culling copy of the loader's visibility no longer allocates a new map every frame. `cave_visible` itself still allocates its queue and sets each frame; that is left as is until a counter shows it matters.
 - Next (owner's laptop): `powershell -File scripts\stage1_exit.ps1 -Mode fly -Runs 1` and `powershell -File scripts\stage1_exit.ps1 -Runs 1` (walk), on this branch or on `main` after the merge. Send the `spikes-*.csv` and `summary-*.txt`.
 - Done (laptop `fly` re-run, 2026-11-29): `fly` (16 chunks) passed on both Vega 10 (`305.0 FPS`, `1% low 137.2`, 8 spikes — all `outside`/`acquire`/`present`/`submit`, 0 engine-caused) and GTX 1660 Ti (`352.8 FPS`, `1% low 159.6`, 3 spikes — all `present`/`submit`). Recorded in [t1-26-2026-11-29/summary.md](../../docs/research/t1-26-2026-11-29/summary.md). Note: `Vega 10 walk` hung for ~2 h without exiting and was stopped.
+- Walk hang (cloud, 2026-11-29): not reproduced. `update_route 600 12 20 walk` (the bench's walk route without a GPU, VM, 1 run) kept playing for all 630 s: never "not playing", `update` max 12.4 ms, no frame over 20 ms. A bench run had no way to end except by measuring its seconds, so it waited forever when frames stopped reaching `present` (a minimized window or the display turned off: acquire fails and the frame returns early) or when the world closed. The bench now has a watchdog:
+  - it gives the run up when the world closes, when the player is not playing 5 minutes after the world opened, or when no frame is presented for 30 s;
+  - the reason is the first line of the summary (`RUN ABORTED: …`), with the player's state;
+  - it prints a progress line every minute.
+- Next (owner's laptop): the walk run again (`powershell -File scripts\stage1_exit.ps1 -Runs 1`), with the display kept on. If it stops, the console and the summary say why.
 
 ## Acceptance criteria
 

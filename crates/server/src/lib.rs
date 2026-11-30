@@ -166,14 +166,20 @@ fn generator_id(mods: &ModSet, engine: &worldgen::Engine) -> String {
     format!("{provider}:{}", engine.name())
 }
 
-/// The slot choices of a build, as stored in `server.toml`.
+/// The slot choices of a build, as stored in `server.toml`: the provider
+/// and the mods that add to its lists (T1-27), e.g.
+/// `overworld_plus@0.1.0 + swamps@0.2.0`.
 fn slot_choices(mods: &ModSet) -> std::collections::BTreeMap<String, String> {
     mods.mods()
         .iter()
         .flat_map(|m| {
-            m.provides
-                .iter()
-                .map(move |s| (s.clone(), format!("{}@{}", m.id, m.version)))
+            m.provides.iter().map(move |s| {
+                let mut v = format!("{}@{}", m.id, m.version);
+                for e in mods.extenders(s) {
+                    v.push_str(&format!(" + {}@{}", e.id, e.version));
+                }
+                (s.clone(), v)
+            })
         })
         .collect()
 }

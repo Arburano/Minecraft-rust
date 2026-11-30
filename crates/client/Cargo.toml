@@ -39,9 +39,10 @@ pollster = { workspace = true }
 zip = { workspace = true }
 serde_json = { workspace = true }
 memory-stats = { workspace = true }
+# The build's menu background (T1-27); already built for `assets`.
+png = { workspace = true }
 
 [dev-dependencies]
-png = { workspace = true }
 # Integration tests run a real server next to the client.
 server = { path = "../server", default-features = false }
 

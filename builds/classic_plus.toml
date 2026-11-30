@@ -5,3 +5,8 @@ id = "classic_plus"
 name = "Classic+"
 description = "The overworld with the climate engine: continents, mountains, more biomes and trees"
 mods = ["core", "movement", "overworld_plus"]
+# How the build presents itself (T1-27, docs/modding/builds.md). The title
+# keeps the working name until the game has one (open question 15).
+title = "Voxel Engine: Classic+ (working title)"
+accent = "#8fd18a"
+default_world_name = "New continent"

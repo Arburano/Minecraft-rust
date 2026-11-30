@@ -156,6 +156,59 @@ pub struct BuildInfo {
     pub description: String,
     /// The mods the build runs with; their dependencies are added.
     pub mods: Vec<String>,
+    /// The game's title in the window and the menu (T1-27); the engine's
+    /// working title when absent.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The menu's accent color, `#rrggbb`.
+    #[serde(default)]
+    pub accent: Option<String>,
+    /// A PNG under a mod's `data/` shown behind the menu, e.g.
+    /// `menu/background.png`.
+    #[serde(default)]
+    pub menu_background: Option<String>,
+    /// The name a new world gets in the menu.
+    #[serde(default)]
+    pub default_world_name: Option<String>,
+}
+
+/// How a build presents itself to players (T1-27): checked when the build
+/// is read; empty for a set made without a build file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Presentation {
+    /// The build's name (`[build] name`).
+    pub name: String,
+    /// One line about the build.
+    pub description: String,
+    /// The game's title, if the build sets one.
+    pub title: Option<String>,
+    /// The menu's accent color.
+    pub accent: Option<[u8; 3]>,
+    /// The menu background image (a file of one of the build's mods).
+    pub menu_background: Option<PathBuf>,
+    /// The name a new world gets.
+    pub default_world_name: Option<String>,
+}
+
+/// Text shown to players: 1–64 characters, no control characters.
+fn check_text(what: &str, s: &str) -> Result<String, String> {
+    let t = s.trim();
+    if t.is_empty() || t.chars().count() > 64 || t.chars().any(char::is_control) {
+        return Err(format!(
+            "{what} must be 1-64 characters without control characters"
+        ));
+    }
+    Ok(t.to_owned())
+}
+
+/// `#rrggbb`.
+fn parse_color(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
 /// The parts of `mod.toml` the mod set needs.
@@ -186,6 +239,8 @@ struct RawModInfo {
     description: String,
     #[serde(default)]
     provides: Vec<String>,
+    #[serde(default)]
+    extends: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -225,6 +280,9 @@ pub struct ModInfo {
     pub dependencies: Vec<Dependency>,
     /// Gameplay slots this mod fills (`movement`, `worldgen:<dimension>`).
     pub provides: Vec<String>,
+    /// Slots whose provider's mergeable lists this mod adds to (T1-27,
+    /// [`crate::merge`]).
+    pub extends: Vec<String>,
     /// Engine capabilities the mod requires (`[requires] capabilities`).
     pub capabilities: Capabilities,
 }
@@ -272,7 +330,13 @@ impl ModInfo {
                 },
             })
             .collect();
-        if let Some(bad) = raw.info.provides.iter().find(|s| !valid_slot(s)) {
+        if let Some(bad) = raw
+            .info
+            .provides
+            .iter()
+            .chain(&raw.info.extends)
+            .find(|s| !valid_slot(s))
+        {
             return Err(ModSetError::Parse(format!(
                 "{}: unknown slot {bad:?} (known: \"movement\", \"worldgen:<dimension>\")",
                 path.display()
@@ -293,6 +357,7 @@ impl ModInfo {
             dir: dir.to_path_buf(),
             dependencies,
             provides: raw.info.provides,
+            extends: raw.info.extends,
             capabilities,
         })
     }
@@ -309,6 +374,7 @@ impl ModInfo {
 pub struct ModSet {
     build: String,
     mods: Vec<ModInfo>,
+    presentation: Presentation,
 }
 
 impl ModSet {
@@ -318,8 +384,55 @@ impl ModSet {
             .map_err(|e| ModSetError::Io(format!("{}: {e}", build_file.display())))?;
         let manifest: BuildManifest = toml::from_str(&text)
             .map_err(|e| ModSetError::Parse(format!("{}: {e}", build_file.display())))?;
-        let ids: Vec<&str> = manifest.build.mods.iter().map(String::as_str).collect();
-        Self::resolve(&manifest.build.id, &ids, mods_root)
+        let b = manifest.build;
+        let ids: Vec<&str> = b.mods.iter().map(String::as_str).collect();
+        let mut set = Self::resolve(&b.id, &ids, mods_root)?;
+        let bad = |m: String| ModSetError::Parse(format!("{}: {m}", build_file.display()));
+        let menu_background = match &b.menu_background {
+            None => None,
+            Some(f) => {
+                if !f.ends_with(".png") || f.contains("..") {
+                    return Err(bad(format!(
+                        "menu_background {f:?} must be a .png file inside a mod's data/"
+                    )));
+                }
+                Some(set.find(f).ok_or_else(|| {
+                    bad(format!(
+                        "menu_background {f:?}: no mod of the build has data/{f}"
+                    ))
+                })?)
+            }
+        };
+        set.presentation = Presentation {
+            name: b.name.clone(),
+            description: b.description.clone(),
+            title: b
+                .title
+                .as_deref()
+                .map(|t| check_text("title", t))
+                .transpose()
+                .map_err(bad)?,
+            accent: match &b.accent {
+                None => None,
+                Some(c) => Some(parse_color(c).ok_or_else(|| {
+                    bad(format!("accent {c:?} must be a color like \"#4fa3e0\""))
+                })?),
+            },
+            menu_background,
+            default_world_name: b
+                .default_world_name
+                .as_deref()
+                .map(|t| check_text("default_world_name", t))
+                .transpose()
+                .map_err(bad)?,
+        };
+        Ok(set)
+    }
+
+    /// How the build presents itself (T1-27).
+    #[must_use]
+    pub fn presentation(&self) -> &Presentation {
+        &self.presentation
     }
 
     /// Resolves `ids` and their dependencies among the folders of `mods_root`.
@@ -387,6 +500,7 @@ impl ModSet {
         Ok(Self {
             build: build.to_owned(),
             mods,
+            presentation: Presentation::default(),
         })
     }
 
@@ -487,13 +601,35 @@ impl ModSet {
         })
     }
 
-    /// Reads `data/<file>` of the mod that fills `slot` (not of any other
-    /// mod: the slot's provider owns the file).
+    /// Reads `data/<file>` of the mod that fills `slot`, with the lists that
+    /// mods extending the slot add to it ([`crate::merge`], T1-27). The
+    /// provider owns everything else in the file.
     pub fn read_slot(&self, slot: &str, file: &str) -> Result<String, ModSetError> {
         let m = self.require_slot(slot)?;
         let path = m.data_dir().join(file);
-        std::fs::read_to_string(&path)
-            .map_err(|e| ModSetError::Io(format!("{} (slot {slot}): {e}", path.display())))
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| ModSetError::Io(format!("{} (slot {slot}): {e}", path.display())))?;
+        let mut extensions = Vec::new();
+        for e in self.extenders(slot) {
+            let p = e.data_dir().join(file);
+            if p.is_file() {
+                let t = std::fs::read_to_string(&p)
+                    .map_err(|err| ModSetError::Io(format!("{}: {err}", p.display())))?;
+                extensions.push((e.id.as_str(), t));
+            }
+        }
+        let refs: Vec<(&str, &str)> = extensions.iter().map(|(i, t)| (*i, t.as_str())).collect();
+        crate::merge::merge_lists((m.id.as_str(), &text), &refs)
+            .map_err(|e| ModSetError::Parse(format!("data/{file} (slot {slot}): {e}")))
+    }
+
+    /// The mods that add to a slot's lists, in load order.
+    #[must_use]
+    pub fn extenders(&self, slot: &str) -> Vec<&ModInfo> {
+        self.mods
+            .iter()
+            .filter(|m| m.extends.iter().any(|s| s == slot))
+            .collect()
     }
 
     /// The mod that provides `data/<file>` ([`ModSet::find`]).
@@ -914,5 +1050,50 @@ mod tests {
             Ok("movement_agile")
         );
         assert!(!agile.contains("movement"));
+    }
+
+    #[test]
+    fn a_build_presents_itself_and_bad_fields_are_refused() {
+        let root = temp("present");
+        let mods = root.join("mods");
+        write_mod(&mods, "a", &manifest("a", "0.1.0", ""));
+        std::fs::create_dir_all(mods.join("a/data/menu")).expect("mkdir");
+        std::fs::write(mods.join("a/data/menu/bg.png"), b"png").expect("write");
+        let file = root.join("b.toml");
+        let write = |extra: &str| {
+            std::fs::write(
+                &file,
+                format!("[build]\nid = \"b\"\nname = \"Industrial\"\nmods = [\"a\"]\n{extra}"),
+            )
+            .expect("write");
+        };
+        write("");
+        let plain = ModSet::from_build(&file, &mods).expect("plain");
+        assert_eq!(plain.presentation().name, "Industrial");
+        assert_eq!(plain.presentation().title, None);
+        write(
+            "title = \" Rust & Steam \"\naccent = \"#4FA3e0\"\nmenu_background = \"menu/bg.png\"\n\
+             default_world_name = \"Factory\"\n",
+        );
+        let set = ModSet::from_build(&file, &mods).expect("presented");
+        let p = set.presentation();
+        assert_eq!(p.title.as_deref(), Some("Rust & Steam"));
+        assert_eq!(p.accent, Some([0x4f, 0xa3, 0xe0]));
+        assert_eq!(p.menu_background, Some(mods.join("a/data/menu/bg.png")));
+        assert_eq!(p.default_world_name.as_deref(), Some("Factory"));
+        for bad in [
+            "accent = \"blue\"\n",
+            "accent = \"#12345\"\n",
+            "title = \"\"\n",
+            "title = \"a\\nb\"\n",
+            "menu_background = \"menu/none.png\"\n",
+            "menu_background = \"menu/bg.jpg\"\n",
+            "menu_background = \"../x.png\"\n",
+            "colour = \"#000000\"\n",
+        ] {
+            write(bad);
+            assert!(ModSet::from_build(&file, &mods).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -35,6 +35,14 @@ const SPIKE_CAPACITY: usize = 8192;
 /// not stuck.
 const STUCK_TICKS: u32 = 60;
 const STUCK_BLOCKS: f64 = 2.0;
+/// The run is given up when no frame was presented for this long (a
+/// minimized window, the display off, a lost GPU), T1-26.
+const STALL: Duration = Duration::from_secs(30);
+/// The run is given up when the player is not playing this long after the
+/// world opened (terrain never ready around it).
+const NEVER_PLAYED: Duration = Duration::from_secs(300);
+/// A progress line on stdout this often, so a stuck run shows why.
+const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// Which route to take.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -179,6 +187,13 @@ pub struct Bench {
     /// Walking: ticks since the last progress check and where it was.
     stuck_ticks: u32,
     stuck_from: Option<[f64; 2]>,
+    /// When the world was opened, the last frame presented and the last
+    /// progress line (the watchdog, T1-26).
+    opened: Instant,
+    last_presented: Instant,
+    last_heartbeat: Instant,
+    /// Why the run was given up, if it was.
+    aborted: Option<String>,
 }
 
 impl Bench {
@@ -200,7 +215,68 @@ impl Bench {
             spikes_dropped: 0,
             stuck_ticks: 0,
             stuck_from: None,
+            opened: Instant::now(),
+            last_presented: Instant::now(),
+            last_heartbeat: Instant::now(),
+            aborted: None,
         }
+    }
+
+    /// Checks that the run makes progress; called whenever the event loop
+    /// is idle, even when no frame is drawn. Prints a progress line every
+    /// minute. Returns `true` when the run must be given up: the world
+    /// closed, the player never started playing, or frames stopped being
+    /// presented. The reason goes into the summary.
+    pub fn watchdog(&mut self, session: Option<&Session>, playing_since: Option<Instant>) -> bool {
+        let state = |s: &Session| {
+            let p = s.player().pos;
+            format!(
+                "playing {}, terrain loading {}, position {:.0} {:.0} {:.0}",
+                s.is_playing(),
+                s.terrain_loading(),
+                p.x,
+                p.y,
+                p.z
+            )
+        };
+        if self.last_heartbeat.elapsed() >= HEARTBEAT {
+            self.last_heartbeat = Instant::now();
+            let measured = self.started.map_or(0, |t| t.elapsed().as_secs());
+            println!(
+                "bench: {} s since the world opened, measured {measured} of {} s, {} frames; {}",
+                self.opened.elapsed().as_secs(),
+                self.duration.as_secs(),
+                self.frames.len(),
+                session.map_or_else(|| "no world".to_owned(), state)
+            );
+        }
+        let reason = match session {
+            None => Some("the world closed".to_owned()),
+            Some(s) if playing_since.is_none() && self.opened.elapsed() >= NEVER_PLAYED => {
+                Some(format!(
+                    "not playing {} s after the world opened ({})",
+                    NEVER_PLAYED.as_secs(),
+                    state(s)
+                ))
+            }
+            Some(s) if self.last_presented.elapsed() >= STALL => Some(format!(
+                "no frame presented for {} s: window minimized, display off or GPU lost ({})",
+                self.last_presented.elapsed().as_secs(),
+                state(s)
+            )),
+            Some(_) => None,
+        };
+        if let Some(r) = reason {
+            self.abort(r);
+            return true;
+        }
+        false
+    }
+
+    /// Gives the run up; the summary says why.
+    pub fn abort(&mut self, reason: String) {
+        eprintln!("bench: run aborted: {reason}");
+        self.aborted.get_or_insert(reason);
     }
 
     /// The route's input for this tick (and yaw changes on the session).
@@ -295,6 +371,7 @@ impl Bench {
         cost: &FrameCost,
         playing_since: Option<Instant>,
     ) -> bool {
+        self.last_presented = Instant::now();
         let Some(since) = playing_since else {
             return false;
         };
@@ -339,8 +416,13 @@ impl Bench {
         }
         std::fs::write(dir.join(format!("frames-{stamp}.csv")), csv)?;
         std::fs::write(dir.join(format!("spikes-{stamp}.csv")), self.spikes_csv())?;
+        let aborted = self
+            .aborted
+            .as_ref()
+            .map(|r| format!("RUN ABORTED: {r}\n"))
+            .unwrap_or_default();
         let summary = format!(
-            "{}route: {}, {:.0} blocks {}; {} memory samples\n{}",
+            "{aborted}{}route: {}, {:.0} blocks {}; {} memory samples\n{}",
             summarize(&self.frames, &self.ram, gpu, profile),
             route_name(self.route),
             self.distance,
@@ -635,6 +717,19 @@ mod tests {
         // 45 − 30 ms acquire = 15 ms outside, so acquire dominates.
         assert!(row.contains(",acquire,"), "{row}");
         assert_eq!(header.split(',').count(), row.split(',').count());
+    }
+
+    #[test]
+    fn a_run_without_its_world_is_aborted_and_says_why() {
+        let mut b = Bench::new(1, Route::Walk);
+        assert!(b.watchdog(None, None));
+        let dir = std::env::temp_dir().join(format!("bench-abort-{}", std::process::id()));
+        let (_, summary) = b.finish(&dir, "test GPU", "Default").expect("written");
+        assert!(
+            summary.starts_with("RUN ABORTED: the world closed\n"),
+            "{summary}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

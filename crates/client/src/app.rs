@@ -18,7 +18,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
-use crate::menu::{self, Menu, MenuAction, PauseAction, TITLE};
+use crate::menu::{self, Menu, MenuAction, PauseAction};
 use crate::view::{SKY, WorldView};
 
 const TICK: Duration = Duration::from_millis(50);
@@ -205,6 +205,7 @@ impl App {
             settings.gpu.adapter_name = Some(g.clone());
         }
         let mut menu = Menu::new(opts.data_dir.join("worlds"), &settings);
+        menu.set_build(opts.mods.presentation());
         menu.message = error.map(|e| format!("Settings were damaged and reset: {e}"));
         Self {
             opts,
@@ -315,6 +316,26 @@ impl App {
     }
 
     fn open_world(&mut self, dir: PathBuf) {
+        // A world belongs to the build that first opened it (T1-27).
+        match client::worlds::WorldInfo::load(&dir) {
+            Ok(mut info) => match info.claim(self.opts.mods.build()) {
+                Ok(true) => {
+                    if let Err(e) = info.save(&dir) {
+                        self.menu.message = Some(format!("world.toml: {e}"));
+                        return;
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    self.menu.message = Some(e);
+                    return;
+                }
+            },
+            Err(e) => {
+                self.menu.message = Some(e.to_string());
+                return;
+            }
+        }
         let config = self.session_config();
         self.start_session(Session::open(&dir, config));
     }
@@ -636,6 +657,11 @@ impl App {
             }
         }
         if let Some(e) = failed {
+            if let Some(b) = &mut self.bench {
+                b.abort(format!("the world stopped: {e}"));
+                self.finish_bench(event_loop);
+                return;
+            }
             self.close_world();
             self.menu.message = Some(format!("The world stopped: {e}"));
         }
@@ -1101,7 +1127,7 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title(TITLE)
+            .with_title(self.menu.title())
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1271,7 +1297,19 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // A bench run must end even when no frame is drawn (T1-26).
+        let stop = match &mut self.bench {
+            Some(b) => b.watchdog(
+                self.game.as_ref().map(|g| &g.session),
+                self.game.as_ref().and_then(|g| g.playing_since),
+            ),
+            None => false,
+        };
+        if stop {
+            self.finish_bench(event_loop);
+            return;
+        }
         if let Some(w) = &self.window {
             w.request_redraw();
         }

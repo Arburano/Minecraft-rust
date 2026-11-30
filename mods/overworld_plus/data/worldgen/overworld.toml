@@ -6,6 +6,14 @@
 engine = "climate"
 sea_level = 62
 
+# Lists other mods may add to (T1-27, docs/modding/builds.md "Extending a
+# slot"): a mod with `extends = ["worldgen:overworld"]` puts its own
+# [[biomes]] and [[tree_kinds]] in data/worldgen/overworld.toml. New biomes go
+# before the catch-all "plains".
+[merge]
+biomes = { before = "plains" }
+tree_kinds = {}
+
 [climate]
 continentalness_scale = 0.0011   # ~900-block continents and oceans
 erosion_scale = 0.0016           # where mountains may rise

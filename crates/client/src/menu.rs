@@ -76,9 +76,83 @@ pub struct Menu {
     add_name: String,
     add_address: String,
     lan: Option<client::lan::LanListener>,
+    look: Look,
+}
+
+/// How the build wants the menu to look (T1-27).
+struct Look {
+    title: String,
+    accent: Color32,
+    background: Option<PathBuf>,
+    /// The background, once loaded (`Err`: could not be read, not retried).
+    texture: Option<Result<egui::TextureHandle, ()>>,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            title: TITLE.to_owned(),
+            accent: Color32::WHITE,
+            background: None,
+            texture: None,
+        }
+    }
+}
+
+/// Largest menu background side, in pixels.
+const MAX_BACKGROUND: u32 = 4096;
+
+/// Reads a PNG into an egui image (RGBA8; at most [`MAX_BACKGROUND`] a side).
+fn read_background(path: &std::path::Path) -> Option<egui::ColorImage> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w == 0 || h == 0 || w > MAX_BACKGROUND || h > MAX_BACKGROUND {
+        return None;
+    }
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let channels = info.color_type.samples();
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for px in buf.chunks_exact(channels).take((w * h) as usize) {
+        rgba.extend_from_slice(&match channels {
+            1 => [px[0], px[0], px[0], 255],
+            2 => [px[0], px[0], px[0], px[1]],
+            3 => [px[0], px[1], px[2], 255],
+            _ => [px[0], px[1], px[2], px[3]],
+        });
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        &rgba,
+    ))
 }
 
 impl Menu {
+    /// Takes the build's title, accent, background and default world name
+    /// (T1-27); without them the menu keeps its own look.
+    pub fn set_build(&mut self, p: &world::modset::Presentation) {
+        self.look = Look {
+            title: p.title.clone().unwrap_or_else(|| TITLE.to_owned()),
+            accent: p
+                .accent
+                .map_or(Color32::WHITE, |[r, g, b]| Color32::from_rgb(r, g, b)),
+            background: p.menu_background.clone(),
+            texture: None,
+        };
+        if let Some(n) = &p.default_world_name {
+            self.new_name.clone_from(n);
+        }
+    }
+
+    /// The title the build gives the game.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.look.title
+    }
+
     /// A menu over the worlds in `worlds_root`.
     #[must_use]
     pub fn new(worlds_root: PathBuf, settings: &Settings) -> Self {
@@ -103,6 +177,7 @@ impl Menu {
             add_name: String::new(),
             add_address: String::new(),
             lan: None,
+            look: Look::default(),
         }
     }
 
@@ -120,12 +195,38 @@ impl Menu {
     /// Draws the open screen.
     pub fn show(&mut self, ui: &mut Ui, settings: &Settings) -> MenuAction {
         let mut action = MenuAction::None;
+        if self.look.texture.is_none()
+            && let Some(path) = &self.look.background
+        {
+            self.look.texture = Some(
+                read_background(path)
+                    .map(|img| {
+                        ui.ctx()
+                            .load_texture("menu-background", img, Default::default())
+                    })
+                    .ok_or(()),
+            );
+        }
+        let background = match &self.look.texture {
+            Some(Ok(t)) => Some(t.id()),
+            _ => None,
+        };
+        let (title, accent) = (self.look.title.clone(), self.look.accent);
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.fill(Color32::from_rgb(24, 28, 36)))
             .show(ui, |ui| {
+                if let Some(id) = background {
+                    // Darkened, so the menu stays readable.
+                    ui.painter().image(
+                        id,
+                        ui.max_rect(),
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::from_gray(110),
+                    );
+                }
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    ui.heading(RichText::new(TITLE).size(30.0).strong());
+                    ui.heading(RichText::new(title).size(30.0).strong().color(accent));
                     ui.add_space(24.0);
                     if let Some(m) = &self.message {
                         ui.colored_label(Color32::from_rgb(255, 200, 120), m);
@@ -337,6 +438,9 @@ impl Menu {
                         ui.add_space(ui.available_width() / 2.0 - 230.0);
                         ui.label(RichText::new(&info.name).strong());
                         ui.small(format!("seed {}", info.seed));
+                        if let Some(b) = &info.build {
+                            ui.small(format!("build {b}"));
+                        }
                         if ui.button("Play").clicked() {
                             action = MenuAction::Play(dir.clone());
                         }

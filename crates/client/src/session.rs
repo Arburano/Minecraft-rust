@@ -306,6 +306,7 @@ impl Session {
                 flying: spawn.flying,
                 fly_speed: spawn.fly_speed,
             },
+            build: None,
         };
         // The server streams 2 columns beyond what the client renders (light
         // and meshing of the border need them). The settings keep the render

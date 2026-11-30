@@ -61,6 +61,11 @@ struct RawConfig {
     trees: RawTrees,
     #[serde(default)]
     tree_kinds: Vec<RawTreeKind>,
+    /// Which lists other mods may extend (T1-27): read by the mod loader
+    /// (`world::merge`), ignored here, so the provider's file also parses
+    /// when read directly.
+    #[serde(default, rename = "merge")]
+    _merge: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]

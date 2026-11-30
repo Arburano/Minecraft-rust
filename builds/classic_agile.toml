@@ -5,3 +5,6 @@ id = "classic_agile"
 name = "Classic (agile movement)"
 description = "The overworld with dash, double jump, wall slide, crawl and glide"
 mods = ["core", "movement_agile", "overworld"]
+# How the build presents itself (T1-27); working name (open question 15).
+title = "Voxel Engine: Agile (working title)"
+accent = "#f0b45a"

@@ -24,7 +24,14 @@ id = "classic"                     # [a-z0-9_]
 name = "Classic"                   # shown to players
 description = "The overworld with the shared base"
 mods = ["core", "movement", "overworld"]   # dependencies are added automatically
+# Optional: how the build presents itself (T1-27).
+title = "Rust & Steam"             # window title and menu heading (default: the engine's working title)
+accent = "#4fa3e0"                 # menu accent color
+menu_background = "menu/background.png"   # a PNG under one of the build's mods' data/, at most 4096 px a side
+default_world_name = "New factory" # the name a new world gets
 ```
+
+The fields are checked when the build is read: a title of 1–64 characters, a `#rrggbb` color, a `.png` that a mod of the build has. A world records the build that first opens it (`build` in `world.toml`); another build refuses it and names the right one, because its generator and content would mix into the saved terrain. Worlds from before T1-27 take the build of the first game that opens them.
 
 Running a build:
 
@@ -43,6 +50,7 @@ cargo run -p client --bin bots -- --embedded /tmp/w --build classic
 | `data/blocks/*.toml` | merged: each mod adds blocks under its own id | `core:stone`, later `nether:netherrack` |
 | `data/entities/limits.toml` | merged: each mod adds kinds; a later mod replaces an entry or `[default]` | `mobs` adds its creatures to the core defaults |
 | other files (`worldgen/<dimension>.toml`, `movement/profile.toml`) | provided: the last mod in load order that has the file | `overworld` provides `worldgen/overworld.toml` |
+| lists of a slot's file that its provider declares mergeable | extended: mods that declare `extends = ["<slot>"]` add entries ("Extending a slot" below) | a biome mod adds `[[biomes]]` to `overworld_plus` |
 
 Load order: dependencies first, ties by id. A missing mod, a version mismatch, a cycle or a file no mod provides is a clear error at start (`world::ModSetError`).
 
@@ -77,6 +85,40 @@ A world remembers the generator that made it (`server.toml`), so it opens only w
 ## World-generation modules
 
 A world module provides its dimension's `worldgen/<dimension>.toml`, which picks a landscape engine (`worldgen.md`, "Engines") and names every block it places. A module that replaces only the generation (like `overworld_plus`) brings just its engine settings, biomes, tree kinds and the blocks they need; everything else in the build stays. A world module declares `provides = ["worldgen:<dimension>"]`; a build with two providers for one slot fails at load, and one without a provider for the overworld fails at start (slots, ADR-0013, T1-18). The movement profile is a slot too (`movement`): [movement-profiles.md](movement-profiles.md).
+
+## Extending a slot
+
+Since T1-27 (open question 23, owner 2026-11-29) several mods can add entries to one generator's lists without one mod copying the whole file.
+
+- **The provider opts in per list** with a `[merge]` table in its file. Each list is an array of tables keyed by a field (`key`, default `id`). New entries go before the entry named by `before`, or at the end:
+
+  ```toml
+  # mods/overworld_plus/data/worldgen/overworld.toml
+  [merge]
+  biomes = { before = "plains" }   # biomes match in file order; "plains" catches the rest
+  tree_kinds = {}
+  ```
+
+- **An extending mod declares the slot** in `mod.toml` (`extends = ["worldgen:overworld"]`, usually with a dependency on the provider) and puts a file under the same path holding only those lists:
+
+  ```toml
+  # mods/swamps/data/worldgen/overworld.toml
+  [[biomes]]
+  id = "swamp"
+  climate = { humidity = [0.85, 1.0], temperature = [0.5, 1.0] }
+  top = "core:dirt"
+  filler = "core:dirt"
+  filler_depth = 2
+  trees_per_column = 2.0
+  ```
+
+- **Rules** (`world::merge`, read through `ModSet::read_slot`, so the server and the client see the same data):
+  - entries join in load order;
+  - a key used twice is an error naming both mods;
+  - a key outside the declared lists, or an extension of a provider without `[merge]`, is an error;
+  - everything else in the file stays the provider's.
+- **Worlds:** `server.toml` records the extenders with the slot's provider (`overworld_plus@0.1.0 + swamps@0.1.0`). Adding or removing one is reported as a notice when the world opens: terrain already saved keeps its biomes, and new terrain uses the new lists, so borders may not match.
+- `overworld_plus` declares `biomes` and `tree_kinds`. Ores have no ids yet, so they are not mergeable.
 
 ## Rules for cutting modules
 
@@ -166,7 +208,7 @@ Example builds once these exist:
 
 ## Not done yet
 
-- The build id is not stored in the world, and opening a world with a different build is not checked (with T1-18's slot checks).
+- The server checks the world's generator and slots, not the build id: a dedicated server may open a world with another build whose generator matches (the client's single-player worlds record and check the build, T1-27).
 - The server does not send its mod list to the client (`mod_manifest_hash` in `Welcome` is zero); both sides must run the same build.
 - The updater (ADR-0010) does not download per build.
 - A per-build release binary with only its capabilities' features (the build tool, ADR-0018 "Not decided here").
