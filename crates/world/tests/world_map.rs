@@ -276,10 +276,16 @@ fn section_versions_change_with_edits_and_reinserts() {
     assert!(v0b > v0);
     assert_eq!(map.section_version(s1), Some(v1));
     assert_eq!(map.section_version(other), Some(vo));
-    map.set_block(BlockPos::new(3, 4, 5), stone).expect("same block");
-    assert_eq!(map.section_version(s0), Some(v0b), "no change, same version");
+    map.set_block(BlockPos::new(3, 4, 5), stone)
+        .expect("same block");
     assert_eq!(
-        map.section(s0).map(|s| s.get(BlockPos::new(3, 4, 5).index_in_section())),
+        map.section_version(s0),
+        Some(v0b),
+        "no change, same version"
+    );
+    assert_eq!(
+        map.section(s0)
+            .map(|s| s.get(BlockPos::new(3, 4, 5).index_in_section())),
         Some(stone)
     );
     let col = map.remove_column(c).expect("loaded");
