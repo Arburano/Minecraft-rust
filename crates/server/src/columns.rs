@@ -27,7 +27,9 @@ pub fn encode(col: &Column, dimension: u8) -> Result<Arc<[u8]>, ProtocolError> {
 /// A live column back from its encoded message (server block numbering).
 #[must_use]
 pub fn decode(bytes: &[u8], registry: &Registry) -> Option<Column> {
-    let ChunkStream::Column(payload) = ChunkStream::decode(bytes).ok()?;
+    let Ok(ChunkStream::Column(payload)) = ChunkStream::decode(bytes) else {
+        return None;
+    };
     let record = payload.decode().ok()?;
     Column::from_sections(record.pos, record.bounds, record.sections, registry)
 }

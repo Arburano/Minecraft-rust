@@ -548,6 +548,16 @@ impl Menu {
                     }
                 });
                 ui.end_row();
+                // Far LOD from height tiles (T1-28).
+                ui.label("Far view");
+                ui.horizontal(|ui| {
+                    for (chunks, name) in
+                        [(0, "Off"), (64, "64 chunks"), (128, "128"), (256, "256")]
+                    {
+                        ui.radio_value(&mut d.far_view, chunks, name);
+                    }
+                });
+                ui.end_row();
                 ui.label("Field of view");
                 ui.add(egui::Slider::new(&mut d.fov_degrees, 50.0..=110.0).suffix("°"));
                 ui.end_row();

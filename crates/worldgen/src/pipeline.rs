@@ -297,6 +297,22 @@ impl GenContext {
         Surface { height, biome }
     }
 
+    /// The topmost block at world `(x, z)` as the terrain stage places it
+    /// (sea water over low land, beach sand, the biome's top): its y and
+    /// state. The far LOD's source (T1-28): no caves, ores or trees.
+    #[must_use]
+    pub fn top(&self, wx: i32, wz: i32) -> (i32, BlockStateId) {
+        let cfg = &self.config;
+        let s = self.surface(wx, wz);
+        if s.height < cfg.sea_level {
+            return (cfg.sea_level, cfg.terrain.fluid);
+        }
+        if s.height <= cfg.sea_level + cfg.beach_max_above_sea {
+            return (s.height, cfg.beach);
+        }
+        (s.height, cfg.biomes[usize::from(s.biome)].top)
+    }
+
     /// A deterministic random stream for a decision keyed by `key`.
     #[must_use]
     pub fn rng(&self, key: &[i64]) -> Rng {

@@ -32,7 +32,10 @@ mod input;
 pub mod lan;
 mod wire;
 
-pub use chunks::{ChunkStream, ColumnPayload, MAX_COLUMN_COMPRESSED, MAX_COLUMN_RAW};
+pub use chunks::{
+    ChunkStream, ColumnPayload, LOD_SAMPLES, LodPayload, MAX_COLUMN_COMPRESSED, MAX_COLUMN_RAW,
+    MAX_LOD_COMPRESSED,
+};
 pub use control::{
     ClientControl, HandshakeHeader, Hello, KickReason, MAX_NAME_LEN, MAX_TEXT_LEN, RegistrySync,
     ServerControl, Spawn, Welcome,
@@ -40,14 +43,17 @@ pub use control::{
 pub use entities::{
     ABILITY_STATE_BYTES, Correction, EntityDatagram, EntityUpdate, Look, MAX_ENTITY_UPDATES, Step8,
 };
-pub use events::{BlockChange, ClientEvent, MAX_BLOCK_CHANGES, MAX_CHAT_LEN, ServerEvent};
+pub use events::{
+    BlockChange, ClientEvent, LodTileXz, MAX_BLOCK_CHANGES, MAX_CHAT_LEN, MAX_LOD_REQUEST,
+    ServerEvent,
+};
 pub use frame::{FRAME_HEADER_LEN, MAX_FRAME, encode_frame, split_frame};
 pub use input::{Buttons, InputDatagram, Intent, MAX_INTENTS};
 pub use wire::{Angle8, Angle16, BlockXyz, ColumnXz, NetId, RelPos};
 
 /// Version of the message layouts. Any change to a message type that an older
 /// build cannot decode raises it (and the golden files in `tests/golden/`).
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// QUIC ALPN of this protocol family (`networking-protocol.md`).
 pub const ALPN: &[u8] = b"vxl/1";

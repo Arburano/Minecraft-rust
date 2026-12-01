@@ -57,6 +57,8 @@ pub struct ConnContext {
     pub block_states: Arc<Vec<String>>,
     /// The capabilities the server runs (ADR-0018), sent in `Welcome`.
     pub capabilities: Vec<String>,
+    /// Far-LOD tiles (T1-28).
+    pub lod: Arc<crate::lod::LodService>,
 }
 
 fn close(conn: &Connection, code: u32, reason: &str) {
@@ -191,6 +193,7 @@ async fn play(
         conn.clone(),
         ctx.world.clone(),
         id.clone(),
+        Arc::clone(&ctx.lod),
     ));
 
     let mut tokens = DATAGRAM_BURST;
@@ -287,7 +290,13 @@ async fn play(
 /// Reads the client's events stream and forwards edits to the world, marking
 /// those over the rate limit so the world refuses them. A malformed event
 /// closes the connection.
-async fn read_client_events(conn: Connection, world: Sender<ToWorld>, id: String) {
+async fn read_client_events(
+    conn: Connection,
+    world: Sender<ToWorld>,
+    id: String,
+    lod: Arc<crate::lod::LodService>,
+) {
+    let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let Ok((_, mut recv)) = conn.accept_bi().await else {
         return;
     };
@@ -308,6 +317,25 @@ async fn read_client_events(conn: Connection, world: Sender<ToWorld>, id: String
                         state,
                         dimension,
                     } => Some((seq, pos, Edit::Place(state), dimension)),
+                    ClientEvent::LodRequest { dimension, tiles } => {
+                        use std::sync::atomic::Ordering;
+                        for tile in tiles {
+                            // Over the cap: dropped; the client asks again.
+                            if in_flight.load(Ordering::Relaxed) >= crate::lod::MAX_IN_FLIGHT {
+                                break;
+                            }
+                            in_flight.fetch_add(1, Ordering::Relaxed);
+                            let rx = lod.request(dimension, tile);
+                            let (conn, in_flight) = (conn.clone(), Arc::clone(&in_flight));
+                            tokio::spawn(async move {
+                                if let Ok(Some(bytes)) = rx.await {
+                                    send_column(&conn, &bytes, crate::lod::LOD_PRIORITY).await;
+                                }
+                                in_flight.fetch_sub(1, Ordering::Relaxed);
+                            });
+                        }
+                        None
+                    }
                     ClientEvent::Chat { text } => {
                         // Chat UI comes with stage 4; the world sees commands.
                         let _ = world.send(ToWorld::Chat {

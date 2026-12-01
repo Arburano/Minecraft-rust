@@ -106,7 +106,9 @@ async fn receive_until(
         let left = deadline.saturating_duration_since(Instant::now());
         let mut s = tokio::time::timeout(left, conn.accept_uni()).await??;
         let bytes = s.read_to_end(ChunkStream::MAX_LEN).await?;
-        let ChunkStream::Column(c) = ChunkStream::decode(&bytes)?;
+        let ChunkStream::Column(c) = ChunkStream::decode(&bytes)? else {
+            anyhow::bail!("a LOD tile nobody asked for");
+        };
         let record = c.decode()?;
         got.insert(record.pos);
     }

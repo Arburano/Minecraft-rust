@@ -383,13 +383,19 @@ impl App {
     fn start_session(&mut self, opened: Result<Session, client::session::SessionError>) {
         let Some(gpu) = &self.gpu else { return };
         match opened {
-            Ok(session) => {
+            Ok(mut session) => {
                 let (textures, line) = block_textures(
                     &self.settings,
                     &self.opts,
                     &self.play_mods,
                     session.registry(),
                 );
+                // Far LOD (T1-28): block colors from the textures.
+                session.set_lod_colors(client::textures::top_colors(
+                    &textures,
+                    session.registry().len(),
+                ));
+                session.set_far_view(self.settings.far_view);
                 self.textures_line = line;
                 let view = WorldView::new(
                     &gpu.device,
@@ -566,6 +572,10 @@ impl App {
             game.session.registry(),
         );
         game.view.set_textures(&gpu.device, &gpu.queue, &textures);
+        game.session.set_lod_colors(client::textures::top_colors(
+            &textures,
+            game.session.registry().len(),
+        ));
         self.textures_line = line;
     }
 
@@ -787,6 +797,7 @@ impl App {
                 p.set_params(&gpu.queue, &first, t);
             }
             self.cost.sync = game.view.sync(&gpu.queue, &mut game.session);
+            game.view.sync_far(&gpu.device, &mut game.session);
             let prepare_start = Instant::now();
             let alpha = game.acc.as_secs_f64() / TICK.as_secs_f64();
             let rs = self.settings.quality.settings();
@@ -830,12 +841,23 @@ impl App {
             }
             _ => false,
         };
-        let post = self.game.as_ref().and_then(|g| g.post.as_ref());
-        let world_target = match (&gpu.scene, post) {
-            (Some(scene), Some(_)) => scene,
+        let has_post = self.game.as_ref().is_some_and(|g| g.post.is_some());
+        let world_target = match (&gpu.scene, has_post) {
+            (Some(scene), true) => scene,
             _ => &view,
         };
         if !graph_drawn {
+            // Far LOD first (T1-28); the terrain then draws over it.
+            let far_drawn = match &mut self.game {
+                Some(game) => game.view.render_far(
+                    &gpu.device,
+                    &mut encoder,
+                    world_target,
+                    (gpu.config.width, gpu.config.height),
+                    clear,
+                ),
+                None => false,
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -843,7 +865,11 @@ impl App {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
+                        load: if far_drawn {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(clear)
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -851,7 +877,7 @@ impl App {
                     view: &gpu.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: if post.is_some() {
+                        store: if has_post {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -865,6 +891,7 @@ impl App {
                 game.view.render(&mut pass);
             }
         }
+        let post = self.game.as_ref().and_then(|g| g.post.as_ref());
         if let (Some(scene), Some(p)) = (&gpu.scene, post) {
             p.render(&gpu.device, &mut encoder, scene, &gpu.depth, &view);
         }
@@ -962,6 +989,9 @@ impl App {
             MenuAction::SaveSettings(s) => {
                 self.settings = s;
                 self.save_settings();
+                if let Some(game) = &mut self.game {
+                    game.session.set_far_view(self.settings.far_view);
+                }
             }
             MenuAction::ApplyPacks(s) => {
                 let textures_changed = s.resource_packs != self.settings.resource_packs;
@@ -1076,7 +1106,18 @@ fn debug_text(g: &Game, gpu_line: &str) -> String {
         g.session.loader().meshes().len(),
         l.submitted,
         g.view.upload_errors(),
-    ) + &g.session.net_stats().map_or(String::new(), |n| {
+    ) + &{
+        let (shown, needed, pending) = g.session.lod_counts();
+        if g.session.far_view() > 0.0 {
+            format!(
+                "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
+                g.session.far_view() / 16.0,
+                g.view.far_tiles()
+            )
+        } else {
+            String::new()
+        }
+    } + &g.session.net_stats().map_or(String::new(), |n| {
         format!(
             "\nserver: {} players in view, {} corrections (max {:.2} blocks)",
             n.others, n.corrections, n.max_correction

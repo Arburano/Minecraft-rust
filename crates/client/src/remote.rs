@@ -97,6 +97,9 @@ pub enum RemoteEvent {
     Blocks(u8, Vec<(BlockPos, BlockStateId)>),
     /// A new spawn: after a travel to another dimension (T4-02).
     Respawn(Spawn),
+    /// A far-LOD height tile of a dimension (T1-28), states in this
+    /// client's block IDs.
+    Lod(u8, lod::LodTile),
     /// The server's answer to one of our edits.
     EditAck {
         /// Our sequence number.
@@ -431,6 +434,40 @@ fn decode_payload(
     Column::from_sections(record.pos, bounds, record.sections, registry)
 }
 
+/// A far-LOD tile in this client's block IDs (unknown states become the
+/// registry's `missing` block).
+fn decode_lod(
+    p: &protocol::LodPayload,
+    registry: &Registry,
+    remap: &Option<Vec<BlockStateId>>,
+) -> Option<RemoteEvent> {
+    let (heights, states) = p.decode().ok()?;
+    let blocks = states
+        .into_iter()
+        .map(|s| match remap.as_ref() {
+            Some(t) => {
+                t.get(usize::from(s))
+                    .copied()
+                    .unwrap_or(registry.missing())
+                    .0
+            }
+            None => s,
+        })
+        .collect();
+    let key = lod::TileKey {
+        level: p.tile.level,
+        x: p.tile.x,
+        z: p.tile.z,
+    };
+    let tile = lod::LodTile {
+        key,
+        heights,
+        blocks,
+    };
+    tile.is_complete()
+        .then_some(RemoteEvent::Lod(p.dimension, tile))
+}
+
 async fn receive_columns(
     conn: Connection,
     events: Sender<RemoteEvent>,
@@ -447,7 +484,10 @@ async fn receive_columns(
             };
             // Decompression and decoding are CPU work: off the async workers.
             let event = tokio::task::spawn_blocking(move || {
-                let ChunkStream::Column(payload) = ChunkStream::decode(&bytes).ok()?;
+                let payload = match ChunkStream::decode(&bytes).ok()? {
+                    ChunkStream::Column(p) => p,
+                    ChunkStream::Lod(p) => return decode_lod(&p, &registry, &remap),
+                };
                 if focus.is_some_and(|f| !f.wants(payload.pos.into())) {
                     // Not needed now: kept compressed, decoded when needed.
                     return Some(RemoteEvent::Packed(payload.pos.into(), payload));

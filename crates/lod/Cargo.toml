@@ -1,6 +1,6 @@
 [package]
 name = "lod"
-description = "LOD rings: 16^3 voxel sections at 2^n blocks per voxel, dirty propagation, disk cache."
+description = "Far LOD: height tiles in rings around the viewer (T1-28); later voxel LOD sections."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 world = { path = "../world" }
+bytemuck = { workspace = true }
 
 [lints]
 workspace = true

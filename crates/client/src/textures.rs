@@ -121,6 +121,44 @@ pub struct BlockTextures {
     pub size: u32,
 }
 
+/// The average color of each block state's top face (RGBA8, `r` in the low
+/// byte; sRGB like the texels), from the textures' smallest mip level: the
+/// far-LOD colors (T1-28). States without a texture are mid gray.
+#[must_use]
+pub fn top_colors(textures: &BlockTextures, states: usize) -> Vec<u32> {
+    let Some(array) = textures.set.arrays().first() else {
+        return vec![0xff80_8080; states];
+    };
+    let (layers, Some(last)) = (array.layers().max(1), array.levels().last()) else {
+        return vec![0xff80_8080; states];
+    };
+    let per_layer = last.len() / layers;
+    (0..states)
+        .map(|s| {
+            let Some(&layer) = textures.layer_table.get(s * 6) else {
+                return 0xff80_8080;
+            };
+            let start = layer as usize * per_layer;
+            let Some(px) = last.get(start..start + per_layer) else {
+                return 0xff80_8080;
+            };
+            let mut sum = [0u64; 3];
+            let mut n = 0u64;
+            for p in px.chunks_exact(4).filter(|p| p[3] > 0) {
+                for c in 0..3 {
+                    sum[c] += u64::from(p[c]);
+                }
+                n += 1;
+            }
+            if n == 0 {
+                return 0xff80_8080;
+            }
+            let c = |i: usize| (sum[i] / n) as u32;
+            c(0) | c(1) << 8 | c(2) << 16 | 0xff00_0000
+        })
+        .collect()
+}
+
 /// Builds every state's six face textures. `sources` are searched in order
 /// (resource packs top first, then the player's own installation); a face
 /// none of them has uses the block's fallback texture. Tints and the side

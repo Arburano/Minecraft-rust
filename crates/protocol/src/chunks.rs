@@ -16,6 +16,42 @@ use world::storage::{ColumnRecord, decode_column, encode_column};
 
 use crate::{ColumnXz, Message, ProtocolError, check};
 
+#[cfg(test)]
+mod lod_tests {
+    use super::*;
+
+    #[test]
+    fn a_lod_tile_round_trips_and_garbage_is_refused() {
+        let heights: Vec<i16> = (0..LOD_SAMPLES as i16).map(|i| i % 300 - 64).collect();
+        let states: Vec<u16> = (0..LOD_SAMPLES as u16).map(|i| i % 7).collect();
+        let tile = crate::LodTileXz {
+            level: 3,
+            x: -4,
+            z: 9,
+        };
+        let p = LodPayload::encode(0, tile, &heights, &states).expect("encodes");
+        assert!(p.zstd.len() < LOD_SAMPLES * 4);
+        let (h, s) = p.decode().expect("decodes");
+        assert_eq!((h, s), (heights.clone(), states.clone()));
+        let msg = ChunkStream::Lod(p.clone()).encode().expect("message");
+        assert_eq!(
+            ChunkStream::decode(&msg).expect("decodes"),
+            ChunkStream::Lod(p.clone())
+        );
+        let bad = LodPayload {
+            zstd: vec![1, 2, 3],
+            ..p.clone()
+        };
+        assert!(bad.decode().is_err());
+        let level = LodPayload {
+            tile: crate::LodTileXz { level: 9, ..tile },
+            ..p
+        };
+        assert!(level.decode().is_err());
+        assert!(LodPayload::encode(0, tile, &heights[..10], &states).is_err());
+    }
+}
+
 /// zstd level for columns on the wire (fast; saves use level 3).
 pub const ZSTD_LEVEL: i32 = 1;
 /// Largest compressed column payload.
@@ -93,12 +129,95 @@ impl ColumnPayload {
     }
 }
 
-/// The message of one chunk stream. LOD sections (stage 5) will be a variant
-/// of their own on the lod channel.
+/// Samples of a far-LOD tile (32 × 32, `lod.md`).
+pub const LOD_SAMPLES: usize = 32 * 32;
+/// Largest compressed LOD tile.
+pub const MAX_LOD_COMPRESSED: usize = 64 * 1024;
+
+/// One far-LOD height tile as sent (T1-28): heights and top-block states of
+/// its 32 × 32 samples, row by row, zstd-compressed.
+#[derive(Encode, Decode, Clone, Debug, PartialEq, Eq)]
+pub struct LodPayload {
+    /// The dimension.
+    pub dimension: u8,
+    /// Which tile.
+    pub tile: crate::LodTileXz,
+    /// zstd of 1,024 little-endian `i16` heights, then 1,024 `u16` states
+    /// (numbers of the connection's [`crate::RegistrySync`]).
+    pub zstd: Vec<u8>,
+}
+
+impl LodPayload {
+    /// Packs and compresses a tile's samples.
+    pub fn encode(
+        dimension: u8,
+        tile: crate::LodTileXz,
+        heights: &[i16],
+        states: &[u16],
+    ) -> Result<Self, ProtocolError> {
+        check(
+            heights.len() == LOD_SAMPLES && states.len() == LOD_SAMPLES,
+            "LOD tile samples",
+        )?;
+        let mut raw = Vec::with_capacity(LOD_SAMPLES * 4);
+        for h in heights {
+            raw.extend_from_slice(&h.to_le_bytes());
+        }
+        for s in states {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+        let zstd = zstd::bulk::compress(&raw, ZSTD_LEVEL)
+            .map_err(|e| ProtocolError::Malformed(e.to_string()))?;
+        let p = Self {
+            dimension,
+            tile,
+            zstd,
+        };
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// Decompresses the samples: heights and states. Bounded and never
+    /// panics on garbage.
+    pub fn decode(&self) -> Result<(Vec<i16>, Vec<u16>), ProtocolError> {
+        self.validate()?;
+        let mut raw = Vec::new();
+        zstd::stream::read::Decoder::new(self.zstd.as_slice())
+            .map_err(|e| ProtocolError::Malformed(e.to_string()))?
+            .take(LOD_SAMPLES as u64 * 4 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| ProtocolError::Malformed(format!("LOD zstd: {e}")))?;
+        check(raw.len() == LOD_SAMPLES * 4, "LOD tile size")?;
+        let (h, s) = raw.split_at(LOD_SAMPLES * 2);
+        Ok((
+            h.chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                .collect(),
+            s.chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect(),
+        ))
+    }
+
+    fn validate(&self) -> Result<(), ProtocolError> {
+        check((1..=5).contains(&self.tile.level), "LOD tile level")?;
+        if self.zstd.len() > MAX_LOD_COMPRESSED {
+            return Err(ProtocolError::TooLarge {
+                len: self.zstd.len(),
+                max: MAX_LOD_COMPRESSED,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The message of one chunk stream.
 #[derive(Encode, Decode, Clone, Debug, PartialEq, Eq)]
 pub enum ChunkStream {
     /// A full column.
     Column(ColumnPayload),
+    /// A far-LOD height tile (T1-28).
+    Lod(LodPayload),
 }
 
 impl Message for ChunkStream {
@@ -107,6 +226,7 @@ impl Message for ChunkStream {
     fn validate(&self) -> Result<(), ProtocolError> {
         match self {
             Self::Column(c) => c.validate(),
+            Self::Lod(l) => l.validate(),
         }
     }
 }

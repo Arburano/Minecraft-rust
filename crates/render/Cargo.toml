@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+lod = { path = "../lod" }
 mesh = { path = "../mesh" }
 light = { path = "../light" }
 glam = { workspace = true }

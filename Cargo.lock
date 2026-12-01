@@ -883,6 +883,7 @@ dependencies = [
  "engine-core",
  "glam 0.34.3",
  "light",
+ "lod",
  "memory-stats",
  "mesh",
  "net",
@@ -2703,6 +2704,7 @@ dependencies = [
 name = "lod"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
  "world",
 ]
 
@@ -4341,6 +4343,7 @@ dependencies = [
  "clap",
  "glam 0.34.3",
  "light",
+ "lod",
  "mesh",
  "naga",
  "png",
@@ -4697,6 +4700,7 @@ dependencies = [
  "crossbeam-channel",
  "engine-core",
  "glam 0.34.3",
+ "lod",
  "memory-stats",
  "net",
  "netcode",

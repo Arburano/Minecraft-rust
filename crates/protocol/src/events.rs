@@ -11,6 +11,20 @@ use crate::{BlockXyz, ColumnXz, Message, ProtocolError, check, check_text};
 pub const MAX_CHAT_LEN: usize = 256;
 /// Most block changes in one message.
 pub const MAX_BLOCK_CHANGES: usize = 4096;
+/// Most far-LOD tiles one request asks for (T1-28).
+pub const MAX_LOD_REQUEST: usize = 32;
+
+/// A far-LOD height tile (T1-28, `lod.md`): level 1 ..= 5 and its position
+/// in tiles of that level.
+#[derive(Encode, Decode, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LodTileXz {
+    /// Level (samples every `2^(level+1)` blocks).
+    pub level: u8,
+    /// Tile x.
+    pub x: i32,
+    /// Tile z.
+    pub z: i32,
+}
 
 /// One changed block, with the state as a number of [`crate::RegistrySync`].
 #[derive(Encode, Decode, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -49,6 +63,14 @@ pub enum ClientEvent {
         pos: BlockXyz,
         /// The placed state.
         state: u16,
+    },
+    /// Send these far-LOD tiles of `dimension` (T1-28), nearest first; each
+    /// comes back as a [`crate::ChunkStream::Lod`] stream.
+    LodRequest {
+        /// The dimension the client is in.
+        dimension: u8,
+        /// The tiles, at most [`MAX_LOD_REQUEST`].
+        tiles: Vec<LodTileXz>,
     },
 }
 
@@ -92,6 +114,13 @@ impl Message for ClientEvent {
         match self {
             Self::Chat { text } => check_text(text, MAX_CHAT_LEN, "chat text"),
             Self::Dig { .. } | Self::Place { .. } => Ok(()),
+            Self::LodRequest { tiles, .. } => {
+                check(tiles.len() <= MAX_LOD_REQUEST, "LOD request size")?;
+                check(
+                    tiles.iter().all(|t| (1..=5).contains(&t.level)),
+                    "LOD tile level",
+                )
+            }
         }
     }
 }
