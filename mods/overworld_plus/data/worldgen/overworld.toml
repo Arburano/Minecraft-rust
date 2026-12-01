@@ -17,7 +17,7 @@ tree_kinds = {}
 [climate]
 continentalness_scale = 0.0011   # ~900-block continents and oceans
 erosion_scale = 0.0016           # where mountains may rise
-ridge_scale = 0.0035             # peaks and valleys
+ridge_scale = 0.0018             # peaks and valleys (~550-block ranges)
 temperature_scale = 0.0012
 humidity_scale = 0.0014
 detail_scale = 0.03
@@ -27,7 +27,7 @@ continentalness = [[-1.0, 18], [-0.45, 30], [-0.2, 48], [-0.08, 59], [0.0, 64], 
 # Mountain factor by erosion: low erosion = high mountains.
 erosion = [[-1.0, 1.0], [-0.4, 0.8], [0.0, 0.35], [0.4, 0.12], [1.0, 0.05]]
 # Peak height (blocks) by ridge value 0 (valley) .. 1 (ridge), times the factor.
-ridges = [[0.0, 0], [0.4, 4], [0.7, 30], [0.9, 85], [1.0, 115]]
+ridges = [[0.0, 0], [0.3, 8], [0.55, 30], [0.75, 62], [0.9, 92], [1.0, 110]]
 inland = [-0.05, 0.25]           # mountains fade in from the coast
 height_cooling = 0.0035          # temperature drop per block above the sea (snowy peaks)
 blend = 3                        # biome borders fray over +-3 blocks

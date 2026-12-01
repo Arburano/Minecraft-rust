@@ -15,7 +15,8 @@ use render::terrain::renderer::{
     CameraParams, FrameStats, TerrainPath, TerrainRenderer, TerrainTextures,
 };
 
-/// Quads the shared buffer holds (8 bytes each, 64 MiB): enough for 16 chunks.
+/// Quads the shared buffer holds (8 bytes each, 64 MiB). Measured need
+/// (`capacity_probe`, classic_plus): 1.9 M quads at 16 chunks, 4.1 M at 24.
 const QUAD_CAPACITY: u32 = 8 << 20;
 
 /// Sky color (linear RGB), also the fog color and the clear color.

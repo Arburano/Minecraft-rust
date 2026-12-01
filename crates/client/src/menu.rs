@@ -542,6 +542,7 @@ impl Menu {
                         (QualityProfile::Low, "Low (8 chunks)"),
                         (QualityProfile::Default, "Default (12)"),
                         (QualityProfile::High, "High (16)"),
+                        (QualityProfile::Ultra, "Ultra (24)"),
                     ] {
                         ui.radio_value(&mut d.quality, p, name);
                     }
