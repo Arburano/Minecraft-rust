@@ -17,6 +17,8 @@ pub mod columns;
 pub mod conn;
 pub mod entities;
 pub mod game;
+#[cfg(feature = "moving_grids")]
+pub mod grids;
 pub mod metrics;
 pub mod node;
 pub mod partition;
@@ -440,6 +442,26 @@ impl Server {
                 )
                 .map_err(ServerError::World)?,
             );
+        }
+        // Moving grids (ADR-0019, T4-03): every dimension runs them with its
+        // own physics when the build requires the capability.
+        #[cfg(feature = "moving_grids")]
+        if mods.capabilities().contains(world::Capability::MovingGrids) {
+            let limits = sim::grids::GridLimits::from_mods(mods).map_err(|e| data(&e))?;
+            let setup = |id: &str| grids::GridSetup {
+                limits,
+                physics: dimensions
+                    .get(id)
+                    .map(|d| d.physics.clone())
+                    .unwrap_or_default(),
+            };
+            world
+                .enable_grids(setup(world::dimension::OVERWORLD))
+                .map_err(ServerError::World)?;
+            for w in &mut others {
+                let id = w.dimension().to_owned();
+                w.enable_grids(setup(&id)).map_err(ServerError::World)?;
+            }
         }
         let log = Arc::new(metrics::TickLog::default());
         world.set_log(Arc::clone(&log));

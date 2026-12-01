@@ -60,8 +60,8 @@ pub struct SubsystemContext<'a> {
 pub type SubsystemFactory =
     Arc<dyn Fn(&SubsystemContext<'_>) -> Result<Box<dyn Subsystem>, String> + Send + Sync>;
 
-/// The `dimensions` capability's subsystem: the node of worlds does the
-/// work; nothing ticks here.
+/// The subsystem of a structural capability (`dimensions`, `moving_grids`):
+/// the node and the regions do the work; nothing ticks here.
 struct DimensionsMarker;
 
 impl Subsystem for DimensionsMarker {
@@ -75,7 +75,8 @@ pub struct SubsystemRegistry {
 }
 
 impl SubsystemRegistry {
-    /// The subsystems this engine version implements: `zones` (T4-08).
+    /// The subsystems this engine version implements: `zones` (T4-08),
+    /// `dimensions` (T4-02) and, when compiled in, `moving_grids` (T4-03).
     #[must_use]
     pub fn builtin() -> Self {
         let mut r = Self::default();
@@ -84,6 +85,13 @@ impl SubsystemRegistry {
         // not a per-tick subsystem: a marker makes the capability known.
         r.register(
             Capability::Dimensions,
+            Arc::new(|_| Ok(Box::new(DimensionsMarker) as Box<dyn Subsystem>)),
+        );
+        // Moving grids (T4-03) run inside the regions' ticks and the node
+        // (`World::enable_grids`), not as a per-tick subsystem.
+        #[cfg(feature = "moving_grids")]
+        r.register(
+            Capability::MovingGrids,
             Arc::new(|_| Ok(Box::new(DimensionsMarker) as Box<dyn Subsystem>)),
         );
         r

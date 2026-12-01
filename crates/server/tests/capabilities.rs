@@ -284,28 +284,32 @@ fn an_unimplemented_capability_is_a_clear_error() {
     );
 }
 
-/// Without the `moving_grids` feature (`cargo test -p server
-/// --no-default-features`), a build requiring it fails at load.
+/// With the `moving_grids` feature a build requiring it starts (T4-03);
+/// without it (`cargo test -p server --no-default-features`) the build fails
+/// at load with a clear error.
 #[test]
-fn a_capability_compiled_out_is_a_clear_error() {
+fn moving_grids_starts_or_is_a_clear_error_when_compiled_out() {
     let root = mods_root("grids");
-    let Err(e) = Server::start(config(
+    let started = Server::start(config(
         build(&root, "industrial_test", &["grids_test"]),
         temp("grids-world"),
         SubsystemRegistry::builtin(),
-    )) else {
-        panic!("moving_grids has no subsystem yet, and may be compiled out");
+    ));
+    if cfg!(feature = "moving_grids") {
+        let server = started.expect("moving_grids is implemented");
+        assert!(server.capabilities().contains(Capability::MovingGrids));
+        server.shutdown();
+        return;
+    }
+    let Err(e) = started else {
+        panic!("moving_grids is compiled out");
     };
     let e = e.to_string();
     assert!(
         e.contains("build industrial_test")
             && e.contains("capability moving_grids")
-            && e.contains("mod grids_test"),
+            && e.contains("mod grids_test")
+            && e.contains("this server binary was built without it"),
         "{e}"
     );
-    if cfg!(feature = "moving_grids") {
-        assert!(e.contains("does not implement"), "{e}");
-    } else {
-        assert!(e.contains("this server binary was built without it"), "{e}");
-    }
 }

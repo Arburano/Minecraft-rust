@@ -1,6 +1,6 @@
 # Moving structures (grids)
 
-Decision: [ADR-0019](../adr/0019-moving-block-structures.md) (accepted 2026-11-27). Capability: `moving_grids` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md)). Background: [review of Create: Aeronautics and Sable](../research/moving-structures-review-2026-11-27.md). Status: storage, block physics data, mass properties, colliders, forces, sleeping, limits and the grid record are implemented in `sim::grids` (T4-03 part 1, Rapier behind the `moving_grids` feature); server wiring (region tick, grid store, handoff in the Exchange phase, partition) is T4-03 part 2; the rest is T4-04 … T4-06.
+Decision: [ADR-0019](../adr/0019-moving-block-structures.md) (accepted 2026-11-27). Capability: `moving_grids` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md)). Background: [review of Create: Aeronautics and Sable](../research/moving-structures-review-2026-11-27.md). Status: implemented by T4-03: storage, block physics data, mass properties, colliders, forces, sleeping and limits in `sim::grids` (Rapier behind the `moving_grids` feature), and on the server the region tick, ownership and handoff, the partition and the grid store (`server::grids`). Assembly, the mod API, riding, replication and rendering are T4-04 … T4-06.
 
 Goal: players build ships, aircraft, rockets and vehicles out of blocks; once assembled they fly, float, drive and crash with real physics, the machines on board keep working, and players walk on deck while they move.
 
@@ -91,6 +91,14 @@ Budget: a 1,000-block grid record ≈ 2–6 KB compressed (like a column, measur
 - A grid belongs to the region that holds its center of mass. Its swept bounds plus 2 sections count as an occupied area in the partition (T2-06), so regions merge before a grid reaches another region's terrain.
 - Handoff between regions moves the grid, its attached entities and its Rapier body in the Exchange phase.
 - Limits per region from `data/grids/limits.toml` (merged over the build, like entity limits): `max_grids`, `max_blocks_per_grid` (start 32,768), `physics_ms_per_tick` (start 2.0). Over budget: the grids farthest from players are frozen (kept walkable), then woken when there is time.
+
+As implemented (T4-03 part 2, `crates/server/src/grids.rs`):
+
+- Each region holding grids has one `GridWorld` (its Rapier world, origin at the first grid it received) and steps it in its tick right after players move, against its own live columns. The terrain collider cache is keyed by `WorldMap::section_version`, which changes on every block change and on every column (re)insert.
+- Between ticks, after the partition (the same step that moves test entities), each grid goes to the region whose territory covers the column of its center of mass. Outside every territory, or when that region is at `max_grids`, it is **dormant**: stored with its pose and velocity, not simulated. A handoff removes the grid from one Rapier world and inserts it into the other with its `f64` pose and velocity.
+- Only a grid within the view distance of a player of its region is a partition member (its swept bounds, rounded out to columns, plus 2 columns). Dormant grids and grids far from every player occupy nothing, so a grid never keeps terrain loaded on its own.
+- A grid whose swept bounds touch a column that is not live yet **waits**: held in place (a fixed body) until the terrain arrives, so it never falls through terrain that has not loaded.
+- Native API on `server::game::World`: `insert_grid` (assembly is T4-04), `grid_info`, `grid_ids`, `apply_grid_force`, `apply_grid_torque`, `grid_ms`.
 
 ## Assembly and disassembly
 

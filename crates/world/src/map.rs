@@ -92,9 +92,23 @@ fn slot(pos: ColumnPos) -> usize {
 
 struct Loaded {
     column: Column,
-    /// Per section: bit `k` set = already queued for `DirtyKind` `k`.
-    dirty: Box<[u8]>,
+    /// Per section: the dirty flags (bit `k` set = already queued for
+    /// `DirtyKind` `k`) and the version (see [`WorldMap::section_version`]),
+    /// side by side so an edit touches one cache line.
+    dirty: Box<[SectionMeta]>,
 }
+
+#[derive(Clone, Copy)]
+struct SectionMeta {
+    flags: u8,
+    version: u64,
+}
+
+/// Map ids for section versions: a version is `map id << 40 | counter`, so
+/// versions are never reused, even by a column that moves to another map,
+/// and an edit needs no atomic operation.
+static NEXT_MAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+const VERSION_BITS: u32 = 40;
 
 /// Loaded columns of one dimension, with dirty-section tracking.
 pub struct WorldMap {
@@ -104,6 +118,8 @@ pub struct WorldMap {
     overflow: PosMap<ColumnPos, Box<Loaded>>,
     count: usize,
     dirty: [Vec<SectionPos>; DIRTY_KINDS],
+    /// The next section version (see [`Self::section_version`]).
+    version: u64,
 }
 
 /// Finds a loaded column: the direct slot first, the overflow map only when
@@ -135,6 +151,7 @@ impl WorldMap {
             overflow: PosMap::default(),
             count: 0,
             dirty: [Vec::new(), Vec::new(), Vec::new()],
+            version: NEXT_MAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << VERSION_BITS,
         }
     }
 
@@ -178,7 +195,12 @@ impl WorldMap {
             return Err(WorldError::BoundsMismatch(column.pos()));
         }
         let pos = column.pos();
-        let dirty = vec![0u8; self.bounds.section_count as usize].into_boxed_slice();
+        self.version += 1;
+        let meta = SectionMeta {
+            flags: 0,
+            version: self.version,
+        };
+        let dirty = vec![meta; self.bounds.section_count as usize].into_boxed_slice();
         let new = Loaded { column, dirty };
         let old = match &mut self.slots[slot(pos)] {
             Some(l) if l.column.pos() == pos => Some(std::mem::replace(l, new)),
@@ -234,6 +256,25 @@ impl WorldMap {
         find_mut(&mut self.slots, &mut self.overflow, pos).map(|l| &mut l.column.state)
     }
 
+    /// A loaded section, if its column is loaded and `pos.y` is in bounds.
+    #[must_use]
+    pub fn section(&self, pos: SectionPos) -> Option<&crate::Section> {
+        self.loaded(ColumnPos::of_section(pos))?
+            .column
+            .section(pos.y)
+    }
+
+    /// The version of a loaded section: changes whenever one of its blocks
+    /// changes or its column is (re)inserted, and is never reused (each map
+    /// has its own range of versions). Caches keyed by it (grid terrain colliders,
+    /// T4-03) need no invalidation calls.
+    #[must_use]
+    pub fn section_version(&self, pos: SectionPos) -> Option<u64> {
+        let l = self.loaded(ColumnPos::of_section(pos))?;
+        let i = self.bounds.section_index(pos.y)?;
+        Some(l.dirty[i].version)
+    }
+
     /// Block at `pos`; `None` if the column is not loaded or `y` is out of bounds.
     #[inline]
     #[must_use]
@@ -273,6 +314,7 @@ impl WorldMap {
             slots,
             overflow,
             dirty,
+            version,
             ..
         } = self;
         let loaded = find_mut(slots, overflow, cpos).ok_or(WorldError::NotLoaded(cpos))?;
@@ -288,7 +330,10 @@ impl WorldMap {
             .ok_or(WorldError::OutOfHeight(pos))?;
         if old != id {
             if let Some(i) = bounds.section_index(pos.y.div_euclid(SECTION_SIZE)) {
-                let flags = &mut loaded.dirty[i];
+                *version += 1;
+                let meta = &mut loaded.dirty[i];
+                meta.version = *version;
+                let flags = &mut meta.flags;
                 for (k, list) in dirty.iter_mut().enumerate() {
                     if *flags & (1 << k) == 0 {
                         *flags |= 1 << k;
@@ -318,8 +363,8 @@ impl WorldMap {
             let Some(i) = bounds.section_index(pos.y) else {
                 continue;
             };
-            if loaded.dirty[i] & (1 << k) != 0 {
-                loaded.dirty[i] &= !(1 << k);
+            if loaded.dirty[i].flags & (1 << k) != 0 {
+                loaded.dirty[i].flags &= !(1 << k);
                 out.push(pos);
             }
         }

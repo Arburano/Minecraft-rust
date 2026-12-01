@@ -1,8 +1,8 @@
-# T4-03: moving grids, storage and physics (part 1)
+# T4-03: moving grids, storage and physics
 
 ## What was done
 
-This is the cloud part of T4-03: grids as data plus their rigid-body physics in one region (ADR-0019, `moving-structures.md`). Running grids in the server's region tick is part 2 (see "Issues encountered").
+T4-03 came in two parts (ADR-0019, `moving-structures.md`). Part 1 (PR #47) holds the grids as data plus their rigid-body physics in one region. Part 2 runs them on the server, described at the end of this section.
 
 **`world`**
 
@@ -71,6 +71,43 @@ This is the cloud part of T4-03: grids as data plus their rigid-body physics in 
 | `grids_step_50x1000_resting` (asleep on the floor) | 0.023 ms | — |
 | `grids_section_rebuild` (one edit: box merge + compound + mass) | 23 µs | ≤ 50 µs |
 
+**Part 2: grids on the server** (2026-11-30)
+
+- **`world`:** `WorldMap::section(pos)` and `WorldMap::section_version(pos)`.
+  - The version changes on every block change and every (re)insert of a column.
+  - It is never reused: each map counts within its own range (`map id << 40`), so an edit does no atomic operation.
+  - The version sits next to the section's dirty flags, so an edit touches one cache line.
+- **`sim::grids`:**
+  - `TerrainSource` is implemented for `WorldMap`, and has a new `column_loaded` method.
+  - A new **Waiting** state: a grid whose swept bounds touch a column that is not loaded is held as a fixed body until the terrain arrives.
+  - `GridWorld::can_insert` lets a caller keep a grid that would be refused.
+  - `GridError::TooManyGrids` is a new error variant.
+  - `Grid::with_id` re-keys a grid before it is inserted anywhere.
+- **`server::grids`** (new, feature `moving_grids`):
+  - `GridSetup` and `GridInfo`;
+  - the node's dormant grids and owners;
+  - the grid store `<world>/grids/<dimension>.grids` (format in `world-storage.md`, written atomically, remapped through the id table on load);
+  - the occupied-area helper.
+- **`server::region`:** each region keeps an optional `GridWorld`, created with its first grid. It steps it in its tick right after players move, against its own map; spawned players choose which grid freezes over budget. `RegionOutput::grid_ms` records the step time.
+- **`server::game::World`:**
+  - `enable_grids` loads the store.
+  - `relocate_grids` runs after the partition, next to `relocate_walkers`. Each grid goes to the region covering its center-of-mass column; a handoff keeps its pose and velocity. A grid outside every territory, or arriving at a region already at `max_grids`, becomes dormant, and dormant grids wake when a territory covers them.
+  - `grid_members` makes a grid within the view distance of a player of its region a partition member: swept bounds plus 2 columns.
+  - Regions that hold grids are kept until those grids move out.
+  - The grid store is saved at autosave and shutdown.
+  - API: `insert_grid`, `grid_ids`, `grid_info`, `apply_grid_force`, `apply_grid_torque`, `grid_ms`, `autosave_now`.
+- **`server` start:** a build requiring `moving_grids` now starts. A marker subsystem is registered, and every dimension gets grids with its own `DimensionPhysics`, using limits from `GridLimits::from_mods`.
+- **Tests:**
+  - `server/tests/grids.rs`, 3 tests on the generated classic world (seed 7):
+    - a grid next to a player is `Waiting` on the first tick, then comes to rest asleep on the terrain (y = 64.00);
+    - a grid 2,000 blocks away stays dormant and does not move; it wakes and falls when the player flies there, and goes dormant again when the player leaves; after `autosave_now` a new `World` on the same folder has it back with the same pose, and fresh ids continue after the saved ones;
+    - two players 12 columns apart are in two regions, and a 24-block ship near one of them merges the two regions.
+  - `sim/tests/grids.rs`: a new test for waiting while terrain is not loaded. The golden poses are unchanged.
+  - `server` lib: a grid store round trip with id remapping and a bad file, plus the occupied-area rule.
+  - `world/tests/world_map.rs`: section versions.
+  - `server/tests/capabilities.rs`: a `moving_grids` build now starts with the feature, and is a clear error without it.
+- **Before/after:** `world` bench `map_set_4096` on the VM, 2 before/after pairs: 134 → 143 µs and 147 → 157 µs per 4,096 edits. That is about +6%, roughly 2 ns per changed block. `get_block` does not change. Recorded in performance-budgets.
+
 ## What went wrong
 
 - The first test expectations had two mistakes of mine, both in the tests:
@@ -80,15 +117,17 @@ This is the cloud part of T4-03: grids as data plus their rigid-body physics in 
 - The first freeze test missed that a third over-budget tick freezes the last awake grid too, so waking began with the nearest one. The test now checks that order.
 - My first allocation test pushed the hovering ships off their center of mass. They tumbled into each other and the count was dominated by contacts and CCD. The test now applies the force at the center of mass. The allocation attribution came from the dhat stacks.
 
+- (Part 2) The first section-version scheme used a process-wide atomic counter in `set_block`. It measured +11% on `map_set_4096` (one VM run). I switched to a per-map counter with a unique map id in the high bits, stored next to the dirty flags: about +6% over two before/after pairs.
+
 ## Issues encountered
 
 - **Allocation deviation:** the target is no allocations per tick at steady state. Our part of the step (edits, terrain cache, forces, write-back, budget) allocates nothing; the dhat stacks show no `sim::` frame in the measured ticks. Rapier 0.36.1 itself allocates each step: about 5 blocks per step without contacts (the staged island solver's cursors and island handle lists) and about 16 per step with two ships resting on terrain (contact manifolds of compound shapes). The test bounds both counts, at ≤ 10 and ≤ 100 per tick, and performance-budgets records the deviation. Follow-up: an upstream fix, or a pooled narrow phase.
 - **Pose frame:** `moving-structures.md` said the stored pose is that of the center of mass. I store the pose of the local origin, with the center of mass as a local point, the way Rapier stores bodies. This way the pose does not jump when an edit moves the center of mass. The document is updated; ADR-0019 does not fix this detail.
-- **Not done in part 1** (T4-03 stays `in-progress`):
-  - running `GridWorld` inside the server's region tick when the build requires `moving_grids` (the `capabilities` test still says it has no subsystem);
-  - the grid store next to the column store (the record format exists);
-  - handoff in the T2-06 Exchange phase, and swept bounds as occupied area in the partition;
-  - a laptop benchmark run.
+- **Part 2 deviations and follow-ups:**
+  - **Handoff timing:** the handoff happens between ticks, in the restructure step together with test entities, not in the Exchange phase as `moving-structures.md` first said. Both are between region ticks; the document now says where it happens.
+  - **Grids never claim territory on their own:** a grid counts in the partition only while a player of its region is within the view distance, so an unattended or runaway grid never keeps terrain loaded. This is my reading of ADR-0019's "swept bounds count as occupied"; the owner may want a different rule for long flights.
+  - **Not yet:** assembly (T4-04), riding and replication to clients (T4-05), rendering (T4-06). Clients do not see grids yet.
+  - **Laptop:** the benchmark confirmation on the laptop is still open.
 - **For T4-04 and later:** impact events and `fragile` blocks; comparing a Rapier voxel shape (`SharedShape::voxels` exists in parry 0.31) with the box merge; `Collision::Model` counts as a full cube until block models have collision boxes.
 - **MSRV:** `rapier3d` 0.36 declares Rust 1.86, and its `nalgebra` 0.35 declares 1.89, while the workspace says 1.85. The pinned toolchain is 1.97, so nothing breaks; I left the workspace `rust-version` as it is.
 - **New dependencies:** `rapier3d` (heavy, accepted in ADR-0019, optional behind the feature) and `dhat` (dev-only, small).

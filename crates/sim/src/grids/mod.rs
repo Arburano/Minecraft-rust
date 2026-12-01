@@ -95,6 +95,9 @@ pub enum GridError {
     /// The edit would put more blocks into the grid than the limit allows.
     #[error("grid would exceed {0} blocks")]
     TooManyBlocks(u32),
+    /// The region already holds its maximum number of grids.
+    #[error("region holds {0} grids already")]
+    TooManyGrids(usize),
     /// A saved grid record is malformed.
     #[error("grid record: {0}")]
     Decode(String),
@@ -148,6 +151,13 @@ impl Grid {
     #[must_use]
     pub fn id(&self) -> GridId {
         self.id
+    }
+
+    /// The same grid under another id (before it is inserted anywhere).
+    #[must_use]
+    pub fn with_id(mut self, id: GridId) -> Self {
+        self.id = id;
+        self
     }
 
     /// Sets the block limit; existing blocks stay.

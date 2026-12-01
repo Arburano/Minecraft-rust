@@ -1,0 +1,245 @@
+//! T4-03 part 2: moving grids on the real server world (capability
+//! `moving_grids`, ADR-0019).
+//!
+//! - A grid near a player is simulated in the player's region against the
+//!   generated terrain, waits for that terrain to load, and comes to rest on
+//!   it.
+//! - Grids follow the territories: dormant far from players, woken when a
+//!   player comes near, dormant again when the player leaves; the grid store
+//!   brings them back after a restart.
+//! - A grid near a player occupies its swept bounds plus 2 columns in the
+//!   partition, so it merges the regions of two players it lies between.
+#![cfg(feature = "moving_grids")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use glam::DVec3;
+use server::game::{ToConn, ToWorld, World, WorldSetup};
+use server::grids::GridSetup;
+use server::storage::Storage;
+use sim::grids::{Grid, GridId, GridLimits, GridState, ship_fixture};
+use sim::physics::PhysicsConfig;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use world::coords::BlockPos;
+use world::dimension::DimensionPhysics;
+use world::storage::WorldStore;
+use world::{Registry, WorldBounds};
+use worldgen::{GenContext, WorldgenConfig};
+
+fn temp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("server-grids-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    dir
+}
+
+fn world(dir: &Path, view: i32, sim: i32) -> World {
+    let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+    let registry = Arc::new(
+        mods.registry_builder()
+            .expect("blocks")
+            .build()
+            .expect("registry"),
+    );
+    let gen_src = mods.read("worldgen/overworld.toml").expect("gen");
+    let ctx = Arc::new(GenContext::new(
+        7,
+        WorldgenConfig::from_toml(&gen_src, &registry).expect("gen"),
+        WorldBounds::default(),
+    ));
+    let physics = PhysicsConfig::from_toml(&mods.read("movement/profile.toml").expect("physics"))
+        .expect("physics");
+    let store = WorldStore::open(dir, &registry, WorldBounds::default()).expect("store");
+    let storage = Storage::start(store, Arc::clone(&registry), 0).expect("storage");
+    let mut w = World::new(
+        WorldSetup {
+            registry,
+            context: ctx,
+            physics,
+            dir: dir.to_path_buf(),
+            view_distance: view,
+            sim_distance: sim,
+            threads: 2,
+            region_threads: 2,
+            entity_limits: Default::default(),
+            subsystems: Default::default(),
+            dimension: (0, world::dimension::OVERWORLD.to_owned()),
+        },
+        storage,
+    )
+    .expect("world");
+    w.enable_grids(GridSetup {
+        limits: GridLimits::default(),
+        physics: DimensionPhysics::default(),
+    })
+    .expect("grids");
+    w
+}
+
+fn registry() -> Registry {
+    let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+    mods.registry_builder()
+        .expect("blocks")
+        .build()
+        .expect("registry")
+}
+
+fn stone_cube(n: i32, at: DVec3) -> Grid {
+    let reg = registry();
+    let stone = reg.state_id("core:stone").expect("stone");
+    let mut g = Grid::new(GridId(0));
+    for x in 0..n {
+        for y in 0..n {
+            for z in 0..n {
+                g.set_block(BlockPos::new(x, y, z), stone, &reg)
+                    .expect("fits");
+            }
+        }
+    }
+    g.pose.position = at;
+    g
+}
+
+struct Game {
+    w: World,
+    inbox: crossbeam_channel::Receiver<ToWorld>,
+    _tx: crossbeam_channel::Sender<ToWorld>,
+    _rx: Vec<UnboundedReceiver<ToConn>>,
+}
+
+impl Game {
+    fn new(w: World) -> Self {
+        let (tx, inbox) = crossbeam_channel::unbounded();
+        Self {
+            w,
+            inbox,
+            _tx: tx,
+            _rx: Vec::new(),
+        }
+    }
+
+    fn player(&mut self, id: &str, pos: DVec3) {
+        let (tx, rx) = unbounded_channel();
+        self._rx.push(rx);
+        self.w.insert_player_for_test(id, pos, tx);
+    }
+
+    fn tick(&mut self) {
+        assert!(self.w.tick(&self.inbox));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    /// Ticks until `done` holds; panics after `secs` seconds.
+    fn until(&mut self, secs: u64, what: &str, mut done: impl FnMut(&World) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !done(&self.w) {
+            assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+            self.tick();
+        }
+    }
+}
+
+#[test]
+fn a_grid_near_a_player_waits_for_terrain_then_rests_on_it() {
+    let dir = temp("rest");
+    let mut g = Game::new(world(&dir, 4, 3));
+    g.player("alice", DVec3::new(8.5, 140.0, 8.5));
+    let id =
+        g.w.insert_grid(stone_cube(3, DVec3::new(20.0, 170.0, 20.0)))
+            .expect("insert");
+    // Woken into alice's region at the next tick; held until terrain loads.
+    g.tick();
+    let info = g.w.grid_info(id).expect("grid");
+    assert!(info.region.is_some(), "simulated in a region: {info:?}");
+    assert_eq!(
+        info.state,
+        Some(GridState::Waiting),
+        "terrain is not loaded yet"
+    );
+    g.until(60, "the grid to rest", |w| {
+        w.grid_info(id)
+            .is_some_and(|i| i.state == Some(GridState::Sleeping))
+    });
+    let info = g.w.grid_info(id).expect("grid");
+    let y = info.pose.position.y;
+    assert!(
+        y > f64::from(WorldBounds::default().min_y()) && y < 160.0,
+        "rests on generated terrain, not in the void: {info:?}"
+    );
+    assert!(info.velocity.linear.length() < 0.1, "{info:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn grids_follow_players_go_dormant_and_survive_a_restart() {
+    let dir = temp("follow");
+    let mut g = Game::new(world(&dir, 4, 3));
+    g.player("bob", DVec3::new(8.5, 140.0, 8.5));
+    let far = DVec3::new(2000.0, 150.0, 8.0);
+    let id = g.w.insert_grid(stone_cube(2, far)).expect("insert");
+    for _ in 0..5 {
+        g.tick();
+    }
+    assert_eq!(
+        g.w.grid_info(id).expect("grid").region,
+        None,
+        "dormant far away"
+    );
+    assert_eq!(
+        g.w.grid_info(id).expect("grid").pose.position,
+        far,
+        "not simulated"
+    );
+
+    // Bob flies over: the grid wakes, waits for terrain, then falls.
+    g.w.teleport_for_test("bob", DVec3::new(2000.5, 150.0, 8.5));
+    g.until(60, "the grid to fall", |w| {
+        w.grid_info(id)
+            .is_some_and(|i| i.region.is_some() && i.pose.position.y < 149.0)
+    });
+
+    // Bob leaves: the grid is dormant again, where it was.
+    g.w.teleport_for_test("bob", DVec3::new(8.5, 140.0, 8.5));
+    g.until(10, "the grid to go dormant", |w| {
+        w.grid_info(id).is_some_and(|i| i.region.is_none())
+    });
+    let saved = g.w.grid_info(id).expect("grid");
+    g.w.autosave_now();
+    drop(g);
+
+    let mut g = Game::new(world(&dir, 4, 3));
+    assert_eq!(g.w.grid_ids(), vec![id], "the grid store brought it back");
+    let back = g.w.grid_info(id).expect("grid");
+    assert!((back.pose.position - saved.pose.position).length() < 1e-9);
+    assert_eq!(back.blocks, 8);
+    g.player("bob", DVec3::new(8.5, 140.0, 8.5));
+    let second = g.w.insert_grid(stone_cube(1, DVec3::ZERO)).expect("insert");
+    assert!(second.0 > id.0, "fresh ids continue after the saved ones");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_grid_between_two_players_merges_their_regions() {
+    let dir = temp("merge");
+    let reg = registry();
+    let stone = reg.state_id("core:stone").expect("stone");
+    // Sim 3: areas of radius 4 columns. Players 12 columns apart: separate.
+    let mut g = Game::new(world(&dir, 6, 3));
+    g.player("a", DVec3::new(8.5, 140.0, 8.5));
+    g.player("b", DVec3::new(12.0 * 16.0 + 8.5, 140.0, 8.5));
+    g.tick();
+    let with_players = |w: &World| w.regions().iter().filter(|(_, p)| !p.is_empty()).count();
+    assert_eq!(with_players(&g.w), 2);
+    // A 24-block ship over columns 3..=5, inside a's territory: its occupied
+    // area (radius 1 + 2) touches b's.
+    let mut ship = ship_fixture(GridId(0), stone, &reg);
+    ship.pose.position = DVec3::new(60.0, 160.0, 4.0);
+    let id = g.w.insert_grid(ship).expect("insert");
+    g.tick();
+    g.tick();
+    assert_eq!(with_players(&g.w), 1, "{:?}", g.w.regions());
+    assert!(g.w.grid_info(id).expect("grid").region.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}

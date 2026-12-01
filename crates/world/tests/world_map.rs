@@ -250,3 +250,47 @@ fn colliding_columns_use_overflow_and_get_promoted() {
     map.take_dirty(DirtyKind::Mesh, &mut out);
     assert!(out.is_empty(), "marks of removed columns are dropped");
 }
+
+/// Section versions (grid terrain colliders, T4-03): a change bumps only the
+/// edited section; an unchanged write, another section or another column
+/// keeps its version; a re-inserted column gets new, never reused versions.
+#[test]
+fn section_versions_change_with_edits_and_reinserts() {
+    let reg = registry();
+    let stone = reg.state_id("t:stone").expect("stone");
+    let mut map = WorldMap::new(Arc::clone(&reg), BOUNDS);
+    let c = ColumnPos { x: 0, z: 0 };
+    map.insert_column(Column::new(c, BOUNDS)).expect("insert");
+    map.insert_column(Column::new(ColumnPos { x: 1, z: 0 }, BOUNDS))
+        .expect("insert");
+    let s0 = SectionPos { x: 0, y: 0, z: 0 };
+    let s1 = SectionPos { x: 0, y: 1, z: 0 };
+    let other = SectionPos { x: 1, y: 0, z: 0 };
+    let (v0, v1, vo) = (
+        map.section_version(s0).expect("loaded"),
+        map.section_version(s1).expect("loaded"),
+        map.section_version(other).expect("loaded"),
+    );
+    map.set_block(BlockPos::new(3, 4, 5), stone).expect("set");
+    let v0b = map.section_version(s0).expect("loaded");
+    assert!(v0b > v0);
+    assert_eq!(map.section_version(s1), Some(v1));
+    assert_eq!(map.section_version(other), Some(vo));
+    map.set_block(BlockPos::new(3, 4, 5), stone)
+        .expect("same block");
+    assert_eq!(
+        map.section_version(s0),
+        Some(v0b),
+        "no change, same version"
+    );
+    assert_eq!(
+        map.section(s0)
+            .map(|s| s.get(BlockPos::new(3, 4, 5).index_in_section())),
+        Some(stone)
+    );
+    let col = map.remove_column(c).expect("loaded");
+    assert_eq!(map.section_version(s0), None);
+    map.insert_column(col).expect("insert");
+    assert!(map.section_version(s0).expect("loaded") > v0b);
+    assert_eq!(map.section_version(SectionPos { x: 0, y: 99, z: 0 }), None);
+}
