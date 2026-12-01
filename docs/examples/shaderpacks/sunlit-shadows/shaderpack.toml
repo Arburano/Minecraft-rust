@@ -1,0 +1,80 @@
+# Example shader pack for hook version 2 (our own code, render-graph.md,
+# ADR-0015, T1-22 part 2): the sunlit-deferred pack plus sun shadows from
+# three cascades and temporal anti-aliasing (TAA) on a jittered projection.
+# Copy this folder into <data>/shaderpacks/ and choose it under Settings → Shader pack.
+name = "Sunlit (shadows, TAA)"
+description = "Hook version 2 example: sun shadows in three cascades, temporal anti-aliasing, soft tone mapping."
+hook_version = 2
+max_displacement = 0.0
+jitter = true                        # a sub-pixel offset per frame for TAA
+
+[targets]
+colortex0 = { format = "rgba16f" }   # lit color, then the tone-mapped image
+colortex1 = { format = "rgba8" }     # albedo
+colortex2 = { format = "rgba16f" }   # normal (xyz) and sky light (w, 0..1)
+colortex3 = { format = "rgba8" }     # block light (r, 0..1)
+colortex4 = { format = "rgba16f", history = true }   # the TAA result, kept for the next frame
+
+[shadow]
+resolution = 2048
+cascades = 3
+distance = 96                        # blocks; farther terrain is fully lit
+
+[[pass]]
+stage = "gbuffer_opaque"
+file = "gbuffer.wgsl"
+buckets = ["voxel_quads"]
+writes = ["colortex1", "colortex2", "colortex3"]
+
+[[pass]]
+stage = "deferred"
+file = "lighting.wgsl"
+reads = ["colortex1", "colortex2", "colortex3", "depth0", "shadowtex0"]
+writes = ["colortex0"]
+
+[[pass]]
+stage = "composite"
+file = "taa.wgsl"
+reads = ["colortex0", "colortex4", "depth0"]
+writes = ["colortex4"]
+
+[[pass]]
+stage = "composite"
+file = "tonemap.wgsl"
+reads = ["colortex4"]
+writes = ["colortex0"]
+
+[[option]]
+id = "sun"
+label = "Sun strength"
+min = 0.0
+max = 2.0
+default = 1.0
+
+[[option]]
+id = "ambient"
+label = "Ambient light"
+min = 0.0
+max = 1.0
+default = 0.35
+
+[[option]]
+id = "vignette"
+label = "Vignette"
+min = 0.0
+max = 1.5
+default = 0.6
+
+[[option]]
+id = "warmth"
+label = "Warmth"
+min = 0.0
+max = 1.0
+default = 0.4
+
+[[option]]
+id = "taa"
+label = "TAA history weight"
+min = 0.0
+max = 0.95
+default = 0.85

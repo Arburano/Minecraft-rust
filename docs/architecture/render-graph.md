@@ -1,6 +1,6 @@
 # Render graph and shader packs, hook version 2
 
-**Status: accepted; part 1 implemented** — [ADR-0015](../adr/0015-programmable-render-graph.md) (accepted 2026-11-27), task T1-22. See "Implementation (T1-22 part 1)" at the end for what runs today. Hook version 1 ([`../modding/packs.md`](../modding/packs.md), ADR-0014) keeps working. Crate: `render`. Related: [meshing-and-rendering.md](meshing-and-rendering.md), [ADR-0016](../adr/0016-geometry-agnostic-meshing.md) (render buckets).
+**Status: accepted; parts 1 and 2a implemented** (part 2a: shadows and TAA jitter) — [ADR-0015](../adr/0015-programmable-render-graph.md) (accepted 2026-11-27), task T1-22. See "Implementation (T1-22 part 1)" at the end for what runs today. Hook version 1 ([`../modding/packs.md`](../modding/packs.md), ADR-0014) keeps working. Crate: `render`. Related: [meshing-and-rendering.md](meshing-and-rendering.md), [ADR-0016](../adr/0016-geometry-agnostic-meshing.md) (render buckets).
 
 ## Frame
 
@@ -176,3 +176,58 @@ Not supported. A possible later adapter (open question 17) would read the public
 - GPU timestamps per stage in the shader-pack menu, and the over-budget notice;
 - entity boxes drawn through a graph (they are not drawn while a version 2 pack is active);
 - laptop numbers for the frame budget.
+
+## Implementation (T1-22 part 2a: shadows and TAA jitter)
+
+**Shadows:**
+
+- `[shadow]` is validated:
+  - `resolution` is one of 512, 1024, 2048 or 4096;
+  - `cascades` is 1–4;
+  - `distance` is 16–512 blocks (default 128);
+  - `color = true` (shadowcolor) is refused as not implemented yet.
+
+  The maps count towards the target memory.
+- A pack may declare one `shadow` pass. Its file's `pack_vertex` moves the casters, as in its G-buffer pass. It has no reads or writes. Without a shadow pass, the engine's own vertex pulling draws the casters.
+- **Cascades (`fit_cascades`):**
+  - The view up to `distance` is split between logarithmic and uniform slices.
+  - Each slice is covered by an orthographic box towards the sun around its bounding sphere, reaching 192 blocks further towards the sun for casters.
+  - The box moves in whole texels, so shadows do not shimmer (tested).
+- **Drawing:**
+  - `TerrainRenderer::prepare_shadows` culls the resident batches against each cascade's box and keeps only the faces turned to the sun.
+  - Each cascade has its own camera uniform and draw list. The depth-only pipeline has a slope-scaled bias.
+  - The maps are one `Depth32Float` 2D array, `shadowtex0`, one layer per cascade.
+- **Reading:**
+  - A full-screen pass that reads `shadowtex0` gets it as `texture_depth_2d_array`, with `pack_shadow_sampler` (a comparison sampler) bound right after its reads.
+  - `pack_shadow(world, normal)` picks the cascade by distance from the camera, offsets the lookup along the normal by about one texel, and filters 4 taps. It returns 0 (shadow) … 1 (lit); 1 beyond the last cascade.
+- **`PackFrame` gains:**
+  - `shadow` (four cascade matrices);
+  - `shadow_splits` (where each cascade ends);
+  - `shadow_info` (count, map size, texel size of the first cascade);
+  - `jitter`.
+
+**TAA jitter:** with `jitter = true`, the geometry passes draw with a Halton (2, 3) offset of under half a pixel, repeating every 8 frames. `pack_frame.jitter.xy` holds this frame's offset in NDC and `.zw` the last frame's. `view_proj` and `prev_view_proj` stay unjittered, for reprojection. A TAA pass is the pack's own: it is a composite pass that reads a `history` target.
+
+**Example:** `docs/examples/shaderpacks/sunlit-shadows`:
+
+- the sunlit-deferred pack with `pack_shadow` in its lighting;
+- a TAA composite (reprojection with the previous matrix, a clamp to the 3×3 neighborhood, history weight as an option);
+- tone mapping from the TAA result.
+
+**Tests** (software Vulkan, reference scene, 320×180):
+
+- golden images of the example after 4 frames per camera, on B, Bi and C;
+- the cascades draw casters, and shadows darken about 1.1% of the overview picture and brighten nothing;
+- jittered frames of a still camera differ, and unjittered ones are equal;
+- the hook version 1 and part 1 golden images are unchanged;
+- unit tests for validation, cascade fitting, the jitter sequence and shader composition.
+
+**Not yet (part 2b and later):**
+
+- `gbuffer_translucent` and `depth1`, which need translucent geometry from the mesher first: water and glass are drawn with the opaque blocks today;
+- `setup`;
+- colored shadows;
+- more than 4 varyings, block ids and tags in `PackVertex`;
+- GPU timestamps per stage and the over-budget notice;
+- entity boxes through a graph;
+- laptop numbers for the frame budget and the CPU recording time with the shadow pass.

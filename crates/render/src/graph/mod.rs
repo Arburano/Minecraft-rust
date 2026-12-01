@@ -154,7 +154,20 @@ pub struct ShadowDecl {
     /// A colored shadow map too (tinted glass).
     #[serde(default)]
     pub color: bool,
+    /// How far from the camera shadows reach, in blocks (the last
+    /// cascade's end).
+    #[serde(default = "shadow_distance")]
+    pub distance: f32,
 }
+
+fn shadow_distance() -> f32 {
+    128.0
+}
+
+/// Shadow map sizes a pack may ask for.
+pub const SHADOW_RESOLUTIONS: [u32; 4] = [512, 1024, 2048, 4096];
+/// Cascades at most.
+pub const MAX_CASCADES: u32 = 4;
 
 fn one_u32() -> u32 {
     1
@@ -226,6 +239,10 @@ pub struct GraphManifest {
     /// Shadow maps, if the pack draws shadows.
     #[serde(default)]
     pub shadow: Option<ShadowDecl>,
+    /// Jitter the projection by a sub-pixel offset every frame (for a
+    /// temporal anti-aliasing pass; `pack_frame.jitter` holds the offsets).
+    #[serde(default)]
+    pub jitter: bool,
     /// Passes in file order.
     #[serde(default, rename = "pass")]
     pub passes: Vec<PassDecl>,
@@ -302,9 +319,10 @@ pub struct GraphLimits {
 /// 16-bit float `colortex0`, presented by the built-in final pass.
 pub const BUILTIN_DEFAULT: &str = "name = \"Built-in (Default)\"\nhook_version = 2\n[targets]\ncolortex0 = { format = \"rgba16f\" }\n";
 
-/// The stages implemented by this engine version (T1-22 part 1). Shadow,
-/// setup and translucent passes are refused with a clear message.
-pub const SUPPORTED_STAGES: [Stage; 4] = [
+/// The stages implemented by this engine version (T1-22 parts 1 and 2a).
+/// Setup and translucent passes are refused with a clear message.
+pub const SUPPORTED_STAGES: [Stage; 5] = [
+    Stage::Shadow,
     Stage::GbufferOpaque,
     Stage::Deferred,
     Stage::Composite,
@@ -355,6 +373,10 @@ pub struct ValidGraph {
     /// version of `colortex0`), when the pack keeps the built-in pass and
     /// reads its result.
     pub builtin_color: Option<usize>,
+    /// The shadow maps (`shadowtex0`, one layer per cascade), if declared.
+    pub shadow: Option<ShadowDecl>,
+    /// Whether geometry is drawn with the TAA jitter.
+    pub jitter: bool,
 }
 
 /// One version of a target: written by `from` (None: before the frame, i.e.
@@ -423,14 +445,48 @@ impl GraphManifest {
                 ));
             }
         }
-        if let Some(s) = &self.shadow
-            && !limits.supported.contains(&Stage::Shadow)
+        let mut shadow_bytes = 0u64;
+        if let Some(s) = &self.shadow {
+            if !limits.supported.contains(&Stage::Shadow) {
+                return Err(GraphError::new(
+                    None,
+                    "shadows ([shadow]) are not implemented in this engine version yet",
+                ));
+            }
+            if !SHADOW_RESOLUTIONS.contains(&s.resolution) {
+                return Err(GraphError::new(
+                    None,
+                    format!("[shadow] resolution must be one of {SHADOW_RESOLUTIONS:?}"),
+                ));
+            }
+            if !(1..=MAX_CASCADES).contains(&s.cascades) {
+                return Err(GraphError::new(
+                    None,
+                    format!("[shadow] cascades must be 1..={MAX_CASCADES}"),
+                ));
+            }
+            if s.color {
+                return Err(GraphError::new(
+                    None,
+                    "[shadow] color (shadowcolor) is not implemented in this engine version yet",
+                ));
+            }
+            if !(16.0..=512.0).contains(&s.distance) {
+                return Err(GraphError::new(
+                    None,
+                    "[shadow] distance must be 16..=512 blocks",
+                ));
+            }
+            shadow_bytes = u64::from(s.resolution).pow(2) * 4 * u64::from(s.cascades);
+        }
+        if self
+            .passes
+            .iter()
+            .filter(|p| p.stage == Stage::Shadow)
+            .count()
+            > 1
         {
-            let _ = s;
-            return Err(GraphError::new(
-                None,
-                "shadows ([shadow]) are not implemented in this engine version yet",
-            ));
+            return Err(GraphError::new(None, "at most one shadow pass"));
         }
         // Frame order: stage, then file order (stable sort).
         let mut passes = self.passes.clone();
@@ -473,7 +529,20 @@ impl GraphManifest {
                     "file must be a plain path inside the pack",
                 ));
             }
-            if p.stage.is_geometry() {
+            if p.stage == Stage::Shadow {
+                if self.shadow.is_none() {
+                    return Err(GraphError::new(
+                        Some(p),
+                        "a shadow pass needs a [shadow] table",
+                    ));
+                }
+                if !p.writes.is_empty() || !p.reads.is_empty() {
+                    return Err(GraphError::new(
+                        Some(p),
+                        "the shadow pass draws depth only (shadowtex0): no reads or writes",
+                    ));
+                }
+            } else if p.stage.is_geometry() {
                 if p.writes.is_empty() {
                     return Err(GraphError::new(
                         Some(p),
@@ -558,6 +627,7 @@ impl GraphManifest {
                 if engine_target(r) {
                     let available = match r.as_str() {
                         "depth0" | "depth1" => depth0 || p.stage > Stage::GbufferOpaque,
+                        "shadowtex0" => self.shadow.is_some() && p.stage > Stage::Shadow,
                         _ => false,
                     };
                     if !available {
@@ -728,7 +798,8 @@ impl GraphManifest {
                 let h = (f64::from(limits.height) * f64::from(s.scale)).ceil() as u64;
                 w * h * s.format.bytes()
             })
-            .sum();
+            .sum::<u64>()
+            + shadow_bytes;
         if bytes > limits.max_target_bytes {
             return Err(GraphError::new(
                 None,
@@ -750,6 +821,8 @@ impl GraphManifest {
             bytes,
             custom_gbuffer,
             builtin_color: builtin_version.map(|v| slot_of[v]),
+            shadow: self.shadow.clone(),
+            jitter: self.jitter,
         })
     }
 }
@@ -810,6 +883,56 @@ writes = ["colortex0"]
     }
 
     #[test]
+    fn shadows_validate_and_are_read_by_later_passes() {
+        let with_shadow = DEFERRED.replace(
+            "reads = [\"colortex1\", \"colortex2\", \"depth0\"]",
+            "reads = [\"colortex1\", \"colortex2\", \"depth0\", \"shadowtex0\"]",
+        );
+        let shadow = "[shadow]\nresolution = 2048\ncascades = 3\n";
+        // The built-in shadow pass: a [shadow] table, no shadow pass.
+        let g = graph(&format!("{with_shadow}{shadow}")).expect("valid");
+        let s = g.shadow.as_ref().expect("shadow");
+        assert_eq!((s.resolution, s.cascades, s.distance), (2048, 3, 128.0));
+        assert_eq!(g.io[1].reads[3], None, "shadowtex0 is the engine's");
+        assert!(g.bytes >= 2048 * 2048 * 4 * 3, "shadow memory counts");
+        // The pack's own shadow pass (displacement only).
+        let own = format!(
+            "{with_shadow}{shadow}jitter_unused = 0\n[[pass]]\nstage = \"shadow\"\nfile = \"shadow.wgsl\"\n"
+        )
+        .replace("jitter_unused = 0\n", "");
+        let g = graph(&own).expect("valid with a shadow pass");
+        assert_eq!(g.passes[0].stage, Stage::Shadow, "shadows come first");
+        // Errors.
+        let err = |t: &str| graph(t).expect_err("refused").to_string();
+        assert!(
+            err(&with_shadow).contains("shadowtex0"),
+            "no [shadow] table"
+        );
+        for bad in [
+            "[shadow]\nresolution = 1000\n",
+            "[shadow]\nresolution = 2048\ncascades = 5\n",
+            "[shadow]\nresolution = 2048\ncolor = true\n",
+            "[shadow]\nresolution = 2048\ndistance = 2.0\n",
+        ] {
+            assert!(graph(&format!("{with_shadow}{bad}")).is_err(), "{bad}");
+        }
+        let pass_without_table =
+            format!("{DEFERRED}[[pass]]\nstage = \"shadow\"\nfile = \"s.wgsl\"\n");
+        assert!(err(&pass_without_table).contains("[shadow]"));
+        let shadow_writes = format!(
+            "{DEFERRED}{shadow}[[pass]]\nstage = \"shadow\"\nfile = \"s.wgsl\"\nwrites = [\"colortex1\"]\n"
+        );
+        assert!(err(&shadow_writes).contains("depth only"));
+        // Jitter is a flag of the graph.
+        let jitter = DEFERRED.replace(
+            "max_displacement = 0.5\n",
+            "max_displacement = 0.5\njitter = true\n",
+        );
+        assert!(graph(&jitter).expect("valid").jitter);
+        assert!(!graph(DEFERRED).expect("valid").jitter);
+    }
+
+    #[test]
     fn versions_alias_when_lifetimes_do_not_overlap() {
         // A chain of full-screen passes over one target needs 2 textures,
         // not one per pass.
@@ -848,8 +971,6 @@ writes = ["colortex0"]
             e.contains("gbuffer_translucent") && e.contains("not implemented"),
             "{e}"
         );
-        // Shadows not yet.
-        assert!(err(&format!("{DEFERRED}[shadow]\nresolution = 2048\n")).contains("shadows"));
         // Bad target name.
         assert!(err(&DEFERRED.replace("colortex2 = ", "gnormal = ")).contains("gnormal"));
         // Displacement.

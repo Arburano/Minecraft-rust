@@ -30,6 +30,19 @@ pub fn look_to(eye: Vec3, dir: Vec3, up: Vec3) -> Mat4 {
     )
 }
 
+/// Orthographic projection of the view-space box `left..right`,
+/// `bottom..top`, `-near..-far` (right-handed, depth `0..1`): shadow maps.
+#[must_use]
+pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    let (w, h, d) = (right - left, top - bottom, near - far);
+    Mat4::from_cols(
+        Vec4::new(2.0 / w, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0 / h, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 1.0 / d, 0.0),
+        Vec4::new(-(right + left) / w, -(top + bottom) / h, near / d, 1.0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +54,10 @@ mod tests {
         let far = m * Vec4::new(0.0, 0.0, -100.0, 1.0);
         assert!((near.z / near.w).abs() < 1e-5);
         assert!((far.z / far.w - 1.0).abs() < 1e-5);
+        let o = orthographic(-2.0, 2.0, -1.0, 1.0, 0.0, 10.0);
+        let corner = o * Vec4::new(2.0, -1.0, -10.0, 1.0);
+        assert!((corner.x - 1.0).abs() < 1e-6 && (corner.y + 1.0).abs() < 1e-6);
+        assert!((corner.z - 1.0).abs() < 1e-6);
+        assert!((o * Vec4::new(0.0, 0.0, 0.0, 1.0)).z.abs() < 1e-6);
     }
 }

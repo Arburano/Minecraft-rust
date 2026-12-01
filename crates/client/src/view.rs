@@ -226,7 +226,7 @@ impl WorldView {
     /// Records the frame through a render graph into `output`, after
     /// [`Self::prepare`]. Entity boxes are not drawn through graphs yet.
     pub fn render_graph(
-        &self,
+        &mut self,
         graph: &mut render::graph::exec::GraphRenderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -241,7 +241,7 @@ impl WorldView {
             device,
             queue,
             encoder,
-            &self.terrain,
+            &mut self.terrain,
             &render::graph::exec::FrameParams {
                 camera,
                 time,

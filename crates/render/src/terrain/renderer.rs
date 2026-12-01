@@ -66,6 +66,8 @@ const INDEX_QUADS: u32 = 1 << 16;
 pub const MAX_BATCHES: u32 = 4096;
 /// Depth buffer format the pipelines expect.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Format of the shadow maps (`shadowtex0`, render graphs).
+pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Edge of a render batch in blocks.
 pub const BATCH_BLOCKS: i32 = 64;
 /// Bytes per quad.
@@ -206,6 +208,29 @@ pub struct TerrainRenderer {
     /// (slot, quad range) per draw, rebuilt by `prepare`.
     draws: Vec<(u32, Range<u32>)>,
     stats: FrameStats,
+    /// Block texture views (shadow cascades bind them too).
+    block_view: wgpu::TextureView,
+    layers_view: wgpu::TextureView,
+    /// Shadow cascades: their camera, bindings and draw lists (T1-22).
+    shadows: Vec<ShadowCascade>,
+}
+
+/// One shadow cascade: the light's camera and what it draws.
+struct ShadowCascade {
+    camera_buf: wgpu::Buffer,
+    bind0: wgpu::BindGroup,
+    draws: Vec<(u32, Range<u32>)>,
+}
+
+/// Bits of [`visible_face_mask`] for faces turned towards `light` (a
+/// direction towards the light): the shadow casters' lit sides.
+fn light_face_mask(light: Vec3) -> u8 {
+    u8::from(light.y > 0.0)
+        | u8::from(light.y < 0.0) << 1
+        | u8::from(light.x > 0.0) << 2
+        | u8::from(light.x < 0.0) << 3
+        | u8::from(light.z > 0.0) << 4
+        | u8::from(light.z < 0.0) << 5
 }
 
 fn shader_source(path: TerrainPath) -> String {
@@ -695,6 +720,9 @@ impl TerrainRenderer {
             cull_margin: 0.0,
             draws: Vec::new(),
             stats: FrameStats::default(),
+            block_view,
+            layers_view,
+            shadows: Vec::new(),
         }
     }
 
@@ -730,6 +758,10 @@ impl TerrainRenderer {
                 &self.index_view,
             ],
         );
+        self.block_view = block_view;
+        self.layers_view = layers_view;
+        // Rebuilt with the new textures on the next `prepare_shadows`.
+        self.shadows.clear();
     }
 
     /// Switches to a shader pack's hooks (`None` = built-in look). The
@@ -828,6 +860,174 @@ impl TerrainRenderer {
     /// graph passes).
     pub fn render_with(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
         self.draw(pass, pipeline);
+    }
+
+    /// The shadow pass's pipeline: the engine's vertex pulling through the
+    /// pack's `pack_vertex` (`None`: the built-in one), depth only, with a
+    /// slope-scaled depth bias against acne.
+    pub fn shadow_pipeline(
+        &self,
+        device: &wgpu::Device,
+        pack: Option<&str>,
+    ) -> Result<wgpu::RenderPipeline, String> {
+        let source = super::hooks::compose_shadow(self.path, pack);
+        super::hooks::validate(&source)?;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain shadow"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let instance_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: QUAD_BYTES,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Uint32x2],
+        })];
+        Ok(
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("terrain shadow"),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: match self.path {
+                        TerrainPath::Pulling | TerrainPath::PullingIndexed => &[],
+                        TerrainPath::Instanced => &instance_layout,
+                    },
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: match self.path {
+                        TerrainPath::Pulling | TerrainPath::PullingIndexed => {
+                            wgpu::PrimitiveTopology::TriangleList
+                        }
+                        TerrainPath::Instanced => wgpu::PrimitiveTopology::TriangleStrip,
+                    },
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: SHADOW_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            }),
+        )
+    }
+
+    /// Culls and builds the draw lists of the shadow cascades: one light
+    /// view-projection each; `light` points towards the light. Only faces
+    /// turned to the light are drawn (the casters' lit sides).
+    pub fn prepare_shadows(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view_projs: &[Mat4],
+        light: Vec3,
+    ) {
+        while self.shadows.len() < view_projs.len() {
+            let camera_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow camera"),
+                size: std::mem::size_of::<CameraUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind0 = make_bind0(
+                device,
+                &self.layout0,
+                [&camera_buf, &self.batch_buf, &self.pack_buf],
+                &self.sampler,
+                [
+                    &self.block_view,
+                    &self.layers_view,
+                    &self.atlas_view,
+                    &self.index_view,
+                ],
+            );
+            self.shadows.push(ShadowCascade {
+                camera_buf,
+                bind0,
+                draws: Vec::new(),
+            });
+        }
+        let mask = light_face_mask(light);
+        let size = BATCH_BLOCKS as f32;
+        for (vp, cascade) in view_projs.iter().zip(&mut self.shadows) {
+            let u = CameraUniform {
+                view_proj: vp.to_cols_array_2d(),
+                position: [0.0, 0.0, 0.0, 1.0],
+                // No fog in the light's view.
+                fog: [1.0e9, 2.0e9, 0.0, 0.0],
+                sky: [0.0, 0.0, 0.0, 1.0],
+            };
+            queue.write_buffer(&cascade.camera_buf, 0, bytemuck::bytes_of(&u));
+            let frustum = Frustum::from_view_proj(*vp);
+            cascade.draws.clear();
+            for (pos, b) in &self.batches {
+                let min = pos.as_vec3() * size - Vec3::splat(self.cull_margin);
+                let max = pos.as_vec3() * size + Vec3::splat(size + self.cull_margin);
+                if !frustum.intersects(min, max) {
+                    continue;
+                }
+                let mut open: Option<Range<u32>> = None;
+                for (dir, r) in b.dirs.iter().enumerate() {
+                    if mask & (1 << dir) != 0 && !r.is_empty() {
+                        match &mut open {
+                            Some(o) if o.end == r.start => o.end = r.end,
+                            _ => {
+                                if let Some(o) = open.take() {
+                                    cascade.draws.push((b.slot, o));
+                                }
+                                open = Some(r.clone());
+                            }
+                        }
+                    }
+                }
+                if let Some(o) = open {
+                    cascade.draws.push((b.slot, o));
+                }
+            }
+        }
+    }
+
+    /// Records shadow cascade `i` (prepared by [`Self::prepare_shadows`])
+    /// into a depth-only pass.
+    pub fn render_shadow(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        i: usize,
+    ) {
+        if let Some(c) = self.shadows.get(i) {
+            self.draw_list(pass, pipeline, &c.bind0, &c.draws);
+        }
+    }
+
+    /// Quads drawn by shadow cascade `i` in the last `prepare_shadows`.
+    #[must_use]
+    pub fn shadow_quads(&self, i: usize) -> u32 {
+        self.shadows
+            .get(i)
+            .map_or(0, |c| c.draws.iter().map(|(_, r)| r.end - r.start).sum())
+    }
+
+    /// Replaces the camera's projection for the next draws, keeping the
+    /// culling of the last `prepare` (the TAA jitter moves geometry by less
+    /// than a pixel).
+    pub fn set_view_proj(&self, queue: &wgpu::Queue, view_proj: Mat4) {
+        queue.write_buffer(
+            &self.camera_buf,
+            0,
+            bytemuck::bytes_of(&view_proj.to_cols_array_2d()),
+        );
     }
 
     /// Uploads (or replaces) the render batch at batch position `pos`
@@ -1080,17 +1280,27 @@ impl TerrainRenderer {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
-        if self.draws.is_empty() {
+        self.draw_list(pass, pipeline, &self.bind0, &self.draws);
+    }
+
+    fn draw_list(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        bind0: &wgpu::BindGroup,
+        draws: &[(u32, Range<u32>)],
+    ) {
+        if draws.is_empty() {
             return;
         }
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.bind0, &[]);
+        pass.set_bind_group(0, bind0, &[]);
         if let Some(b) = &self.bind1 {
             pass.set_bind_group(1, b, &[]);
         }
         match self.path {
             TerrainPath::Pulling => {
-                for (slot, r) in &self.draws {
+                for (slot, r) in draws {
                     pass.draw(r.start * 6..r.end * 6, *slot..slot + 1);
                 }
             }
@@ -1098,7 +1308,7 @@ impl TerrainRenderer {
                 if let Some(ib) = &self.index_buf {
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 }
-                for (slot, r) in &self.draws {
+                for (slot, r) in draws {
                     let mut first = r.start;
                     while first < r.end {
                         let n = (r.end - first).min(INDEX_QUADS);
@@ -1109,7 +1319,7 @@ impl TerrainRenderer {
             }
             TerrainPath::Instanced => {
                 pass.set_vertex_buffer(0, self.quad_buf.slice(..));
-                for (slot, r) in &self.draws {
+                for (slot, r) in draws {
                     pass.draw(slot * 4..slot * 4 + 4, r.clone());
                 }
             }

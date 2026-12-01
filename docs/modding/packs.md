@@ -81,4 +81,16 @@ It runs once per pixel over the rendered world, before the UI. `depth` is the ra
 
 ## Versioning
 
-The hook interface has a version (`hook_version`). A change that breaks packs raises it, and packs for an older version are refused with a clear message rather than drawn wrongly. New hooks (for example shadows, reflections or water) are added in later versions with their own budgets. Hook version 2 — a render graph with G-buffer, deferred and composite stages, vertex hooks and up to 32 options — is specified in [render-graph.md](../architecture/render-graph.md) ([ADR-0015](../adr/0015-programmable-render-graph.md)). Part 1 is implemented (T1-22): `hook_version = 2` packs with `[targets]`, `[[pass]]` in the `gbuffer_opaque`, `deferred`, `composite` and `final` stages, `pack_vertex` / `pack_fragment` / `pack_fullscreen`, and the `PackFrame` uniform. Shadows, translucent passes, `setup` and TAA jitter come in part 2; a pack that declares them is refused with a message naming the pass and the built-in look stays. Example: [`docs/examples/shaderpacks/sunlit-deferred/`](../examples/shaderpacks/sunlit-deferred/) (G-buffer, deferred sun lighting with fog from depth, tone mapping and a vignette). Version 1 packs work unchanged.
+The hook interface has a version (`hook_version`). A change that breaks packs raises it, and packs for an older version are refused with a clear message rather than drawn wrongly. New hooks (for example shadows, reflections or water) are added in later versions with their own budgets. Hook version 2 — a render graph with G-buffer, deferred and composite stages, vertex hooks and up to 32 options — is specified in [render-graph.md](../architecture/render-graph.md) ([ADR-0015](../adr/0015-programmable-render-graph.md)). Part 1 is implemented (T1-22): `hook_version = 2` packs with `[targets]`, `[[pass]]` in the `gbuffer_opaque`, `deferred`, `composite` and `final` stages, `pack_vertex` / `pack_fragment` / `pack_fullscreen`, and the `PackFrame` uniform. Part 2a adds sun shadows and TAA jitter:
+
+- `[shadow]` with `resolution` (512–4096), `cascades` (1–4) and `distance`;
+- an optional `shadow` pass whose `pack_vertex` displaces the casters;
+- `shadowtex0` and `pack_shadow(world, normal)` in full-screen passes;
+- `jitter = true` with `pack_frame.jitter`.
+
+Translucent passes, `setup` and colored shadows come later; a pack that declares them is refused with a message naming the pass and the built-in look stays. Examples:
+
+- [`docs/examples/shaderpacks/sunlit-deferred/`](../examples/shaderpacks/sunlit-deferred/): G-buffer, deferred sun lighting with fog from depth, tone mapping and a vignette;
+- [`docs/examples/shaderpacks/sunlit-shadows/`](../examples/shaderpacks/sunlit-shadows/): the same with sun shadows in three cascades and temporal anti-aliasing.
+
+Version 1 packs work unchanged.

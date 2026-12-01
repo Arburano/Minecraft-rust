@@ -1,6 +1,6 @@
 # T1-22. Programmable render graph and shader-pack hook version 2
 
-- **Status:** in-progress (part 1 done 2026-11-28: graph, G-buffer/deferred/composite/final, vertex hooks, client; part 2: shadows, translucent, TAA, timestamps)
+- **Status:** in-progress (part 1 done 2026-11-28: graph, G-buffer/deferred/composite/final, vertex hooks, client; part 2a done 2026-12-01: shadows with cascades, TAA jitter, the `sunlit-shadows` example; part 2b: translucent, setup, timestamps; owner: laptop numbers)
 - **Depends on:** T1-19, T1-21
 - **Owner:** agent (cloud) + owner's laptop
 
@@ -31,7 +31,9 @@ Implement the render graph from [`render-graph.md`](../../docs/architecture/rend
   - client loading with fallback.
 
   Report: [t1-22](../../task-reports/t1-22-render-graph-part-1.md).
-- **Part 2 (todo):**
+- **Part 2a (done, cloud):** shadow pass with cascades (`[shadow]`, `shadow` stage, `shadowtex0`, `pack_shadow`), TAA jitter (`jitter = true`, `pack_frame.jitter`), the example pack `sunlit-shadows` with golden images. Report: [t1-22 part 2a](../../task-reports/t1-22-render-graph-part-2a.md).
+- **Part 2b (todo):** translucent geometry from the mesher (a separate quad range per batch, back-to-front order), the built-in translucent pass on the forward path, `gbuffer_translucent` and `depth1`; then the rest of the list below.
+- **Part 2 as planned:**
   - shadow pass with cascades;
   - `gbuffer_translucent` and `depth1`;
   - `setup`;
