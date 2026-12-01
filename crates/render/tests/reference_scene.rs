@@ -1160,3 +1160,161 @@ fn errors_name_the_pass_and_nothing_is_built() {
         "{e}"
     );
 }
+
+/// T1-22 part 2: the example pack with sun shadows and TAA
+/// (`docs/examples/shaderpacks/sunlit-shadows`). Each camera gets a fresh
+/// graph and 4 frames, so the TAA history has settled the same way on every
+/// run; the last frame is compared with its golden image.
+#[test]
+fn shadows_and_taa_pack_has_its_own_golden_images() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let (pack, options) = example_pack("sunlit-shadows");
+    let mut failures = Vec::new();
+    for path in [
+        TerrainPath::PullingIndexed,
+        TerrainPath::Pulling,
+        TerrainPath::Instanced,
+    ] {
+        if path != TerrainPath::PullingIndexed && std::env::var_os("UPDATE_GOLDEN").is_some() {
+            continue;
+        }
+        let mut terrain = renderer(&device, &queue, path, &scene);
+        for (name, eye, dir) in cameras() {
+            let mut graph = GraphRenderer::new(
+                &device,
+                &mut terrain,
+                &pack,
+                FORMAT,
+                (WIDTH, HEIGHT),
+                &GRAPH_LIMITS,
+            )
+            .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let mut rgb = Vec::new();
+            for _ in 0..4 {
+                rgb = shoot_graph(
+                    &device,
+                    &queue,
+                    &mut terrain,
+                    &mut graph,
+                    &t,
+                    (eye, dir),
+                    options,
+                );
+            }
+            let golden = format!("sunlit-shadows-{name}");
+            record(
+                check(&golden, &format!("{golden}-{path:?}"), &rgb),
+                &mut failures,
+            );
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// The cascades are drawn and the shadows darken part of the picture:
+/// the same pack with `pack_shadow` replaced by full light differs.
+#[test]
+fn shadows_darken_the_scene() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let (pack, options) = example_pack("sunlit-shadows");
+    let mut unlit = pack.clone();
+    let lighting = unlit.files.get_mut("lighting.wgsl").expect("lighting");
+    *lighting = lighting.replace("pack_shadow(world, nl.xyz)", "1.0");
+    let mut terrain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let (name, eye, dir) = cameras()
+        .into_iter()
+        .find(|c| c.0 == "overview")
+        .expect("overview camera");
+    let shoot = |p: &GraphPack, terrain: &mut TerrainRenderer| {
+        let mut graph =
+            GraphRenderer::new(&device, terrain, p, FORMAT, (WIDTH, HEIGHT), &GRAPH_LIMITS)
+                .expect("graph");
+        shoot_graph(
+            &device,
+            &queue,
+            terrain,
+            &mut graph,
+            &t,
+            (eye, dir),
+            options,
+        )
+    };
+    let with = shoot(&pack, &mut terrain);
+    assert!(
+        terrain.shadow_quads(0) > 0,
+        "the first cascade draws casters"
+    );
+    let without = shoot(&unlit, &mut terrain);
+    let (mut darker, mut lighter) = (0, 0);
+    for (a, b) in with.chunks_exact(3).zip(without.chunks_exact(3)) {
+        let (sa, sb): (u32, u32) = (
+            a.iter().map(|&v| u32::from(v)).sum(),
+            b.iter().map(|&v| u32::from(v)).sum(),
+        );
+        darker += usize::from(sa + 6 < sb);
+        lighter += usize::from(sa > sb + 6);
+    }
+    let n = with.len() / 3;
+    println!("{name}: {darker} of {n} pixels in shadow, {lighter} lighter");
+    // Measured on software Vulkan: about 1.1% of this small picture.
+    assert!(
+        darker * 200 > n,
+        "shadows darken more than 0.5% of the picture: {darker} of {n}"
+    );
+    assert_eq!(lighter, 0, "shadows never brighten");
+}
+
+/// The jitter moves the geometry by less than a pixel each frame: two
+/// frames of a static camera differ (edges), and without `jitter` they do
+/// not.
+#[test]
+fn the_taa_jitter_moves_the_geometry_between_frames() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let manifest = |jitter: bool| {
+        format!(
+            "hook_version = 2\njitter = {jitter}\n[targets]\ncolortex0 = {{ format = \"rgba16f\" }}\n[[pass]]\nstage = \"gbuffer_opaque\"\nfile = \"g.wgsl\"\nbuckets = [\"voxel_quads\"]\nwrites = [\"colortex0\"]\n"
+        )
+    };
+    let flat = "fn pack_fragment(f: PackFragment) -> PackTargets { var t: PackTargets; t.colortex0 = vec4<f32>(pack_surface(Surface(f.albedo, f.normal, f.world, f.block_light, f.sky_light, f.daylight)), 1.0); return t; }";
+    let mut terrain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let (_, eye, dir) = cameras().remove(0);
+    let two_frames = |jitter: bool, terrain: &mut TerrainRenderer| {
+        let p = inline_pack(&manifest(jitter), &[("g.wgsl", flat)]);
+        let mut graph =
+            GraphRenderer::new(&device, terrain, &p, FORMAT, (WIDTH, HEIGHT), &GRAPH_LIMITS)
+                .expect("graph");
+        let a = shoot_graph(
+            &device,
+            &queue,
+            terrain,
+            &mut graph,
+            &t,
+            (eye, dir),
+            [0.0; 32],
+        );
+        let b = shoot_graph(
+            &device,
+            &queue,
+            terrain,
+            &mut graph,
+            &t,
+            (eye, dir),
+            [0.0; 32],
+        );
+        a.iter().zip(&b).filter(|(x, y)| x != y).count()
+    };
+    assert!(two_frames(true, &mut terrain) > 0, "jittered frames differ");
+    assert_eq!(two_frames(false, &mut terrain), 0, "still frames are equal");
+}

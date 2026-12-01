@@ -13,9 +13,10 @@ use std::collections::BTreeMap;
 
 use glam::{Mat4, Vec3};
 
-use super::{GraphError, GraphLimits, GraphManifest, Stage, ValidGraph};
-use crate::terrain::hooks::{ReadKind, compose_fullscreen, validate};
-use crate::terrain::renderer::{CameraParams, DEPTH_FORMAT, TerrainRenderer};
+use super::{GraphError, GraphLimits, GraphManifest, ShadowDecl, Stage, ValidGraph};
+use crate::terrain::camera::{look_to, orthographic};
+use crate::terrain::hooks::{ReadKind, compose_fullscreen, shadow_sampler_binding, validate};
+use crate::terrain::renderer::{CameraParams, DEPTH_FORMAT, SHADOW_FORMAT, TerrainRenderer};
 
 /// A version 2 pack: its manifest and the WGSL files it names.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,14 +54,137 @@ struct PackFrameUniform {
     sky: [f32; 4],
     sun: [f32; 4],
     options: [[f32; 4]; 8],
+    shadow: [[[f32; 4]; 4]; 4],
+    shadow_splits: [f32; 4],
+    shadow_info: [f32; 4],
+    jitter: [f32; 4],
+}
+
+/// Blocks above a cascade's sphere whose casters still throw shadows into it.
+const SHADOW_CASTER_REACH: f32 = 192.0;
+
+/// The shadow cascades of a frame: light view-projections, where each
+/// cascade ends (blocks from the camera) and the world size of a texel of
+/// the first one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cascades {
+    /// World → shadow clip space, one per cascade.
+    pub view_projs: Vec<Mat4>,
+    /// The end of each cascade, in blocks from the camera.
+    pub splits: [f32; 4],
+    /// World size of a texel of the first cascade.
+    pub texel: f32,
+}
+
+/// Fits `decl.cascades` shadow cascades to the camera's view: the view
+/// slices up to `decl.distance` (split between logarithmic and uniform),
+/// each covered by an orthographic box towards `sun` around the slice's
+/// bounding sphere. The box moves in whole texels, so shadows do not
+/// shimmer while the camera moves.
+#[must_use]
+pub fn fit_cascades(camera: &CameraParams, sun: Vec3, decl: &ShadowDecl) -> Cascades {
+    let inv = camera.view_proj.inverse();
+    let eye = camera.position;
+    let far: Vec<Vec3> = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .iter()
+        .map(|&(x, y)| inv.project_point3(Vec3::new(x, y, 1.0)))
+        .collect();
+    let far_center = far.iter().copied().sum::<Vec3>() / 4.0;
+    let forward = (far_center - eye).normalize_or_zero();
+    let far_depth = (far_center - eye).dot(forward).max(1.0);
+    let reach = decl.distance.min(far_depth);
+    let n = decl.cascades.clamp(1, super::MAX_CASCADES) as usize;
+    let mut splits = [0.0f32; 4];
+    for (k, split) in splits.iter_mut().enumerate().take(n) {
+        let t = (k + 1) as f32 / n as f32;
+        let log = reach.powf(t);
+        let uniform = reach * t;
+        *split = 0.75 * log + 0.25 * uniform;
+    }
+    let light = sun.normalize_or(Vec3::Y);
+    let up = if light.y.abs() > 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let rotation = look_to(Vec3::ZERO, -light, up);
+    let res = decl.resolution as f32;
+    let mut view_projs = Vec::with_capacity(n);
+    let mut texel = 0.0;
+    let mut start = 0.0f32;
+    for (k, &end) in splits.iter().enumerate().take(n) {
+        let points: Vec<Vec3> = [start, end]
+            .iter()
+            .flat_map(|&d| far.iter().map(move |&c| eye + (c - eye) * (d / far_depth)))
+            .collect();
+        let center = points.iter().copied().sum::<Vec3>() / points.len() as f32;
+        let radius = points
+            .iter()
+            .map(|p| p.distance(center))
+            .fold(0.0f32, f32::max);
+        // Whole sixteenths of a block: the box size does not wobble.
+        let radius = (radius * 16.0).ceil() / 16.0;
+        let step = 2.0 * radius / res;
+        if k == 0 {
+            texel = step;
+        }
+        // Move the center in whole texels of the light's view.
+        let mut c = rotation.transform_point3(center);
+        c.x = (c.x / step).round() * step;
+        c.y = (c.y / step).round() * step;
+        let center = rotation.inverse().transform_point3(c);
+        let view = look_to(center + light * (radius + SHADOW_CASTER_REACH), -light, up);
+        let proj = orthographic(
+            -radius,
+            radius,
+            -radius,
+            radius,
+            0.0,
+            2.0 * radius + SHADOW_CASTER_REACH,
+        );
+        view_projs.push(proj * view);
+        start = end;
+    }
+    Cascades {
+        view_projs,
+        splits,
+        texel,
+    }
+}
+
+/// The TAA jitter of frame `index`: a sub-pixel offset in pixels from the
+/// Halton (2, 3) sequence, 8 frames long, centered on zero.
+#[must_use]
+pub fn jitter_pixels(index: u32) -> [f32; 2] {
+    let halton = |mut i: u32, base: u32| {
+        let (mut f, mut r) = (1.0f32, 0.0f32);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    let i = index % 8 + 1;
+    [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
+}
+
+/// The shadow maps and how they are drawn.
+struct ShadowMaps {
+    decl: ShadowDecl,
+    pipeline: wgpu::RenderPipeline,
+    layers: Vec<wgpu::TextureView>,
+    array: wgpu::TextureView,
+    compare: wgpu::Sampler,
 }
 
 /// A full-screen pass, built.
 struct FullscreenPass {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    /// Per read: `Some(slot)` or the engine's depth (`None`).
+    /// Per read: `Some(slot)` or an engine target (`None`, see `kinds`).
     reads: Vec<Option<usize>>,
+    kinds: Vec<ReadKind>,
     /// Slots written (empty: the output view, final pass).
     writes: Vec<usize>,
     /// Uniform of this pass (its own viewport size).
@@ -91,6 +215,9 @@ pub struct GraphRenderer {
     prev: Option<(Mat4, Vec3)>,
     /// History slots swapped this frame.
     flipped: bool,
+    shadow: Option<ShadowMaps>,
+    /// The last frame's jitter in NDC.
+    prev_jitter: [f32; 2],
 }
 
 const BLIT: &str = "
@@ -133,6 +260,7 @@ impl GraphRenderer {
         let mut geometry = Vec::new();
         let mut fullscreen = Vec::new();
         let mut final_pass = None;
+        let mut shadow_pipeline = None;
         for (p, io) in graph.passes.iter().zip(&graph.io) {
             let code = file(p)?;
             let err = |message: String| GraphError {
@@ -160,10 +288,10 @@ impl GraphRenderer {
                         .map(|(n, slot)| {
                             (
                                 n.as_str(),
-                                if slot.is_some() {
-                                    ReadKind::Color
-                                } else {
-                                    ReadKind::Depth
+                                match (slot, n.as_str()) {
+                                    (Some(_), _) => ReadKind::Color,
+                                    (None, "shadowtex0") => ReadKind::Shadow,
+                                    (None, _) => ReadKind::Depth,
                                 },
                             )
                         })
@@ -202,6 +330,10 @@ impl GraphRenderer {
                         fullscreen.push(pass);
                     }
                 }
+                Stage::Shadow => {
+                    shadow_pipeline =
+                        Some(terrain.shadow_pipeline(device, Some(code)).map_err(err)?);
+                }
                 other => {
                     return Err(err(format!(
                         "the {} stage is not implemented",
@@ -210,6 +342,23 @@ impl GraphRenderer {
                 }
             }
         }
+        let shadow = match &graph.shadow {
+            None => None,
+            Some(decl) => {
+                let pipeline = match shadow_pipeline {
+                    Some(p) => p,
+                    None => {
+                        terrain
+                            .shadow_pipeline(device, None)
+                            .map_err(|message| GraphError {
+                                pass: Some("shadow/built-in".into()),
+                                message,
+                            })?
+                    }
+                };
+                Some(make_shadow_maps(device, decl, pipeline))
+            }
+        };
         // The built-in opaque pass draws into colortex0's first version.
         let builtin = graph
             .builtin_color
@@ -251,6 +400,8 @@ impl GraphRenderer {
             frame_index: 0,
             prev: None,
             flipped: false,
+            shadow,
+            prev_jitter: [0.0; 2],
         })
     }
 
@@ -298,13 +449,59 @@ impl GraphRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        terrain: &TerrainRenderer,
+        terrain: &mut TerrainRenderer,
         frame: &FrameParams,
         output: &wgpu::TextureView,
     ) {
         let cam = &frame.camera;
         let (prev_vp, prev_pos) = self.prev.unwrap_or((cam.view_proj, cam.position));
         let sun = frame.sun.normalize_or_zero();
+        // Shadows: fit the cascades and draw them first.
+        let mut shadow_mats = [[[0f32; 4]; 4]; 4];
+        let (mut splits, mut shadow_info) = ([0f32; 4], [0f32; 4]);
+        if let Some(sm) = &self.shadow {
+            let c = fit_cascades(cam, sun, &sm.decl);
+            terrain.prepare_shadows(device, queue, &c.view_projs, sun);
+            for (i, vp) in c.view_projs.iter().enumerate() {
+                shadow_mats[i] = vp.to_cols_array_2d();
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("shadow cascade"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &sm.layers[i],
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                terrain.render_shadow(&mut pass, &sm.pipeline, i);
+            }
+            splits = c.splits;
+            shadow_info = [
+                c.view_projs.len() as f32,
+                sm.decl.resolution as f32,
+                c.texel,
+                0.0,
+            ];
+        }
+        // TAA jitter: the geometry is drawn a sub-pixel off, the pack sees
+        // the offset (this frame's and the last one's) in `pack_frame.jitter`.
+        let (tw, th) = (self.targets.width.max(1), self.targets.height.max(1));
+        let jitter = if self.graph.jitter {
+            let [jx, jy] = jitter_pixels(self.frame_index);
+            [2.0 * jx / tw as f32, 2.0 * jy / th as f32]
+        } else {
+            [0.0; 2]
+        };
+        if self.graph.jitter {
+            let shifted =
+                Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0)) * cam.view_proj;
+            terrain.set_view_proj(queue, shifted);
+        }
+        let prev_jitter = self.prev_jitter;
         let mut options = [[0f32; 4]; 8];
         for (i, v) in frame.options.iter().enumerate() {
             options[i / 4][i % 4] = *v;
@@ -321,6 +518,10 @@ impl GraphRenderer {
             sky: [cam.sky[0], cam.sky[1], cam.sky[2], 1.0],
             sun: [sun.x, sun.y, sun.z, 0.0],
             options,
+            shadow: shadow_mats,
+            shadow_splits: splits,
+            shadow_info,
+            jitter: [jitter[0], jitter[1], prev_jitter[0], prev_jitter[1]],
         };
         let (w, h) = (self.targets.width, self.targets.height);
         let clear_sky = wgpu::Color {
@@ -392,14 +593,21 @@ impl GraphRenderer {
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ];
-            for (i, r) in p.reads.iter().enumerate() {
-                let view = match r {
-                    Some(s) => &self.targets.slots[self.phys(*s)].1,
-                    None => &self.targets.depth,
+            for (i, (r, kind)) in p.reads.iter().zip(&p.kinds).enumerate() {
+                let view = match (r, kind, &self.shadow) {
+                    (Some(s), _, _) => &self.targets.slots[self.phys(*s)].1,
+                    (None, ReadKind::Shadow, Some(sm)) => &sm.array,
+                    (None, _, _) => &self.targets.depth,
                 };
                 entries.push(wgpu::BindGroupEntry {
                     binding: i as u32 + 2,
                     resource: wgpu::BindingResource::TextureView(view),
+                });
+            }
+            if let (true, Some(sm)) = (p.kinds.contains(&ReadKind::Shadow), &self.shadow) {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: shadow_sampler_binding(p.kinds.len()),
+                    resource: wgpu::BindingResource::Sampler(&sm.compare),
                 });
             }
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -430,6 +638,7 @@ impl GraphRenderer {
             pass.draw(0..3, 0..1);
         }
         self.prev = Some((cam.view_proj, cam.position));
+        self.prev_jitter = jitter;
         self.frame_index = self.frame_index.wrapping_add(1);
         if !self.graph.history.is_empty() {
             self.flipped = !self.flipped;
@@ -541,11 +750,23 @@ fn build_fullscreen(
             ty: wgpu::BindingType::Texture {
                 sample_type: match k {
                     ReadKind::Color => wgpu::TextureSampleType::Float { filterable: true },
-                    ReadKind::Depth => wgpu::TextureSampleType::Depth,
+                    ReadKind::Depth | ReadKind::Shadow => wgpu::TextureSampleType::Depth,
                 },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: if *k == ReadKind::Shadow {
+                    wgpu::TextureViewDimension::D2Array
+                } else {
+                    wgpu::TextureViewDimension::D2
+                },
                 multisampled: false,
             },
+            count: None,
+        });
+    }
+    if kinds.contains(&ReadKind::Shadow) {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: shadow_sampler_binding(kinds.len()),
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
             count: None,
         });
     }
@@ -603,8 +824,139 @@ fn build_fullscreen(
         pipeline,
         layout,
         reads,
+        kinds: kinds.to_vec(),
         writes,
         frame_buf,
         scale,
+    }
+}
+
+fn make_shadow_maps(
+    device: &wgpu::Device,
+    decl: &ShadowDecl,
+    pipeline: wgpu::RenderPipeline,
+) -> ShadowMaps {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadowtex0"),
+        size: wgpu::Extent3d {
+            width: decl.resolution,
+            height: decl.resolution,
+            depth_or_array_layers: decl.cascades,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SHADOW_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let layers = (0..decl.cascades)
+        .map(|i| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("shadow cascade"),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: i,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let array = texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("shadowtex0 array"),
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let compare = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("pack shadow sampler"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        ..Default::default()
+    });
+    ShadowMaps {
+        decl: decl.clone(),
+        pipeline,
+        layers,
+        array,
+        compare,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera(eye: Vec3, dir: Vec3) -> CameraParams {
+        let proj = crate::terrain::camera::perspective(70f32.to_radians(), 16.0 / 9.0, 0.1, 288.0);
+        CameraParams {
+            view_proj: proj * look_to(eye, dir, Vec3::Y),
+            position: eye,
+            daylight: 1.0,
+            fog: (200.0, 256.0),
+            sky: [0.5, 0.7, 0.9],
+        }
+    }
+
+    #[test]
+    fn cascades_cover_their_slices_and_move_in_whole_texels() {
+        let decl = ShadowDecl {
+            resolution: 2048,
+            cascades: 3,
+            color: false,
+            distance: 128.0,
+        };
+        let sun = Vec3::new(0.45, 0.8, 0.35);
+        let eye = Vec3::new(100.0, 80.0, -40.0);
+        let dir = Vec3::new(1.0, -0.2, 0.3).normalize();
+        let c = fit_cascades(&camera(eye, dir), sun, &decl);
+        assert_eq!(c.view_projs.len(), 3);
+        assert!(c.splits[0] < c.splits[1] && c.splits[1] < c.splits[2]);
+        assert!((c.splits[2] - 128.0).abs() < 1e-3);
+        // Points in view, nearer than a cascade's end, land inside that
+        // cascade's map (and inside its depth range).
+        for (k, vp) in c.view_projs.iter().enumerate() {
+            for d in [1.0, c.splits[k] * 0.5, c.splits[k] * 0.99] {
+                let p = vp.project_point3(eye + dir * d);
+                assert!(
+                    p.x.abs() <= 1.0 && p.y.abs() <= 1.0,
+                    "cascade {k} at {d}: {p}"
+                );
+                assert!((0.0..=1.0).contains(&p.z), "depth {p}");
+            }
+            // Casters up to 150 blocks above the slice towards the sun too.
+            let caster =
+                vp.project_point3(eye + dir * (c.splits[k] * 0.5) + sun.normalize() * 150.0);
+            assert!((0.0..=1.0).contains(&caster.z), "caster depth {caster}");
+        }
+        assert!(
+            c.texel > 0.0 && c.texel < 0.1,
+            "first cascade texel {}",
+            c.texel
+        );
+        // A small camera move keeps the projection of a fixed world point
+        // on the same sub-texel position (no shimmer): the box moves in
+        // whole texels.
+        let moved = fit_cascades(&camera(eye + Vec3::new(0.013, 0.0, 0.007), dir), sun, &decl);
+        let probe = eye + dir * 5.0;
+        let a = c.view_projs[0].project_point3(probe);
+        let b = moved.view_projs[0].project_point3(probe);
+        let texels = |v: f32| v * 0.5 * decl.resolution as f32;
+        let frac = |v: f32| v - v.round();
+        assert!((frac(texels(a.x) - texels(b.x))).abs() < 1e-2, "{a} vs {b}");
+        assert!((frac(texels(a.y) - texels(b.y))).abs() < 1e-2, "{a} vs {b}");
+    }
+
+    #[test]
+    fn jitter_is_sub_pixel_centered_and_repeats_every_8_frames() {
+        let mut sum = [0.0f32; 2];
+        for i in 0..8 {
+            let [x, y] = jitter_pixels(i);
+            assert!(x.abs() < 0.5 && y.abs() < 0.5);
+            sum[0] += x;
+            sum[1] += y;
+            assert_eq!(jitter_pixels(i), jitter_pixels(i + 8));
+        }
+        assert!(sum[0].abs() < 0.5 && sum[1].abs() < 0.5, "{sum:?}");
+        assert_ne!(jitter_pixels(0), jitter_pixels(1));
     }
 }

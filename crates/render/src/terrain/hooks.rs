@@ -254,6 +254,9 @@ pub enum ReadKind {
     Color,
     /// `texture_depth_2d`, read with `textureLoad`.
     Depth,
+    /// `texture_depth_2d_array` (one layer per cascade), compared with
+    /// `pack_shadow_sampler`; `pack_shadow(world, normal)` reads it.
+    Shadow,
 }
 
 /// The uniform block every full-screen pass gets (`render-graph.md`,
@@ -276,8 +279,75 @@ struct PackFrame {
     // xyz direction towards the sun
     sun: vec4<f32>,
     options: array<vec4<f32>, 8>,
+    // world -> shadow clip space, per cascade (T1-22 part 2)
+    shadow: array<mat4x4<f32>, 4>,
+    // where each cascade ends, in blocks from the camera
+    shadow_splits: vec4<f32>,
+    // x cascades (0: no shadows), y map size in texels, z world size of a
+    // texel in the first cascade
+    shadow_info: vec4<f32>,
+    // xy this frame's projection jitter in NDC, zw the previous frame's
+    jitter: vec4<f32>,
 }
 ";
+
+/// Shadow lookup for full-screen passes that read `shadowtex0`.
+const SHADOW_HELPERS: &str = "
+/// How lit `world` is by the sun, 0 (in shadow) .. 1, from the cascades;
+/// `normal` pushes the lookup off the surface (no acne). 1 beyond the last
+/// cascade.
+fn pack_shadow(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let count = i32(pack_frame.shadow_info.x);
+    let d = distance(world, pack_frame.camera.xyz);
+    var c = 0;
+    loop {
+        if (c >= count || d < pack_frame.shadow_splits[c]) {
+            break;
+        }
+        c = c + 1;
+    }
+    if (c >= count) {
+        return 1.0;
+    }
+    // Texels grow with each cascade (its sphere is larger).
+    let texel = pack_frame.shadow_info.z * pack_frame.shadow_splits[c] / pack_frame.shadow_splits[0];
+    let p = pack_frame.shadow[c] * vec4<f32>(world + normal * texel * 1.5, 1.0);
+    let uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z > 1.0) {
+        return 1.0;
+    }
+    let step = 1.0 / pack_frame.shadow_info.y;
+    var lit = 0.0;
+    for (var i = 0; i < 4; i = i + 1) {
+        let o = vec2<f32>(f32(i & 1) - 0.5, f32(i >> 1u) - 0.5) * step;
+        lit = lit + textureSampleCompareLevel(shadowtex0, pack_shadow_sampler, uv + o, c, p.z - 0.0005);
+    }
+    return lit * 0.25;
+}
+";
+
+/// The binding of `pack_shadow_sampler` in a full-screen pass that reads
+/// `reads` targets (right after them).
+#[must_use]
+pub fn shadow_sampler_binding(reads: usize) -> u32 {
+    reads as u32 + 2
+}
+
+/// The full shader of the shadow pass on `path`: the engine's vertex
+/// pulling through the pack's `pack_vertex` (identity when `pack` is `None`
+/// or does not define it), drawn depth only into a cascade.
+#[must_use]
+pub fn compose_shadow(path: TerrainPath, pack: Option<&str>) -> String {
+    let mut code = pack.unwrap_or_default().to_owned();
+    if !defines(&code, "pack_fragment") {
+        // Never called (the pass has no fragment stage); keeps the shared
+        // geometry entry valid.
+        code.push_str(
+            "\nfn pack_fragment(f: PackFragment) -> PackTargets {\n    var t: PackTargets;\n    t.shadow_unused = f.albedo;\n    return t;\n}\n",
+        );
+    }
+    compose_geometry_v2(path, &code, &["shadow_unused"])
+}
 
 /// The full shader of a version 2 full-screen pass: `PackFrame` at binding
 /// 0, `pack_sampler` at 1, the read targets by name from binding 2 on, the
@@ -292,11 +362,21 @@ pub fn compose_fullscreen(pack: &str, reads: &[(&str, ReadKind)], writes: &[&str
         let ty = match kind {
             ReadKind::Color => "texture_2d<f32>",
             ReadKind::Depth => "texture_depth_2d",
+            ReadKind::Shadow => "texture_depth_2d_array",
         };
         out.push_str(&format!(
             "@group(0) @binding({}) var {name}: {ty};\n",
             i + 2
         ));
+    }
+    let shadows = reads.iter().any(|r| r.1 == ReadKind::Shadow);
+    if shadows {
+        // The comparison sampler follows the reads (`shadow_sampler_binding`).
+        out.push_str(&format!(
+            "@group(0) @binding({}) var pack_shadow_sampler: sampler_comparison;\n",
+            reads.len() + 2
+        ));
+        out.push_str(SHADOW_HELPERS);
     }
     out.push_str(
         "
@@ -452,6 +532,44 @@ fn pack_fullscreen(uv: vec2<f32>) -> PackTargets {
             &["colortex0"],
         ))
         .expect("valid");
+        // Shadows (T1-22 part 2): the cascades as a depth array, compared.
+        let lit = "
+fn pack_fullscreen(uv: vec2<f32>) -> PackTargets {
+    let d = textureLoad(depth0, pack_pixel(uv), 0);
+    var t: PackTargets;
+    t.colortex0 = vec4<f32>(vec3<f32>(pack_shadow(pack_world_at(uv, d), vec3<f32>(0.0, 1.0, 0.0))), 1.0);
+    return t;
+}
+";
+        let src = compose_fullscreen(
+            lit,
+            &[
+                ("depth0", ReadKind::Depth),
+                ("shadowtex0", ReadKind::Shadow),
+            ],
+            &["colortex0"],
+        );
+        validate(&src).expect("valid shadow lookup");
+        assert!(src.contains(&format!(
+            "@binding({}) var pack_shadow_sampler",
+            shadow_sampler_binding(2)
+        )));
+        // The shadow pass: the built-in vertex, or the pack's displacement.
+        let wave = "
+fn pack_vertex(v: PackVertex) -> PackVaryings {
+    var o: PackVaryings;
+    o.world = v.world + vec3<f32>(0.0, 0.1, 0.0);
+    return o;
+}
+";
+        for path in [
+            TerrainPath::Pulling,
+            TerrainPath::PullingIndexed,
+            TerrainPath::Instanced,
+        ] {
+            validate(&compose_shadow(path, None)).expect("built-in shadow");
+            validate(&compose_shadow(path, Some(wave))).expect("pack shadow");
+        }
         // A pack error names its line.
         let bad = compose_fullscreen(
             "fn pack_fullscreen(uv: vec2<f32>) -> PackTargets { return 1; }",

@@ -14,7 +14,7 @@ use crate::image::Rgba8Image;
 pub const FALLBACK_SIZE: u32 = 16;
 
 /// Keys with a dedicated look. Everything else falls back to the missing pattern.
-pub const FALLBACK_KEYS: [&str; 21] = [
+pub const FALLBACK_KEYS: [&str; 23] = [
     "stone",
     "dirt",
     "grass_block",
@@ -35,6 +35,8 @@ pub const FALLBACK_KEYS: [&str; 21] = [
     "birch_log",
     "birch_leaves",
     "snow_block",
+    "red_sand",
+    "terracotta",
     "missing",
 ];
 
@@ -185,6 +187,24 @@ pub fn fallback_texture(key: &str) -> Rgba8Image {
         }
         "birch_leaves" => leaves(&mut rng, [104, 150, 60]),
         "snow_block" => speckle(&mut rng, [240, 246, 250], 5),
+        "red_sand" => speckle(&mut rng, [190, 102, 33], 9),
+        "terracotta" => {
+            // Layered clay: bands of slightly different reds.
+            let mut img = speckle(&mut rng, [152, 94, 67], 6);
+            for y in 0..s {
+                let band = match (y / 3) % 3 {
+                    0 => 0,
+                    1 => 14,
+                    _ => -10,
+                };
+                for x in 0..s {
+                    let [r, g, b, a] = img.get(x, y);
+                    let t = |c: u8| (i32::from(c) + band).clamp(0, 255) as u8;
+                    img.set(x, y, [t(r), t(g), t(b), a]);
+                }
+            }
+            img
+        }
         "coal_ore" => ore(&mut rng, [40, 40, 40]),
         "iron_ore" => ore(&mut rng, [216, 175, 147]),
         "water" => {

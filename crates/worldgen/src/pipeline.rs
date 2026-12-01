@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use engine_core::jobs::{CancelToken, JobPool, Priority};
-use noise::{NoiseFn, Perlin};
+use noise::{NoiseFn, Perlin, SuperSimplex};
 use world::{BlockStateId, Column, ColumnPos, Registry, SECTION_VOLUME, Section, WorldBounds};
 
 use crate::config::{Climate, Engine, WorldgenConfig};
@@ -34,6 +34,12 @@ pub struct GenContext {
     pub(crate) erosion: Perlin,
     pub(crate) ridges: Perlin,
     pub(crate) humidity: Perlin,
+    /// SuperSimplex: Perlin's few gradient directions draw straight river
+    /// lines along cell diagonals.
+    pub(crate) rivers: SuperSimplex,
+    pub(crate) meander: Perlin,
+    #[cfg_attr(not(feature = "builtin-overworld"), allow(dead_code))]
+    pub(crate) tunnels: [Perlin; 2],
 }
 
 /// The climate at a block column (`climate` engine; the `classic` engine fills
@@ -50,6 +56,8 @@ pub struct ClimateSample {
     pub temperature: f64,
     /// 0..1.
     pub humidity: f64,
+    /// River strength 0..1: 1 in a channel, 0 away from rivers.
+    pub river: f64,
 }
 
 /// Fractal (octave) Perlin noise, roughly −1..1.
@@ -99,6 +107,9 @@ impl GenContext {
             erosion: p(6),
             ridges: p(7),
             humidity: p(8),
+            rivers: SuperSimplex::new(mix(seed ^ 9) as u32),
+            meander: p(12),
+            tunnels: [p(10), p(11)],
         }
     }
 
@@ -121,6 +132,7 @@ impl GenContext {
                         ridges: 0.0,
                         temperature,
                         humidity: 0.5,
+                        river: 0.0,
                     },
                 )
             }
@@ -144,13 +156,62 @@ impl GenContext {
         } else {
             1.0
         };
-        let height = c.continentalness.at(continentalness)
+        let mut height = c.continentalness.at(continentalness)
             + c.ridges.at(ridges) * c.erosion.at(erosion) * land
             + c.detail * detail;
+        // The climate follows the land before rivers cut it: a valley is not
+        // warmer than the plain around it.
+        let uncut = height;
+        let mut river = 0.0;
+        let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
+        // Not in the sea; full strength up to 24 blocks under `max_height`,
+        // none above it. Both are known before any river noise is read.
+        let fade = c.rivers.as_ref().map_or(0.0, |rv| {
+            // The land's height without the ridge detail: smooth over
+            // hundreds of blocks, so the fade never makes a cliff on a
+            // mountain's flank (the detailed height changes 5 blocks a block).
+            let potential = c.continentalness.at(continentalness)
+                + c.ridges.at(0.7) * c.erosion.at(erosion) * land;
+            smooth(((continentalness + 0.2) / 0.15).clamp(0.0, 1.0))
+                * smooth(((f64::from(rv.max_height) - potential) / 24.0).clamp(0.0, 1.0))
+        });
+        if let Some(rv) = c.rivers.as_ref().filter(|_| fade > 0.0) {
+            // Meanders: the river noise is read at a warped position.
+            let ws = rv.scale * 4.0;
+            let wx = x + 40.0 * self.meander.get([x * ws, z * ws]);
+            let wz = z + 40.0 * self.meander.get([x * ws + 17.3, z * ws - 41.7]);
+            let r = (self.rivers.get([wx * rv.scale, wz * rv.scale])
+                + 0.35 * self.rivers.get([wx * rv.scale * 2.3, wz * rv.scale * 2.3]))
+            .abs();
+            let sea = f64::from(self.config.sea_level);
+            let width = rv.width;
+            let channel = smooth((1.0 - r / width).clamp(0.0, 1.0));
+            // The valley banks sit above the beach line; the deeper the cut
+            // to them, the wider the valley, so its sides stay walkable.
+            let beach = f64::from(self.config.beach_max_above_sea);
+            let bank = (sea + beach + 1.0).min(height);
+            let wide = rv.valley + (height - bank).max(0.0) / 6.0;
+            let valley = smooth((1.0 - r / (width * wide)).clamp(0.0, 1.0));
+            if valley > 0.0 {
+                // The valley slopes down to the banks, the channel to the bed
+                // under the sea level.
+                let bed = sea - rv.depth;
+                let floor = bank + (bed - bank) * channel;
+                // Towards high land the cut gets shallower (narrowing it
+                // instead makes canyons): the bed stays above the sea there,
+                // a dry valley, and only a channel under the sea holds water.
+                height += (floor.min(height) - height) * valley * fade;
+                river = if height.round() < sea {
+                    channel
+                } else {
+                    channel * 0.4
+                };
+            }
+        }
         let height =
             (height.round() as i32).clamp(self.bounds.min_y() + 1, self.bounds.max_y() - 16);
         let ts = c.temperature_scale;
-        let above_sea = f64::from((height - self.config.sea_level).max(0));
+        let above_sea = (uncut.round() - f64::from(self.config.sea_level)).max(0.0);
         let temperature = ((fbm(&self.temperature, x * ts, z * ts, 2) * 0.8 + 0.5)
             - above_sea * c.height_cooling)
             .clamp(0.0, 1.0);
@@ -164,6 +225,7 @@ impl GenContext {
                 ridges,
                 temperature,
                 humidity,
+                river,
             },
         )
     }
@@ -174,17 +236,46 @@ impl GenContext {
     pub fn surface(&self, wx: i32, wz: i32) -> Surface {
         if let Engine::Climate(c) = &self.config.engine {
             let (height, k) = self.climate_with(c, wx, wz);
-            let last = self.config.biomes.len() - 1;
-            let biome = self
-                .config
-                .biomes
-                .iter()
-                .position(|b| {
-                    b.climate.is_none_or(|r| {
-                        r.contains(k.temperature, k.humidity, k.continentalness, height)
+            let pick = |height: i32, k: &ClimateSample| {
+                let last = self.config.biomes.len() - 1;
+                self.config
+                    .biomes
+                    .iter()
+                    .position(|b| {
+                        b.climate.is_none_or(|r| {
+                            r.contains(
+                                k.river,
+                                k.temperature,
+                                k.humidity,
+                                k.continentalness,
+                                height,
+                            )
+                        })
                     })
-                })
-                .unwrap_or(last) as u8;
+                    .unwrap_or(last) as u8
+            };
+            let biome = if c.blend > 0 && k.river < 0.05 {
+                // Frayed borders: the biome is chosen from the climate nudged
+                // by a per-block hash (a pure function of the position, so
+                // every column agrees, trees included). Within `blend` blocks
+                // of a border the choice dithers between both sides.
+                let h = self
+                    .rng(&[i64::from(wx), i64::from(wz), 0x6c65_6e64])
+                    .next_u64();
+                let unit = |shift: u32| f64::from(((h >> shift) & 0xffff) as u16) / 32_767.5 - 1.0;
+                let b = f64::from(c.blend);
+                let nudged = ClimateSample {
+                    // About one block's change of each field per block of
+                    // `blend` (the fields vary over hundreds of blocks).
+                    temperature: k.temperature + unit(0) * 0.002 * b,
+                    humidity: k.humidity + unit(16) * 0.002 * b,
+                    continentalness: k.continentalness + unit(32) * 0.003 * b,
+                    ..k
+                };
+                pick(height + (unit(48) * b).round() as i32, &nudged)
+            } else {
+                pick(height, &k)
+            };
             return Surface { height, biome };
         }
         let t = &self.config.terrain;

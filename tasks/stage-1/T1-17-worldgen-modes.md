@@ -1,6 +1,6 @@
 # T1-17. World generation modes: normal and extended
 
-- **Status:** in-progress (part 1 done 2026-11-27: landscape engines, the `climate` engine and the `overworld_plus` module; owner: review of the look; then part 2)
+- **Status:** in-progress (part 1 done 2026-11-27: landscape engines, the `climate` engine and the `overworld_plus` module; part 2 done 2026-11-30: rivers, spaghetti caves, frayed biome borders, four biomes, build choice on world creation; owner: review of the look)
 - **Depends on:** T1-03, T1-13 (world creation screen)
 - **Owner:** agent (cloud) + owner review of the look
 
@@ -30,7 +30,12 @@ Part 1 (done, owner request 2026-11-27: "different generation engines: a basic l
 - The `climate` engine: continentalness, erosion and ridges through height splines, temperature cooling with height, humidity, biomes by climate ranges; tree kinds with crown shapes (`round`, `cone`) per biome.
 - The `overworld_plus` module (ADR-0017) with its blocks (spruce, birch, snow) and the build `classic_plus`. The mode is chosen by the build instead of a world-creation setting; the world records its generator in `server.toml` and refuses another one.
 
-Part 2 (todo):
+Part 2 (done in the cloud 2026-11-30, the owner asked to start before reviewing part 1; report: [t1-17 part 2](../../task-reports/t1-17-worldgen-part-2.md)):
+
+- Rivers (meandering valleys with water channels and the `river` biome), spaghetti tunnels, frayed biome borders (`blend`), the biomes `badlands`, `savanna` and `swamp` with two new blocks.
+- The world creation screen offers the installed builds; a world opens with its own build.
+
+Part 2 as planned:
 
 - Biome blending of surface blocks, rivers, more cave types (cheese and spaghetti caves), more biomes and surface variety, closer to the Tectonic reference after the owner's review.
 - A build choice on the world creation screen (T1-13 menu), now that the mode is a build.

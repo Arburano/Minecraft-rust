@@ -27,8 +27,11 @@ const TICK: Duration = Duration::from_millis(50);
 pub struct Options {
     /// Settings, worlds and caches.
     pub data_dir: PathBuf,
-    /// The mods of the build being played (ADR-0017).
+    /// The default build's mods (ADR-0017): new worlds and servers use it;
+    /// a world created with another build opens with that one (T1-17).
     pub mods: world::ModSet,
+    /// Where other builds' mods are looked up (`--mods-dir`).
+    pub mods_dir: Option<PathBuf>,
     /// Offline name from the command line (overrides the saved one).
     pub offline_name: Option<String>,
     /// Print the time to the first menu frame and exit.
@@ -192,6 +195,9 @@ pub struct App {
     bench_world: Option<PathBuf>,
     /// Where the current frame's time goes (T1-25 spike attribution).
     cost: crate::bench::FrameCost,
+    /// The mods of the world being played (its build may differ from the
+    /// default, T1-17).
+    play_mods: world::ModSet,
 }
 
 impl App {
@@ -206,6 +212,11 @@ impl App {
         }
         let mut menu = Menu::new(opts.data_dir.join("worlds"), &settings);
         menu.set_build(opts.mods.presentation());
+        menu.set_builds(
+            world::modset::list_builds(opts.mods_dir.as_deref()),
+            opts.mods.build(),
+        );
+        let play_mods = opts.mods.clone();
         menu.message = error.map(|e| format!("Settings were damaged and reset: {e}"));
         Self {
             opts,
@@ -224,6 +235,7 @@ impl App {
             bench: None,
             bench_world: None,
             cost: crate::bench::FrameCost::default(),
+            play_mods,
         }
     }
 
@@ -305,7 +317,7 @@ impl App {
     }
 
     fn session_config(&self) -> SessionConfig {
-        let mut config = SessionConfig::new(self.opts.mods.clone());
+        let mut config = SessionConfig::new(self.play_mods.clone());
         config.radius = self.settings.quality.settings().render_distance as i32;
         config.threads = self.settings.threads();
         config.autosave = Duration::from_secs(u64::from(self.settings.autosave_seconds.max(5)));
@@ -316,25 +328,43 @@ impl App {
     }
 
     fn open_world(&mut self, dir: PathBuf) {
-        // A world belongs to the build that first opened it (T1-27).
-        match client::worlds::WorldInfo::load(&dir) {
-            Ok(mut info) => match info.claim(self.opts.mods.build()) {
-                Ok(true) => {
-                    if let Err(e) = info.save(&dir) {
-                        self.menu.message = Some(format!("world.toml: {e}"));
-                        return;
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    self.menu.message = Some(e);
-                    return;
-                }
-            },
+        // A world plays with the build it was made with (T1-27, T1-17);
+        // a world from before builds were recorded takes the default one.
+        let mut info = match client::worlds::WorldInfo::load(&dir) {
+            Ok(info) => info,
             Err(e) => {
                 self.menu.message = Some(e.to_string());
                 return;
             }
+        };
+        let build = info
+            .build
+            .clone()
+            .unwrap_or_else(|| self.opts.mods.build().to_owned());
+        if build == self.opts.mods.build() {
+            self.play_mods = self.opts.mods.clone();
+        } else {
+            let located =
+                world::modset::locate(&build, self.opts.mods_dir.as_deref()).and_then(|m| {
+                    m.check_compiled(client::capabilities(), "client")?;
+                    Ok(m)
+                });
+            match located {
+                Ok(m) => self.play_mods = m,
+                Err(e) => {
+                    self.menu.message = Some(format!(
+                        "world \"{}\" needs the build \"{build}\": {e}",
+                        info.name
+                    ));
+                    return;
+                }
+            }
+        }
+        if info.claim(&build) == Ok(true)
+            && let Err(e) = info.save(&dir)
+        {
+            self.menu.message = Some(format!("world.toml: {e}"));
+            return;
         }
         let config = self.session_config();
         self.start_session(Session::open(&dir, config));
@@ -354,8 +384,12 @@ impl App {
         let Some(gpu) = &self.gpu else { return };
         match opened {
             Ok(session) => {
-                let (textures, line) =
-                    block_textures(&self.settings, &self.opts, session.registry());
+                let (textures, line) = block_textures(
+                    &self.settings,
+                    &self.opts,
+                    &self.play_mods,
+                    session.registry(),
+                );
                 self.textures_line = line;
                 let view = WorldView::new(
                     &gpu.device,
@@ -525,7 +559,12 @@ impl App {
         let (Some(gpu), Some(game)) = (&self.gpu, &mut self.game) else {
             return;
         };
-        let (textures, line) = block_textures(&self.settings, &self.opts, game.session.registry());
+        let (textures, line) = block_textures(
+            &self.settings,
+            &self.opts,
+            &self.play_mods,
+            game.session.registry(),
+        );
         game.view.set_textures(&gpu.device, &gpu.queue, &textures);
         self.textures_line = line;
     }
@@ -955,9 +994,10 @@ impl App {
 fn block_textures(
     settings: &Settings,
     opts: &Options,
+    mods: &world::ModSet,
     registry: &world::Registry,
 ) -> (client::textures::BlockTextures, String) {
-    let faces = client::textures::read_mod_faces(&opts.mods);
+    let faces = client::textures::read_mod_faces(mods);
     let mut notes = Vec::new();
     // Resource packs in the player's order.
     let mut packs: Vec<(String, client::packs::PackFiles)> = Vec::new();

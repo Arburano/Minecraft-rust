@@ -30,6 +30,16 @@ erosion = [[-1.0, 1.0], [-0.4, 0.8], [0.0, 0.35], [0.4, 0.12], [1.0, 0.05]]
 ridges = [[0.0, 0], [0.4, 4], [0.7, 30], [0.9, 85], [1.0, 115]]
 inland = [-0.05, 0.25]           # mountains fade in from the coast
 height_cooling = 0.0035          # temperature drop per block above the sea (snowy peaks)
+blend = 3                        # biome borders fray over +-3 blocks
+
+# Rivers (T1-17 part 2): valleys cut down to the sea where the river noise
+# crosses zero; the sea fill makes them water and the "river" biome lines them.
+[climate.rivers]
+scale = 0.0012                   # ~800 blocks between rivers
+width = 0.03                     # the water channel
+valley = 3.0                     # the valley around it, x width
+depth = 5                        # blocks of water at the center
+max_height = 110                 # mountains above this keep their slopes
 
 [terrain]                        # only the blocks are used by this engine
 base_height = 64
@@ -45,6 +55,8 @@ threshold = 0.42        # carve where |3D noise| > threshold
 scale = 0.045
 min_y = -60
 max_below_surface = 6   # do not carve within this many blocks under the surface
+# Spaghetti caves (T1-17 part 2): long winding tunnels between the caverns.
+spaghetti = { scale = 0.02, radius = 0.07 }
 
 # Biomes: the first one whose ranges all hold is chosen (file order); the
 # last has no ranges and catches everything else.
@@ -74,6 +86,14 @@ filler_depth = 3
 trees_per_column = 0.0
 
 [[biomes]]
+id = "river"
+climate = { river = [0.5, 1.0], height = [-64, 63] }
+top = "core:sand"
+filler = "core:gravel"
+filler_depth = 2
+trees_per_column = 0.0
+
+[[biomes]]
 id = "snowy_taiga"
 climate = { temperature = [0.0, 0.15] }
 top = "overworld_plus:snow_block"
@@ -92,12 +112,36 @@ trees_per_column = 3.0
 trees = ["spruce"]
 
 [[biomes]]
+id = "badlands"
+climate = { temperature = [0.75, 1.0], humidity = [0.0, 0.25] }
+top = "overworld_plus:red_sand"
+filler = "overworld_plus:terracotta"
+filler_depth = 8
+trees_per_column = 0.0
+
+[[biomes]]
 id = "desert"
 climate = { temperature = [0.62, 1.0], humidity = [0.0, 0.45] }
 top = "core:sand"
 filler = "core:sand"
 filler_depth = 5
 trees_per_column = 0.0
+
+[[biomes]]
+id = "savanna"
+climate = { temperature = [0.6, 1.0], humidity = [0.45, 0.6] }
+top = "core:grass_block"
+filler = "core:dirt"
+filler_depth = 3
+trees_per_column = 0.3
+
+[[biomes]]
+id = "swamp"
+climate = { temperature = [0.45, 0.8], humidity = [0.75, 1.0], height = [-64, 66] }
+top = "core:grass_block"
+filler = "core:dirt"
+filler_depth = 4
+trees_per_column = 2.5
 
 [[biomes]]
 id = "birch_forest"

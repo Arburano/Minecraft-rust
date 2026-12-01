@@ -1,0 +1,6 @@
+id = "overworld_plus:terracotta"
+model = "core:models/cube_all"
+textures = { all = "minecraft:block/terracotta" }   # fallback: core:fallback/terracotta
+hardness = 1.25
+tool = "pickaxe"
+opaque = true

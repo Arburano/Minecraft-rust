@@ -22,6 +22,8 @@ fn color(name: &str) -> [u8; 3] {
         "overworld_plus:spruce_log" => [70, 50, 30],
         "overworld_plus:birch_leaves" => [104, 150, 60],
         "overworld_plus:birch_log" => [215, 212, 200],
+        "overworld_plus:red_sand" => [190, 102, 33],
+        "overworld_plus:terracotta" => [152, 94, 67],
         _ => [255, 0, 255],
     }
 }
