@@ -43,6 +43,7 @@ The full T1-25 laptop run ([full run](../../docs/research/t1-25-2026-11-28/full-
   - it prints a progress line every minute.
 - Next (owner's laptop): the walk run again (`powershell -File scripts\stage1_exit.ps1 -Runs 1`), with the display kept on. If it stops, the console and the summary say why.
 - Done (laptop `world_light` test & headless `update_route`, 2026-11-30): `removing_a_column_by_key_matches_the_reference_scan` passed (`1 passed; 0 failed`); `cargo run --release -p client --example update_route` (`120 s` after `30s` warm-up, radius `16`, 3 worker threads) ran 7,053 frames with `update` p50 `0.31 ms` / p99 `1.81 ms` / p99.9 `2.13 ms` / max `3.34 ms`, `ticks` max `0.08 ms`, and `0` frames over `8 ms`. Recorded in [t1-26-2026-11-29/summary.md](../../docs/research/t1-26-2026-11-29/summary.md).
+- Done (laptop `walk` re-run, 2026-12-01): `scripts\stage1_exit.ps1 -Runs 1` completed cleanly on both Vega 10 (`325.6 FPS`, `1% low 98.6`, 92 spikes > 33 ms) and GTX 1660 Ti (`375.1 FPS`, `1% low 129.2`, 29 spikes > 33 ms). `ticks` had 0 spikes; `prepare`/`generation` spikes occurred with normal `visible` counts and `unloaded_columns = 0` alongside `present`/`submit`/`outside` stalls. Recorded in [t1-26-2026-12-01/summary.md](../../docs/research/t1-26-2026-12-01/summary.md).
 
 ## Acceptance criteria
 
