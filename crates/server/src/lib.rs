@@ -19,6 +19,7 @@ pub mod entities;
 pub mod game;
 #[cfg(feature = "moving_grids")]
 pub mod grids;
+pub mod lod;
 pub mod metrics;
 pub mod node;
 pub mod partition;
@@ -376,10 +377,15 @@ impl Server {
         .map_err(|e| ServerError::World(e.to_string()))?;
         let entity_limits =
             crate::entities::EntityLimits::from_mods(&config.mods).map_err(ServerError::Data)?;
+        let overworld_ctx = Arc::new(GenContext::new(seed, gen_config, bounds));
+        let mut lod_contexts = vec![(
+            dim_index(world::dimension::OVERWORLD),
+            Arc::clone(&overworld_ctx),
+        )];
         let mut world = World::new(
             WorldSetup {
                 registry: Arc::clone(&registry),
-                context: Arc::new(GenContext::new(seed, gen_config, bounds)),
+                context: overworld_ctx,
                 physics,
                 dir: config.world_dir.clone(),
                 view_distance: config.view_distance.max(2),
@@ -423,11 +429,13 @@ impl Server {
             let dim_physics = PhysicsConfig::from_toml(&physics_src)
                 .map_err(|e| data(&e))?
                 .with_gravity_scale(def.physics.player_gravity_scale);
+            let dim_ctx = Arc::new(GenContext::new(dim_seed, dim_gen, dim_bounds));
+            lod_contexts.push((dim_index(id), Arc::clone(&dim_ctx)));
             others.push(
                 World::new(
                     WorldSetup {
                         registry: Arc::clone(&registry),
-                        context: Arc::new(GenContext::new(dim_seed, dim_gen, dim_bounds)),
+                        context: dim_ctx,
                         physics: dim_physics,
                         dir: config.world_dir.clone(),
                         view_distance: config.view_distance.max(2),
@@ -502,6 +510,7 @@ impl Server {
             motd: config.motd.clone(),
             block_states: Arc::new(registry.id_table().names),
             capabilities: active.names(),
+            lod: lod::LodService::start(lod_contexts, 2),
         });
         let accept = endpoint.clone();
         runtime.spawn(async move {

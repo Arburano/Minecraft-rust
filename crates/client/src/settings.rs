@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// Name for offline play (development and private tests only).
     pub offline_name: Option<String>,
-    /// Quality profile (render distance 8 / 12 / 16 chunks).
+    /// Quality profile (render distance 8 / 12 / 16 / 24 chunks).
     pub quality: QualityProfile,
+    /// Far view (T1-28): how far height-tile LOD reaches, in chunks (0:
+    /// off; 64, 128 or 256).
+    pub far_view: u32,
     /// GPU and backend override (T1-05).
     pub gpu: GpuPreference,
     /// Mouse look speed, radians per pixel × 1000.
@@ -85,6 +88,7 @@ impl Default for Settings {
         Self {
             offline_name: None,
             quality: QualityProfile::Default,
+            far_view: 128,
             gpu: GpuPreference::default(),
             mouse_sensitivity: 2.0,
             fov_degrees: 70.0,

@@ -460,3 +460,35 @@ fn rivers_tunnels_and_frayed_borders() {
     assert!(differ > 0, "borders fray");
     assert_eq!(far_differ, 0, "fraying stays near borders");
 }
+
+/// T1-28: `GenContext::top` is the topmost block the full pipeline places
+/// where no tree, cave or ore reaches the surface.
+#[test]
+fn the_top_block_matches_the_generated_column() {
+    let reg = registry();
+    let ctx = context(&reg, 2026);
+    let pipeline = Pipeline::overworld();
+    let (mut checked, mut matched) = (0, 0);
+    for c in 0..6 {
+        let pos = ColumnPos {
+            x: c * 37 - 90,
+            z: c * 23 - 40,
+        };
+        let col = pipeline.generate(&ctx, pos);
+        for z in (0..16).step_by(3) {
+            for x in (0..16).step_by(3) {
+                let (wx, wz) = (pos.x * 16 + x as i32, pos.z * 16 + z as i32);
+                let mut y = 319;
+                while y > -64 && col.get(x, y, z) == BlockStateId::AIR {
+                    y -= 1;
+                }
+                let (ty, tb) = ctx.top(wx, wz);
+                checked += 1;
+                // Trees stand on top of the surface; elsewhere it matches.
+                matched += usize::from(ty == y && tb == col.get(x, y, z));
+                assert!(ty <= y, "top {ty} above the generated {y} at {wx},{wz}");
+            }
+        }
+    }
+    assert!(matched * 10 >= checked * 9, "{matched} of {checked} match");
+}

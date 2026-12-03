@@ -252,6 +252,8 @@ pub struct Session {
     config: SessionConfig,
     cost: UpdateCost,
     tick_cost: TickCost,
+    /// Far LOD height tiles (T1-28).
+    far: crate::far::FarView,
 }
 
 impl Session {
@@ -452,6 +454,7 @@ impl Session {
             config,
             cost: UpdateCost::default(),
             tick_cost: TickCost::default(),
+            far: crate::far::FarView::new(radius),
         })
     }
 
@@ -712,10 +715,16 @@ impl Session {
                             link.forgotten.insert(c);
                         }
                     }
+                    RemoteEvent::Lod(dim, tile) => {
+                        if dim == self.dimension {
+                            self.far.receive(tile);
+                        }
+                    }
                     RemoteEvent::Respawn(spawn) => {
                         if spawn.dimension == self.dimension {
                             continue;
                         }
+                        self.far.clear();
                         // A travel (T4-02): everything of the old dimension
                         // goes, the new one streams in from the server.
                         corrections.clear();
@@ -887,9 +896,56 @@ impl Session {
             }
             Ok(())
         });
+        if self.far.distance() > 0.0 && self.spawned {
+            let (remote, dim) = (&self.link.remote, self.dimension);
+            self.far
+                .update([self.body.pos.x, self.body.pos.z], |tiles| {
+                    remote.send_event(protocol::ClientEvent::LodRequest {
+                        dimension: dim,
+                        tiles: tiles
+                            .iter()
+                            .map(|t| protocol::LodTileXz {
+                                level: t.level,
+                                x: t.x,
+                                z: t.z,
+                            })
+                            .collect(),
+                    });
+                });
+        }
         cost.total = t0.elapsed();
         self.cost = cost;
         result
+    }
+
+    /// The far view distance in chunks (T1-28; 0 turns it off). Headless
+    /// sessions never show it.
+    pub fn set_far_view(&mut self, chunks: u32) {
+        if !self.config.headless {
+            self.far.set_distance(chunks);
+        }
+    }
+
+    /// The far view distance in blocks (0: off).
+    #[must_use]
+    pub fn far_view(&self) -> f64 {
+        self.far.distance()
+    }
+
+    /// Block colors (RGBA8 by state id) for far-LOD meshes.
+    pub fn set_lod_colors(&mut self, colors: Vec<u32>) {
+        self.far.set_colors(colors);
+    }
+
+    /// Far-LOD meshes and removals since the last call (the renderer's).
+    pub fn lod_updates(&mut self, f: impl FnMut(crate::far::LodChange<'_>)) {
+        self.far.take_changes(f);
+    }
+
+    /// Far-LOD tiles shown, needed and in flight.
+    #[must_use]
+    pub fn lod_counts(&self) -> (usize, usize, usize) {
+        self.far.counts()
     }
 
     /// Where the last [`Session::update`] spent its time.

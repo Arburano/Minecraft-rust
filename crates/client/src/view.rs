@@ -15,7 +15,8 @@ use render::terrain::renderer::{
     CameraParams, FrameStats, TerrainPath, TerrainRenderer, TerrainTextures,
 };
 
-/// Quads the shared buffer holds (8 bytes each, 64 MiB): enough for 16 chunks.
+/// Quads the shared buffer holds (8 bytes each, 64 MiB). Measured need
+/// (`capacity_probe`, classic_plus): 1.9 M quads at 16 chunks, 4.1 M at 24.
 const QUAD_CAPACITY: u32 = 8 << 20;
 
 /// Sky color (linear RGB), also the fog color and the clear color.
@@ -31,6 +32,10 @@ pub struct WorldView {
     /// (kept between frames so the copy does not allocate).
     visibility: HashMap<IVec3, mesh::ChunkVisibility>,
     prepare_cost: PrepareCost,
+    /// Far-LOD tiles (T1-28).
+    far: render::far::LodRenderer,
+    /// Whether the far pass draws this frame.
+    far_on: bool,
     upload_errors: u32,
     /// The camera of the last `prepare` (render graphs need it).
     last_camera: Option<CameraParams>,
@@ -109,6 +114,8 @@ impl WorldView {
             visible: HashSet::new(),
             visibility: HashMap::new(),
             prepare_cost: PrepareCost::default(),
+            far: render::far::LodRenderer::new(device, format),
+            far_on: false,
             upload_errors: 0,
             last_camera: None,
         }
@@ -252,6 +259,38 @@ impl WorldView {
         );
     }
 
+    /// Applies the session's far-LOD meshes and removals (T1-28).
+    pub fn sync_far(&mut self, device: &wgpu::Device, session: &mut Session) {
+        let far = &mut self.far;
+        session.lod_updates(|c| match c {
+            client::far::LodChange::Mesh(k, v) => far.set_tile(device, k, v),
+            client::far::LodChange::Remove(k) => far.remove_tile(k),
+        });
+    }
+
+    /// Far-LOD tiles on the GPU.
+    #[must_use]
+    pub fn far_tiles(&self) -> usize {
+        self.far.tile_count()
+    }
+
+    /// Records the far pass into `target`, cleared to `clear` first, when
+    /// the far view is on; returns whether it did (then the terrain pass
+    /// must load the target instead of clearing it).
+    pub fn render_far(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        clear: wgpu::Color,
+    ) -> bool {
+        if self.far_on {
+            self.far.render(device, encoder, target, size, clear);
+        }
+        self.far_on
+    }
+
     /// Culls and prepares a frame; returns the camera used.
     pub fn prepare(
         &mut self,
@@ -267,11 +306,24 @@ impl WorldView {
         let far = settings.render_distance as f32 * 16.0;
         let view_proj = perspective(fov_degrees.to_radians(), aspect, 0.1, far + 32.0)
             * look_to(eye, dir, Vec3::Y);
+        // With the far view on, the fog moves out to its end: the terrain
+        // edge meets the LOD instead of fading into the sky (T1-28).
+        let lod_far = session.far_view() as f32;
+        self.far_on = lod_far > far;
+        let fog = if self.far_on {
+            let fog = (lod_far * 0.6, lod_far);
+            let lod_proj = perspective(fov_degrees.to_radians(), aspect, 2.0, lod_far + 256.0)
+                * look_to(eye, dir, Vec3::Y);
+            self.far.prepare(queue, lod_proj, eye, fog, SKY);
+            fog
+        } else {
+            (far * settings.fog_start, far)
+        };
         let camera = CameraParams {
             view_proj,
             position: eye,
             daylight: 1.0,
-            fog: (far * settings.fog_start, far),
+            fog,
             sky: SKY,
         };
         self.last_camera = Some(camera);

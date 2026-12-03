@@ -6,6 +6,7 @@
 pub mod bots;
 pub mod edit;
 pub mod embedded;
+pub mod far;
 pub mod lan;
 pub mod loading;
 pub mod others;

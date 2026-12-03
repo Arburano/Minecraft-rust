@@ -13,7 +13,17 @@ pub enum QualityProfile {
     Default,
     /// 16 chunks, fog fades later.
     High,
+    /// 24 chunks (discrete GPUs). The largest full-data distance the light
+    /// indirection allows: 24 + 4 columns of margin each way fit its 64
+    /// columns. Farther terrain comes from LOD.
+    Ultra,
 }
+
+/// The largest full-data render distance, in chunks.
+pub const MAX_RENDER_DISTANCE: u32 = 24;
+// The kept area (render distance + 2 for light and meshing + 2 of unload
+// margin, each way) must fit the toroidal light indirection.
+const _: () = assert!((MAX_RENDER_DISTANCE + 4) * 2 < super::light_atlas::INDIRECTION[0]);
 
 /// Settings derived from a profile.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +61,12 @@ impl QualityProfile {
                 mipmaps: true,
                 cave_culling: true,
             },
+            Self::Ultra => RenderSettings {
+                render_distance: MAX_RENDER_DISTANCE,
+                fog_start: 0.85,
+                mipmaps: true,
+                cave_culling: true,
+            },
         }
     }
 }
@@ -66,6 +82,7 @@ mod tests {
             QualityProfile::Low,
             QualityProfile::Default,
             QualityProfile::High,
+            QualityProfile::Ultra,
         ] {
             assert!(
                 p.settings().render_distance >= 8,

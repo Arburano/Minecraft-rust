@@ -82,6 +82,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-25](stage-1/T1-25-frame-spike-attribution.md) | Frame spike attribution and fix | T1-15 | agent (cloud) + laptop | done |
 | [T1-26](stage-1/T1-26-single-engine-spikes.md) | Single engine spikes left after T1-25 | T1-25 | agent (cloud) + laptop | in-progress (cloud part done; owner: laptop re-run) |
 | [T1-27](stage-1/T1-27-build-presentation-and-merged-data.md) | Build presentation and merged data lists (VoxelCore review) | T1-24, T1-17; part 2: open question 23 | agent (cloud) | done |
+| [T1-28](stage-1/T1-28-far-lod-256.md) | Far LOD to 256 chunks (height tiles) | T1-11, T2-02, T1-17 | agent (cloud) + laptop | in-progress |
 
 ### Stage 1: order and parallel work
 

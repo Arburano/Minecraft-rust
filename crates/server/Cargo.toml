@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+lod = { path = "../lod" }
 auth = { path = "../auth" }
 clap = { workspace = true }
 engine-core = { path = "../engine-core" }

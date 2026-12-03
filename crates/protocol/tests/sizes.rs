@@ -86,7 +86,9 @@ fn generated_columns_compress_as_expected() {
             let msg = ChunkStream::Column(ColumnPayload::encode(&record, 0).expect("payload"));
             let bytes = msg.encode().expect("encode");
             wire.push(bytes.len());
-            let ChunkStream::Column(back) = ChunkStream::decode(&bytes).expect("decode");
+            let Ok(ChunkStream::Column(back)) = ChunkStream::decode(&bytes) else {
+                panic!("a column decodes");
+            };
             assert_eq!(back.decode().expect("record").pos, pos);
         }
     }

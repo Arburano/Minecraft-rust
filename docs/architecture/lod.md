@@ -32,6 +32,55 @@ For a 64-chunk target, LOD0–LOD3 are enough. Beyond that is optional on High/U
 - Seams between rings are "skirts" (vertical strips down along the edge). Target: 0 visible holes from 8 viewpoints (screenshot test).
 - Dynamic far effects (seasons, snow) are shader parameters, not new geometry.
 
+## Far LOD from height tiles (T1-28, owner request 2026-12-01: up to 256 chunks)
+
+The voxel rings above are kept for a later step (LOD of the real, edited world). To see 256 chunks (4,096 blocks) now, far terrain is drawn from **height tiles**:
+
+- A tile is 32 × 32 samples of the land's **surface height and top block**. Level `n` (1–5) samples every `2^(n+1)` blocks: 4, 8, 16, 32, 64, so a tile covers 128, 256, 512, 1,024 or 2,048 blocks.
+- **Rings:** level 1 covers from the full-data distance `D0` to `2·D0`, and level `n` covers to `2^n·D0`, up to the LOD distance. A tile belongs to a level if its square reaches into that level's ring. Every ring has about `3π·(D0/4)²` samples, so going from 64 to 256 chunks adds two cheap rings.
+- **Source (ADR-0011):** the server samples the generator's 2D pass (`GenContext::surface` plus the beach and sea rules), so LOD matches the full terrain (rivers, mountains, biomes). The client never has the seed. Not yet: edits and structures (trees) are not in the tiles.
+- **Protocol:** the client asks for tiles (`LodRequest`, nearest first, a few dozen in flight), and the server sends each as a `ChunkStream::Lod` stream (heights and top blocks, zstd).
+- **Client:**
+  - tiles are meshed on workers: a flat top per sample, walls down to lower neighbors, skirts down at tile edges so rings never show gaps;
+  - colors are each block's average top-texture color.
+- **Drawing:** a pass before the terrain, with its own projection to the LOD distance and its own depth buffer. The terrain pass then draws over it (painter's order: full data is always nearer), and fog ends at the LOD distance.
+
+### Implementation (T1-28 part 1, 2026-12-01)
+
+- **`lod` crate:**
+  - `TileKey`, `ring_tiles` (nearest first; a reference test checks that every point between the full-data distance and 256 chunks is covered by its level's tile);
+  - `LodTile::sample`;
+  - `mesh_tile`: tops, walls to lower neighbors, skirts two spacings down at the edges. Each level sits `level/2` blocks lower, so a finer level wins where rings overlap.
+- **`worldgen`:** `GenContext::top`.
+- **Protocol version 7:** `ClientEvent::LodRequest` (at most 32 tiles per message) and `ChunkStream::Lod` (zstd of 1,024 `i16` heights and 1,024 `u16` states).
+- **Server (`server::lod::LodService`):**
+  - 2 workers and a shared cache of 4,096 encoded tiles;
+  - at most 64 tiles in flight per connection;
+  - LOD streams get the lowest QUIC priority, after every column.
+- **Client:**
+  - `client::far::FarView`: rings around the player, at most 48 requests in flight, retries after 10 s, meshing within 1.5 ms per frame, removals when tiles fall out;
+  - `textures::top_colors`: each block's top face from its 1 × 1 mip;
+  - the setting "Far view": off, 64, 128 (default) or 256 chunks;
+  - the debug overlay counts tiles.
+- **Render (`render::far::LodRenderer`):**
+  - one vertex buffer per tile, culled by frustum;
+  - its own projection (near 2, far = far view + 256) and depth buffer;
+  - the pass clears the target, and the terrain pass loads it.
+
+  With the far view on, the fog ends at the far view distance, so the terrain edge meets the LOD instead of fading into the sky.
+- **Not yet:**
+  - edits and trees in tiles;
+  - LOD under a version 2 shader pack (the graph draws its own frame, so no LOD there yet);
+  - a disk cache;
+  - checking requests against the player's position;
+  - tiles meshed on workers instead of the main thread.
+
+**Measured** (cloud VM, 4 vCPU; VM numbers, 1 run each):
+
+- one level-2 tile is 1,079 bytes on the wire and encodes in 0.62 ms (`server` test);
+- far view 64 with 8 chunks of full data: 72 tiles, 0.82 M vertices, all shown 0.52 s after joining (`client` test `far_lod`, release);
+- far view 256 around a mountain (`client` example `far_preview`): 192 tiles sampled in 116 ms on one thread, 2.55 M vertices (39 MiB).
+
 ## Budget
 
 LOD up to 64 chunks ≈ 4 MB of meshes (×5 margin = 20 MB) and ≈ 400 units (estimate, analysis §13.4). We do not keep full data beyond 12–16 chunks: light for 64 chunks alone would take 1.52 GiB.
