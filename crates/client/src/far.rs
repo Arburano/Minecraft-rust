@@ -74,6 +74,16 @@ impl FarView {
         }
     }
 
+    /// Where the rings start: the full-data render distance in chunks
+    /// (T1-30, it changes with the render distance slider).
+    pub fn set_inner(&mut self, chunks: i32) {
+        let inner = f64::from(chunks.max(1) * 16);
+        if inner != self.inner {
+            self.inner = inner;
+            self.center = None;
+        }
+    }
+
     /// The far view distance in blocks (0: off).
     #[must_use]
     pub fn distance(&self) -> f64 {

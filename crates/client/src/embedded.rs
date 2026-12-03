@@ -39,7 +39,12 @@ mod imp {
         config: &SessionConfig,
     ) -> Result<(EmbeddedServer, SocketAddr), SessionError> {
         migrate_world(dir, info, &config.player_name)?;
-        let view = config.radius + 2;
+        // The server streams up to the largest render distance (+ 2 border
+        // columns); each player gets its own radius within it
+        // (`ClientEvent::ViewDistance`), so the slider works without
+        // reopening the world (T1-30).
+        let max = i32::try_from(render::terrain::profiles::MAX_RENDER_DISTANCE).unwrap_or(24);
+        let view = config.radius.max(max) + 2;
         let mut sc = ServerConfig::new(
             "127.0.0.1:0"
                 .parse()

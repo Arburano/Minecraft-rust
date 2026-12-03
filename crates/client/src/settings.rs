@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use render::selection::GpuPreference;
-use render::terrain::profiles::QualityProfile;
+use render::terrain::profiles::{
+    MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, QualityProfile, RenderSettings,
+};
 use serde::{Deserialize, Serialize};
 
 /// Everything the settings screen changes.
@@ -12,13 +14,24 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// Name for offline play (development and private tests only).
     pub offline_name: Option<String>,
-    /// Quality profile (render distance 8 / 12 / 16 / 24 chunks).
+    /// Quality profile (fog, mipmaps and its own render distance: 8 / 12 /
+    /// 16 / 24 chunks).
     pub quality: QualityProfile,
+    /// Render distance in chunks chosen with the slider, `8..=24`; `None` =
+    /// the quality profile's own.
+    pub render_distance: Option<u32>,
     /// Far view (T1-28): how far height-tile LOD reaches, in chunks (0:
     /// off; 64, 128 or 256).
     pub far_view: u32,
     /// GPU and backend override (T1-05).
     pub gpu: GpuPreference,
+    /// Frame rate cap (T1-30); 0 = unlimited.
+    pub max_fps: u32,
+    /// Wait for the display's refresh (no tearing; caps the frame rate at
+    /// the refresh rate).
+    pub vsync: bool,
+    /// Frames per second in the corner of the screen.
+    pub show_fps: bool,
     /// Mouse look speed, radians per pixel × 1000.
     pub mouse_sensitivity: f32,
     /// Vertical field of view in degrees.
@@ -88,8 +101,12 @@ impl Default for Settings {
         Self {
             offline_name: None,
             quality: QualityProfile::Default,
+            render_distance: None,
             far_view: 128,
             gpu: GpuPreference::default(),
+            max_fps: 0,
+            vsync: true,
+            show_fps: false,
             mouse_sensitivity: 2.0,
             fov_degrees: 70.0,
             autosave_seconds: 30,
@@ -124,6 +141,53 @@ impl Settings {
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(tmp, path)
+    }
+
+    /// The render settings in use: the quality profile's, with the slider's
+    /// render distance, kept within `MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE`.
+    #[must_use]
+    pub fn render(&self) -> RenderSettings {
+        let mut rs = self.quality.settings();
+        if let Some(d) = self.render_distance {
+            rs.render_distance = d.clamp(MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
+        }
+        rs
+    }
+
+    /// `self` with what applies at once taken from `draft` (T1-30): the
+    /// render distance and quality, far view, frame rate cap, vsync, FPS
+    /// counter, field of view and mouse. Packs, textures, the GPU and the
+    /// rest stay: they apply when the settings screen is left, a world is
+    /// opened, or the game restarts.
+    #[must_use]
+    pub fn with_live(&self, draft: &Settings) -> Settings {
+        Settings {
+            quality: draft.quality,
+            render_distance: draft.render_distance,
+            far_view: draft.far_view,
+            max_fps: draft.max_fps,
+            vsync: draft.vsync,
+            show_fps: draft.show_fps,
+            fov_degrees: draft.fov_degrees,
+            mouse_sensitivity: draft.mouse_sensitivity,
+            ..self.clone()
+        }
+    }
+
+    /// The settings that "Reset settings" restores: the defaults, keeping
+    /// who the player is, the server list, packs and textures.
+    #[must_use]
+    pub fn reset(&self) -> Settings {
+        Settings {
+            offline_name: self.offline_name.clone(),
+            servers: self.servers.clone(),
+            resource_packs: self.resource_packs.clone(),
+            shader_pack: self.shader_pack.clone(),
+            shader_options: self.shader_options.clone(),
+            own_assets: self.own_assets.clone(),
+            gpu: self.gpu.clone(),
+            ..Settings::default()
+        }
     }
 
     /// Worker threads to start.
@@ -183,5 +247,34 @@ mod tests {
             (Settings::default(), None)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn slider_overrides_the_profile_distance_within_bounds() {
+        let mut s = Settings {
+            quality: QualityProfile::High,
+            ..Settings::default()
+        };
+        assert_eq!(s.render().render_distance, 16);
+        s.render_distance = Some(10);
+        assert_eq!(s.render().render_distance, 10);
+        assert_eq!(
+            s.render().fog_start,
+            QualityProfile::High.settings().fog_start
+        );
+        s.render_distance = Some(2);
+        assert_eq!(s.render().render_distance, MIN_RENDER_DISTANCE);
+        s.render_distance = Some(99);
+        assert_eq!(s.render().render_distance, MAX_RENDER_DISTANCE);
+        // Only the live part is taken from a draft.
+        let mut draft = s.clone();
+        draft.fov_degrees = 90.0;
+        draft.resource_packs = vec!["x".into()];
+        let live = Settings::default().with_live(&draft);
+        assert_eq!(live.fov_degrees, 90.0);
+        assert!(live.resource_packs.is_empty());
+        // A file from before the slider keeps its profile's distance.
+        let old: Settings = toml::from_str("quality = \"ultra\"").expect("parse");
+        assert_eq!(old.render().render_distance, MAX_RENDER_DISTANCE);
     }
 }

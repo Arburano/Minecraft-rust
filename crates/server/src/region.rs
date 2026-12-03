@@ -66,6 +66,9 @@ pub struct Player {
     /// The column the player had every column around when last checked
     /// (no scan needed while it stays there).
     pub(crate) complete_at: Option<ColumnPos>,
+    /// Columns streamed around this player: the client's render distance
+    /// + 2 (`ClientEvent::ViewDistance`, T1-30), at most the world's view.
+    pub(crate) view: i32,
 }
 
 impl Player {
@@ -734,7 +737,6 @@ impl Region {
     }
 
     fn stream(&mut self, ids: &[Entity], sh: &Shared<'_>, edited: &HashSet<ColumnPos>) {
-        let view = sh.view;
         let mut needs: HashMap<ColumnPos, i32> = HashMap::new();
         for &e in ids {
             let Some(mut p) = self.ecs.get_mut::<Player>(e) else {
@@ -744,6 +746,7 @@ impl Region {
                 continue;
             }
             let center = p.column();
+            let view = p.view.clamp(2, sh.view);
             if p.complete_at == Some(center) {
                 continue;
             }
@@ -769,6 +772,10 @@ impl Region {
             }
             let mut all_sent = true;
             for &(dx, dz) in sh.offsets {
+                // Within this player's view (the offsets cover the world's).
+                if dx.abs().max(dz.abs()) > view {
+                    continue;
+                }
                 let c = ColumnPos {
                     x: center.x + dx,
                     z: center.z + dz,

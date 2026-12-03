@@ -138,6 +138,14 @@ pub enum ToWorld {
         /// Where to arrive; `None`: the same x and z, high above the ground.
         pos: Option<[f64; 3]>,
     },
+    /// The player's client asked for this streamed radius in columns
+    /// (`ClientEvent::ViewDistance`, T1-30).
+    ViewDistance {
+        /// The player.
+        id: String,
+        /// Requested radius in columns (kept within the world's view).
+        columns: i32,
+    },
     /// A chat line from a player (commands of offline servers).
     Chat {
         /// The player.
@@ -560,6 +568,7 @@ impl World {
         p.sent.clear();
         p.in_flight = 0;
         p.complete_at = None;
+        p.view = p.view.min(self.view);
         p.body.vel = DVec3::ZERO;
         match pos {
             Some(pos) => {
@@ -622,6 +631,7 @@ impl World {
                     sent: HashSet::new(),
                     in_flight: 0,
                     complete_at: None,
+                    view: self.view,
                 };
                 if let Some(s) = players::load(&self.dir, &id) {
                     p.body.pos = DVec3::from_array(s.pos);
@@ -694,6 +704,20 @@ impl World {
                         edit,
                         allowed,
                     });
+                }
+            }
+            ToWorld::ViewDistance { id, columns } => {
+                let view = self.view;
+                if let Some(r) = self.player_region(&id)
+                    && let Some(mut p) = r.player_mut(&id)
+                {
+                    let columns = columns.clamp(2, view);
+                    if columns != p.view {
+                        p.view = columns;
+                        // Rescan: a larger view has new columns to send (a
+                        // smaller one forgets the far ones on that scan).
+                        p.complete_at = None;
+                    }
                 }
             }
             // Routed by the node; a world on its own ignores them.
@@ -1304,14 +1328,16 @@ impl World {
     }
 
     fn evict(&mut self) {
+        // Each player keeps its own view (T1-30); the grid cells use the
+        // world's, the largest.
         let keep = self.view + UNLOAD_MARGIN;
-        let centers: Vec<ColumnPos> = self
+        let centers: Vec<(ColumnPos, i32)> = self
             .regions
             .iter()
             .flat_map(|r| {
                 r.player_ids()
                     .filter_map(|id| r.player(id))
-                    .map(Player::column)
+                    .map(|p| (p.column(), p.view.min(self.view) + UNLOAD_MARGIN))
             })
             .collect();
         let live: HashSet<ColumnPos> = self
@@ -1323,9 +1349,9 @@ impl World {
         // only checks the players of its own and the 8 neighboring cells.
         let cell = keep + 1;
         let key = |c: ColumnPos| (c.x.div_euclid(cell), c.z.div_euclid(cell));
-        let mut grid: HashMap<(i32, i32), Vec<ColumnPos>> = HashMap::new();
-        for p in centers {
-            grid.entry(key(p)).or_default().push(p);
+        let mut grid: HashMap<(i32, i32), Vec<(ColumnPos, i32)>> = HashMap::new();
+        for (p, k) in centers {
+            grid.entry(key(p)).or_default().push((p, k));
         }
         self.cache.retain(|c, _| {
             if live.contains(c) || chebyshev(*c, spawn_column()) <= SPAWN_KEEP {
@@ -1335,7 +1361,7 @@ impl World {
             (-1..=1).any(|dx| {
                 (-1..=1).any(|dz| {
                     grid.get(&(gx + dx, gz + dz))
-                        .is_some_and(|ps| ps.iter().any(|&p| chebyshev(*c, p) <= keep))
+                        .is_some_and(|ps| ps.iter().any(|&(p, k)| chebyshev(*c, p) <= k))
                 })
             })
         });
@@ -1529,6 +1555,7 @@ impl World {
             sent: HashSet::new(),
             in_flight: 0,
             complete_at: None,
+            view: self.view,
         };
         self.next_net_id += 1;
         let anchor = self.anchor_region;

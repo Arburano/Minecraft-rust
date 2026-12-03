@@ -418,7 +418,7 @@ impl Session {
                 },
             ),
         };
-        Ok(Self {
+        let session = Self {
             registry,
             link,
             embedded: None,
@@ -455,7 +455,46 @@ impl Session {
             cost: UpdateCost::default(),
             tick_cost: TickCost::default(),
             far: crate::far::FarView::new(radius),
-        })
+        };
+        session.request_view();
+        Ok(session)
+    }
+
+    /// The render distance in chunks: what the settings asked for, within
+    /// what the server streams (its view distance − 2).
+    #[must_use]
+    pub fn render_distance(&self) -> i32 {
+        self.loader.radius()
+    }
+
+    /// The largest render distance this server allows, in chunks.
+    #[must_use]
+    pub fn max_render_distance(&self) -> i32 {
+        (i32::from(self.link.remote.spawn.view_distance) - 2).max(1)
+    }
+
+    /// Changes the render distance in a running world (T1-30): the loader
+    /// loads or unloads columns from the next update, the far view moves
+    /// its inner edge, and the server streams the new radius.
+    pub fn set_render_distance(&mut self, chunks: i32) {
+        let radius = chunks.min(self.max_render_distance()).max(1);
+        if radius == self.loader.radius() {
+            return;
+        }
+        self.loader.set_radius(radius);
+        self.far.set_inner(radius);
+        self.request_view();
+    }
+
+    /// Tells the server the radius to stream: the render distance + 2 (the
+    /// border columns that light and meshing need).
+    fn request_view(&self) {
+        let columns = (self.loader.radius() + 2).clamp(2, i32::from(u8::MAX));
+        self.link
+            .remote
+            .send_event(protocol::ClientEvent::ViewDistance {
+                columns: u8::try_from(columns).unwrap_or(u8::MAX),
+            });
     }
 
     /// The block registry.

@@ -232,6 +232,18 @@ impl Loader {
         }
     }
 
+    /// Changes the load radius (T1-30): the next tick loads the new columns,
+    /// or cancels jobs and unloads columns past the new kept area.
+    pub fn set_radius(&mut self, radius: i32) {
+        self.config.radius = radius.max(1);
+    }
+
+    /// The load radius in columns.
+    #[must_use]
+    pub fn radius(&self) -> i32 {
+        self.config.radius
+    }
+
     /// Counters.
     #[must_use]
     pub fn stats(&self) -> LoadStats {

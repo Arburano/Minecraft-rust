@@ -8,7 +8,7 @@ use client::settings::Settings;
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use render::selection::{BackendKind, PowerPreference};
-use render::terrain::profiles::QualityProfile;
+use render::terrain::profiles::{MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, QualityProfile};
 
 /// Window title and menu heading.
 // OPEN-QUESTION: 15 — the game has no name yet; a neutral working title.
@@ -29,10 +29,6 @@ pub enum Screen {
     Settings,
     /// About and the legal notice.
     About,
-    /// Resource and texture packs (enable, order).
-    ResourcePacks,
-    /// Shader pack (choose, options).
-    ShaderPack,
     /// Multiplayer: direct connect, the server list, LAN servers (T2-08).
     Multiplayer,
 }
@@ -45,10 +41,11 @@ pub enum MenuAction {
     Play(PathBuf),
     /// Join a server (`host[:port]`).
     Join(String),
-    /// Settings were changed and confirmed.
+    /// The settings screen was left: save and apply everything (packs too).
     SaveSettings(Settings),
-    /// Pack choices changed: save and apply them now (also in a running world).
-    ApplyPacks(Settings),
+    /// A setting that applies at once changed (render distance, frame
+    /// rate, …): apply it without saving ([`Settings::with_live`]).
+    PreviewSettings(Settings),
     /// Leave the game.
     Quit,
 }
@@ -69,9 +66,14 @@ pub struct Menu {
     /// GPU line for the settings and about screens.
     pub gpu_line: String,
     packs_root: PathBuf,
-    /// Screen to return to from the pack screens (settings, or the pause menu).
-    pub packs_return: Option<Screen>,
     shader_cache: Option<(String, Result<ShaderPack, String>)>,
+    /// The settings screen was opened from the pause screen.
+    settings_from_game: bool,
+    /// The open settings tab.
+    tab: SettingsTab,
+    /// The render distance while its slider is dragged (applied on release:
+    /// each change reloads columns).
+    distance_drag: Option<u32>,
     direct: String,
     add_name: String,
     add_address: String,
@@ -170,8 +172,10 @@ impl Menu {
             .map_or_else(PathBuf::new, PathBuf::from);
         Self {
             packs_root,
-            packs_return: None,
             shader_cache: None,
+            settings_from_game: false,
+            tab: SettingsTab::Graphics,
+            distance_drag: None,
             screen: Screen::Main,
             worlds: worlds::list(&worlds_root),
             worlds_root,
@@ -223,6 +227,19 @@ impl Menu {
             _ => None,
         };
         let (title, accent) = (self.look.title.clone(), self.look.accent);
+        // Over the game: the world stays visible behind a dark veil, centred.
+        if self.in_game_screen() {
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                let rect = ui.max_rect();
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+                ui.vertical_centered(|ui| {
+                    ui.add_space((rect.height() / 2.0 - 240.0).max(8.0));
+                    action = self.settings_screen(ui, settings);
+                });
+            });
+            return action;
+        }
         egui::CentralPanel::default_margins()
             .frame(egui::Frame::NONE.fill(Color32::from_rgb(24, 28, 36)))
             .show(ui, |ui| {
@@ -246,10 +263,8 @@ impl Menu {
                     action = match self.screen {
                         Screen::Main => self.main(ui, settings),
                         Screen::Worlds => self.worlds_screen(ui),
-                        Screen::Settings => self.settings_screen(ui),
+                        Screen::Settings => self.settings_screen(ui, settings),
                         Screen::About => self.about(ui),
-                        Screen::ResourcePacks => self.resource_packs(ui),
-                        Screen::ShaderPack => self.shader_pack(ui),
                         Screen::Multiplayer => self.multiplayer(ui, settings),
                     };
                 });
@@ -305,6 +320,8 @@ impl Menu {
         if button(ui, "Settings") {
             self.draft = settings.clone();
             self.message = None;
+            self.tab = SettingsTab::Graphics;
+            self.shader_cache = None;
             self.screen = Screen::Settings;
         }
         if button(ui, "About") {
@@ -529,191 +546,301 @@ impl Menu {
         action
     }
 
-    fn settings_screen(&mut self, ui: &mut Ui) -> MenuAction {
+    fn settings_screen(&mut self, ui: &mut Ui, settings: &Settings) -> MenuAction {
+        const SIZE: egui::Vec2 = egui::vec2(780.0, 460.0);
+        const SIDE: f32 = 180.0;
         let mut action = MenuAction::None;
-        let d = &mut self.draft;
-        egui::Grid::new("settings")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Quality");
-                ui.horizontal(|ui| {
-                    for (p, name) in [
-                        (QualityProfile::Low, "Low (8 chunks)"),
-                        (QualityProfile::Default, "Default (12)"),
-                        (QualityProfile::High, "High (16)"),
-                        (QualityProfile::Ultra, "Ultra (24)"),
-                    ] {
-                        ui.radio_value(&mut d.quality, p, name);
-                    }
-                });
-                ui.end_row();
-                // Far LOD from height tiles (T1-28).
-                ui.label("Far view");
-                ui.horizontal(|ui| {
-                    for (chunks, name) in
-                        [(0, "Off"), (64, "64 chunks"), (128, "128"), (256, "256")]
-                    {
-                        ui.radio_value(&mut d.far_view, chunks, name);
-                    }
-                });
-                ui.end_row();
-                ui.label("Field of view");
-                ui.add(egui::Slider::new(&mut d.fov_degrees, 50.0..=110.0).suffix("°"));
-                ui.end_row();
-                ui.label("Mouse sensitivity");
-                ui.add(egui::Slider::new(&mut d.mouse_sensitivity, 0.5..=6.0));
-                ui.end_row();
-                ui.label("Graphics API");
-                egui::ComboBox::from_id_salt("backend")
-                    .selected_text(
-                        d.gpu
-                            .backend
-                            .map_or("Automatic".to_owned(), |b| format!("{b:?}")),
-                    )
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut d.gpu.backend, None, "Automatic");
-                        for b in [
-                            BackendKind::Vulkan,
-                            BackendKind::Dx12,
-                            BackendKind::Metal,
-                            BackendKind::Gl,
-                        ] {
-                            ui.selectable_value(&mut d.gpu.backend, Some(b), format!("{b:?}"));
+        let mut leave = false;
+        panel_frame().show(ui, |ui| {
+            ui.set_min_size(SIZE);
+            ui.set_max_size(SIZE);
+            ui.horizontal_top(|ui| {
+                // Tabs on the left, the screen's buttons at the bottom.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(SIDE, SIZE.y),
+                    Layout::top_down_justified(Align::Min),
+                    |ui| {
+                        for (tab, name) in SettingsTab::ALL {
+                            let on = self.tab == tab;
+                            if ui
+                                .add_sized([SIDE, 28.0], egui::Button::selectable(on, name))
+                                .clicked()
+                            {
+                                self.tab = tab;
+                            }
                         }
-                    });
-                ui.end_row();
-                ui.label("GPU");
-                ui.horizontal(|ui| {
-                    ui.radio_value(
-                        &mut d.gpu.power,
-                        PowerPreference::HighPerformance,
-                        "Discrete first",
-                    );
-                    ui.radio_value(
-                        &mut d.gpu.power,
-                        PowerPreference::LowPower,
-                        "Integrated first",
-                    );
-                });
-                ui.end_row();
-                ui.label("GPU name contains");
-                let mut name = d.gpu.adapter_name.clone().unwrap_or_default();
-                if ui.text_edit_singleline(&mut name).changed() {
-                    d.gpu.adapter_name = (!name.trim().is_empty()).then(|| name.trim().to_owned());
-                }
-                ui.end_row();
-                ui.label("Autosave every");
-                ui.add(egui::Slider::new(&mut d.autosave_seconds, 10..=300).suffix(" s"));
-                ui.end_row();
-                ui.label("Textures");
-                ui.checkbox(
-                    &mut d.own_assets.enabled,
-                    "Use textures from my own licensed installation (read locally, never uploaded)",
+                        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                            if ui
+                                .add_sized([SIDE, 28.0], egui::Button::new("Back"))
+                                .clicked()
+                            {
+                                leave = true;
+                            }
+                            if ui
+                                .add_sized([SIDE, 28.0], egui::Button::new("Reset settings"))
+                                .clicked()
+                            {
+                                self.draft = self.draft.reset();
+                                self.distance_drag = None;
+                            }
+                            if ui
+                                .add_sized([SIDE, 28.0], egui::Button::new("Open data folder"))
+                                .clicked()
+                            {
+                                open_folder(&self.packs_root);
+                            }
+                        });
+                    },
                 );
-                ui.end_row();
-                ui.label("Installation folder");
-                let mut folder = d
-                    .own_assets
-                    .folder
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-                let auto = d.own_assets.resolve_folder();
-                let hint = auto
-                    .as_ref()
-                    .map_or("not found; type the folder path".to_owned(), |p| {
-                        format!("auto: {}", p.display())
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt(("settings", self.tab))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width() - 12.0);
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| match self.tab {
+                            SettingsTab::Graphics => self.graphics_tab(ui),
+                            SettingsTab::Display => self.display_tab(ui),
+                            SettingsTab::Controls => controls_tab(ui, &mut self.draft),
+                            SettingsTab::ResourcePacks => self.resource_packs_tab(ui),
+                            SettingsTab::Shaders => self.shader_pack_tab(ui),
+                            SettingsTab::Other => self.other_tab(ui),
+                        });
                     });
-                if ui
-                    .add(egui::TextEdit::singleline(&mut folder).hint_text(hint))
-                    .changed()
-                {
-                    d.own_assets.folder =
-                        (!folder.trim().is_empty()).then(|| PathBuf::from(folder.trim()));
-                }
-                ui.end_row();
-                ui.label("Version");
-                let found = auto
-                    .as_deref()
-                    .and_then(|f| assets::local_install::versions(f).ok())
-                    .unwrap_or_default();
-                egui::ComboBox::from_id_salt("own_version")
-                    .selected_text(
-                        d.own_assets
-                            .version
-                            .clone()
-                            .unwrap_or_else(|| "Newest release".into()),
-                    )
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut d.own_assets.version, None, "Newest release");
-                        for v in &found {
-                            ui.selectable_value(
-                                &mut d.own_assets.version,
-                                Some(v.id.clone()),
-                                format!("{} ({})", v.id, v.kind),
-                            );
-                        }
-                    });
-                ui.end_row();
             });
-        ui.horizontal(|ui| {
-            ui.add_space(ui.available_width() / 2.0 - 150.0);
-            if ui.button("Resource packs…").clicked() {
-                self.open_packs(Screen::ResourcePacks, Screen::Settings);
-            }
-            if ui.button("Shader pack…").clicked() {
-                self.open_packs(Screen::ShaderPack, Screen::Settings);
-            }
         });
-        ui.small("Texture changes apply when a world is opened.");
-        ui.small("GPU changes apply after a restart.");
-        ui.small(&self.gpu_line);
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(ui.available_width() / 2.0 - 80.0);
-            if ui.button("Save").clicked() {
-                action = MenuAction::SaveSettings(self.draft.clone());
-                self.screen = Screen::Main;
+        if leave {
+            self.distance_drag = None;
+            action = MenuAction::SaveSettings(self.draft.clone());
+            self.screen = Screen::Main;
+            self.settings_from_game = false;
+        } else {
+            let live = settings.with_live(&self.draft);
+            if live != *settings {
+                action = MenuAction::PreviewSettings(live);
             }
-            if ui.button("Cancel").clicked() {
-                self.screen = Screen::Main;
-            }
-        });
+        }
         action
     }
 
-    /// Opens a pack screen; `back` is where Done/Cancel return (`None` for
-    /// the pause menu in a running world).
-    pub fn open_packs_from_game(&mut self, screen: Screen, settings: &Settings) {
+    fn graphics_tab(&mut self, ui: &mut Ui) {
+        let d = &mut self.draft;
+        // Render distance: whole chunks, applied when the slider is let go.
+        let mut chunks = self
+            .distance_drag
+            .unwrap_or_else(|| d.render().render_distance);
+        let r = labeled_slider(
+            ui,
+            &format!("Render distance: {chunks} chunks"),
+            egui::Slider::new(&mut chunks, MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE).step_by(1.0),
+        );
+        if r.dragged() {
+            self.distance_drag = Some(chunks);
+        } else if r.changed() || r.drag_stopped() || self.distance_drag.is_some() {
+            d.render_distance = Some(chunks);
+            self.distance_drag = None;
+        }
+        // Far view (T1-28): height-tile LOD past the render distance.
+        let far = d.far_view;
+        labeled_slider(
+            ui,
+            &if far == 0 {
+                "Far view (LOD): off".to_owned()
+            } else {
+                format!("Far view (LOD): {far} chunks")
+            },
+            egui::Slider::new(&mut d.far_view, 0..=MAX_FAR_VIEW).step_by(f64::from(FAR_VIEW_STEP)),
+        );
+        ui.small(
+            "Past the render distance the land is drawn from height maps (no edits, no trees).",
+        );
+        ui.add_space(8.0);
+        ui.label("Quality preset");
+        ui.horizontal_wrapped(|ui| {
+            for (p, name) in [
+                (QualityProfile::Low, "Low"),
+                (QualityProfile::Default, "Default"),
+                (QualityProfile::High, "High"),
+                (QualityProfile::Ultra, "Ultra"),
+            ] {
+                // A preset brings its own render distance back.
+                if ui.radio_value(&mut d.quality, p, name).clicked() {
+                    d.render_distance = None;
+                    self.distance_drag = None;
+                }
+            }
+        });
+        ui.small("The preset sets fog and texture filtering, and a render distance of 8 / 12 / 16 / 24 chunks.");
+    }
+
+    fn display_tab(&mut self, ui: &mut Ui) {
+        let d = &mut self.draft;
+        // As in the original game: steps of 10, the last one is unlimited.
+        let mut fps = if d.max_fps == 0 {
+            UNLIMITED_FPS
+        } else {
+            d.max_fps
+        };
+        let shown = if fps >= UNLIMITED_FPS {
+            "Max framerate: unlimited".to_owned()
+        } else {
+            format!("Max framerate: {fps} FPS")
+        };
+        if labeled_slider(
+            ui,
+            &shown,
+            egui::Slider::new(&mut fps, 10..=UNLIMITED_FPS).step_by(10.0),
+        )
+        .changed()
+        {
+            d.max_fps = if fps >= UNLIMITED_FPS { 0 } else { fps };
+        }
+        ui.checkbox(&mut d.vsync, "VSync (wait for the display; no tearing)");
+        ui.checkbox(&mut d.show_fps, "Show FPS");
+        ui.add_space(8.0);
+        let fov = d.fov_degrees;
+        labeled_slider(
+            ui,
+            &format!("Field of view: {fov:.0}°"),
+            egui::Slider::new(&mut d.fov_degrees, 50.0..=110.0).step_by(1.0),
+        );
+        ui.add_space(8.0);
+        ui.label(RichText::new("GPU (applies after a restart)").strong());
+        ui.horizontal(|ui| {
+            ui.label("Graphics API");
+            egui::ComboBox::from_id_salt("backend")
+                .selected_text(
+                    d.gpu
+                        .backend
+                        .map_or("Automatic".to_owned(), |b| format!("{b:?}")),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.gpu.backend, None, "Automatic");
+                    for b in [
+                        BackendKind::Vulkan,
+                        BackendKind::Dx12,
+                        BackendKind::Metal,
+                        BackendKind::Gl,
+                    ] {
+                        ui.selectable_value(&mut d.gpu.backend, Some(b), format!("{b:?}"));
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.radio_value(
+                &mut d.gpu.power,
+                PowerPreference::HighPerformance,
+                "Discrete first",
+            );
+            ui.radio_value(
+                &mut d.gpu.power,
+                PowerPreference::LowPower,
+                "Integrated first",
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("GPU name contains");
+            let mut name = d.gpu.adapter_name.clone().unwrap_or_default();
+            if ui.text_edit_singleline(&mut name).changed() {
+                d.gpu.adapter_name = (!name.trim().is_empty()).then(|| name.trim().to_owned());
+            }
+        });
+        ui.small(&self.gpu_line);
+    }
+
+    fn other_tab(&mut self, ui: &mut Ui) {
+        let d = &mut self.draft;
+        let every = d.autosave_seconds;
+        labeled_slider(
+            ui,
+            &format!("Autosave every {every} s"),
+            egui::Slider::new(&mut d.autosave_seconds, 10..=300).step_by(5.0),
+        );
+        ui.add_space(8.0);
+        ui.label(RichText::new("Textures (apply when a world is opened)").strong());
+        ui.checkbox(
+            &mut d.own_assets.enabled,
+            "Use textures from my own licensed installation (read locally, never uploaded)",
+        );
+        let mut folder = d
+            .own_assets
+            .folder
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let auto = d.own_assets.resolve_folder();
+        let hint = auto
+            .as_ref()
+            .map_or("not found; type the folder path".to_owned(), |p| {
+                format!("auto: {}", p.display())
+            });
+        ui.label("Installation folder");
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut folder)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            d.own_assets.folder = (!folder.trim().is_empty()).then(|| PathBuf::from(folder.trim()));
+        }
+        let found = auto
+            .as_deref()
+            .and_then(|f| assets::local_install::versions(f).ok())
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label("Version");
+            egui::ComboBox::from_id_salt("own_version")
+                .selected_text(
+                    d.own_assets
+                        .version
+                        .clone()
+                        .unwrap_or_else(|| "Newest release".into()),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.own_assets.version, None, "Newest release");
+                    for v in &found {
+                        ui.selectable_value(
+                            &mut d.own_assets.version,
+                            Some(v.id.clone()),
+                            format!("{} ({})", v.id, v.kind),
+                        );
+                    }
+                });
+        });
+    }
+
+    /// Opens the settings screen over the paused game on `tab` (Back
+    /// returns to the pause screen).
+    pub fn open_settings_from_game(&mut self, settings: &Settings, tab: SettingsTab) {
         self.draft = settings.clone();
-        self.screen = screen;
-        self.packs_return = None;
+        self.screen = Screen::Settings;
+        self.tab = tab;
+        self.distance_drag = None;
         self.shader_cache = None;
+        self.settings_from_game = true;
     }
 
-    fn open_packs(&mut self, screen: Screen, back: Screen) {
-        self.screen = screen;
-        self.packs_return = Some(back);
-        self.shader_cache = None;
-    }
-
-    /// Whether a pack screen is open.
+    /// Whether the settings screen is showing over the game.
     #[must_use]
-    pub fn in_pack_screen(&self) -> bool {
-        matches!(self.screen, Screen::ResourcePacks | Screen::ShaderPack)
+    pub fn in_game_screen(&self) -> bool {
+        self.settings_from_game && self.screen == Screen::Settings
     }
 
-    fn leave_packs(&mut self) {
-        self.screen = self.packs_return.take().unwrap_or(Screen::Main);
+    /// Esc on the settings over the game: back to the pause screen, saving
+    /// what changed (as Back does).
+    pub fn back_from_game_screen(&mut self) -> MenuAction {
+        self.screen = Screen::Main;
+        self.settings_from_game = false;
+        self.distance_drag = None;
+        MenuAction::SaveSettings(self.draft.clone())
     }
 
-    fn resource_packs(&mut self, ui: &mut Ui) -> MenuAction {
-        let mut action = MenuAction::None;
+    fn resource_packs_tab(&mut self, ui: &mut Ui) {
         let dir = self.packs_root.join("resourcepacks");
         let _ = std::fs::create_dir_all(&dir);
         let all = packs::list_resource_packs(&dir);
-        ui.label(RichText::new("Resource and texture packs").size(20.0));
         ui.small(format!(
             "Put pack folders or .zip files into {}",
             dir.display()
@@ -760,7 +887,6 @@ impl Menu {
         let mut enable = None;
         for p in all.iter().filter(|p| !d.resource_packs.contains(&p.id)) {
             ui.horizontal(|ui| {
-                ui.add_space(ui.available_width() / 2.0 - 160.0);
                 ui.label(&p.name).on_hover_text(&p.description);
                 if ui.button("Enable").clicked() {
                     enable = Some(p.id.clone());
@@ -773,26 +899,12 @@ impl Menu {
         if all.is_empty() {
             ui.label("No packs found.");
         }
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(ui.available_width() / 2.0 - 80.0);
-            if ui.button("Done").clicked() {
-                action = MenuAction::ApplyPacks(self.draft.clone());
-                self.leave_packs();
-            }
-            if ui.button("Cancel").clicked() {
-                self.leave_packs();
-            }
-        });
-        action
     }
 
-    fn shader_pack(&mut self, ui: &mut Ui) -> MenuAction {
-        let mut action = MenuAction::None;
+    fn shader_pack_tab(&mut self, ui: &mut Ui) {
         let dir = self.packs_root.join("shaderpacks");
         let _ = std::fs::create_dir_all(&dir);
         let all = packs::list_shader_packs(&dir);
-        ui.label(RichText::new("Shader pack").size(20.0));
         ui.small(format!(
             "Put shader pack folders or .zip files into {}",
             dir.display()
@@ -836,18 +948,6 @@ impl Menu {
                 None => {}
             }
         }
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.add_space(ui.available_width() / 2.0 - 80.0);
-            if ui.button("Done").clicked() {
-                action = MenuAction::ApplyPacks(self.draft.clone());
-                self.leave_packs();
-            }
-            if ui.button("Cancel").clicked() {
-                self.leave_packs();
-            }
-        });
-        action
     }
 
     fn about(&mut self, ui: &mut Ui) -> MenuAction {
@@ -868,6 +968,98 @@ impl Menu {
     }
 }
 
+/// Settings tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsTab {
+    /// Render distance, far view, quality preset.
+    Graphics,
+    /// Frame rate, vsync, field of view, GPU.
+    Display,
+    /// Mouse and keys.
+    Controls,
+    /// Resource packs (enable, order).
+    ResourcePacks,
+    /// Shader pack (choose, options).
+    Shaders,
+    /// Autosave and textures.
+    Other,
+}
+
+impl SettingsTab {
+    const ALL: [(Self, &'static str); 6] = [
+        (Self::Graphics, "Graphics"),
+        (Self::Display, "Display"),
+        (Self::Controls, "Controls"),
+        (Self::ResourcePacks, "Resource packs"),
+        (Self::Shaders, "Shaders"),
+        (Self::Other, "World and textures"),
+    ];
+}
+
+/// The frame-rate slider's last step: no cap.
+const UNLIMITED_FPS: u32 = 260;
+/// The far view slider's range and step, in chunks (0 = off).
+const MAX_FAR_VIEW: u32 = 256;
+const FAR_VIEW_STEP: u32 = 32;
+
+/// The dark see-through box the in-game screens are drawn in.
+fn panel_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(14, 22, 32, 230))
+        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(64, 84, 104)))
+        .inner_margin(8.0)
+}
+
+/// "Name: value" above a slider as wide as the column.
+fn labeled_slider(ui: &mut Ui, label: &str, slider: egui::Slider<'_>) -> egui::Response {
+    ui.label(label);
+    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(80.0);
+    let r = ui.add(slider.show_value(false));
+    ui.add_space(6.0);
+    r
+}
+
+fn controls_tab(ui: &mut Ui, d: &mut Settings) {
+    let s = d.mouse_sensitivity;
+    labeled_slider(
+        ui,
+        &format!("Mouse sensitivity: {s:.1}"),
+        egui::Slider::new(&mut d.mouse_sensitivity, 0.5..=6.0).step_by(0.1),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Keys").strong());
+    egui::Grid::new("keys").num_columns(2).show(ui, |ui| {
+        for (key, what) in [
+            ("W A S D", "Move"),
+            ("Space", "Jump; twice to fly"),
+            ("Shift", "Down while flying"),
+            ("Ctrl", "Sprint"),
+            ("Mouse wheel", "Flying speed"),
+            ("Left / right click", "Break / place"),
+            ("1 – 9", "Hotbar"),
+            ("F3", "Debug info"),
+            ("Esc", "Game menu"),
+        ] {
+            ui.label(RichText::new(key).monospace());
+            ui.label(what);
+            ui.end_row();
+        }
+    });
+}
+
+/// Opens `dir` in the system's file manager.
+fn open_folder(dir: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dir);
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(dir).spawn();
+}
+
 /// What the pause screen returns.
 pub enum PauseAction {
     /// Keep the pause screen.
@@ -876,45 +1068,52 @@ pub enum PauseAction {
     Resume,
     /// Save, close the world and go to the title screen.
     SaveAndQuit,
-    /// Open a pack screen over the paused game.
-    Packs(Screen),
+    /// Open the settings over the paused game on this tab.
+    Settings(SettingsTab),
 }
 
-/// The pause screen over the game.
+/// A child `Ui` over the whole screen that takes no space from `ui`.
+///
+/// Every in-game layer (the HUD, the pause screen, the screens opened from
+/// it) is a panel that fills the space it is given and then marks it used;
+/// drawn one after another into the same `Ui`, the second got an empty
+/// rectangle and was clipped away (the pause screen did not show).
+pub fn layer(ui: &mut Ui) -> Ui {
+    let rect = ui.max_rect();
+    ui.new_child(egui::UiBuilder::new().max_rect(rect))
+}
+
+/// The pause screen over the game (Esc): a short list in a dark box.
 pub fn pause(ui: &mut Ui) -> PauseAction {
+    const BUTTON: [f32; 2] = [300.0, 30.0];
     let mut action = PauseAction::None;
     egui::CentralPanel::no_frame().show(ui, |ui| {
         let rect = ui.max_rect();
         ui.painter()
-            .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+            .rect_filled(rect, 0.0, Color32::from_black_alpha(110));
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
-            ui.add_space(rect.height() / 3.0);
-            ui.heading("Paused");
-            ui.add_space(12.0);
-            if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Back to game"))
-                .clicked()
-            {
-                action = PauseAction::Resume;
-            }
-            if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Resource packs…"))
-                .clicked()
-            {
-                action = PauseAction::Packs(Screen::ResourcePacks);
-            }
-            if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Shader pack…"))
-                .clicked()
-            {
-                action = PauseAction::Packs(Screen::ShaderPack);
-            }
-            if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Save and quit to title"))
-                .clicked()
-            {
-                action = PauseAction::SaveAndQuit;
-            }
+            ui.add_space((rect.height() / 2.0 - 110.0).max(16.0));
+            panel_frame().show(ui, |ui| {
+                ui.set_width(BUTTON[0]);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("Game menu").size(18.0).color(Color32::WHITE));
+                    ui.add_space(6.0);
+                    for (name, a) in [
+                        ("Back to game", PauseAction::Resume),
+                        ("Settings", PauseAction::Settings(SettingsTab::Graphics)),
+                        (
+                            "Resource packs",
+                            PauseAction::Settings(SettingsTab::ResourcePacks),
+                        ),
+                        ("Shaders", PauseAction::Settings(SettingsTab::Shaders)),
+                        ("Save and quit to title", PauseAction::SaveAndQuit),
+                    ] {
+                        if ui.add_sized(BUTTON, egui::Button::new(name)).clicked() {
+                            action = a;
+                        }
+                    }
+                });
+            });
         });
     });
     action
@@ -923,6 +1122,7 @@ pub fn pause(ui: &mut Ui) -> PauseAction {
 /// Crosshair, hotbar and the optional debug text.
 pub fn hud(
     ui: &mut Ui,
+    fps: Option<f32>,
     hotbar: &[&str],
     selected: usize,
     debug: Option<&str>,
@@ -972,6 +1172,15 @@ pub fn hud(
                 Color32::WHITE,
             );
         }
+        if let Some(f) = fps {
+            p.text(
+                rect.right_top() + egui::vec2(-8.0, 8.0),
+                egui::Align2::RIGHT_TOP,
+                format!("{f:.0} FPS"),
+                egui::FontId::monospace(14.0),
+                Color32::WHITE,
+            );
+        }
         if let Some(d) = debug {
             p.text(
                 rect.left_top() + egui::vec2(8.0, 8.0),
@@ -982,4 +1191,299 @@ pub fn hud(
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text drawn in a frame, with the rectangle it is clipped to.
+    fn visible_texts(full: &egui::FullOutput) -> Vec<String> {
+        full.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if s.clip_rect.is_positive() => {
+                    let r = t.visual_bounding_rect();
+                    s.clip_rect
+                        .intersects(r)
+                        .then(|| t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn frame(ctx: &egui::Context, f: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(raw, f);
+        // No renderer here to apply the font atlas.
+        full.textures_delta.clear();
+        full
+    }
+
+    #[test]
+    fn pause_screen_shows_over_the_hud() {
+        let ctx = egui::Context::default();
+        // Two frames: egui sizes some widgets on the second.
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let full = frame(&ctx, |ui| {
+                hud(&mut layer(ui), None, &["stone"], 0, None, None, false);
+                let _ = pause(&mut layer(ui));
+            });
+            texts = visible_texts(&full);
+        }
+        for want in [
+            "Game menu",
+            "Back to game",
+            "Settings",
+            "Save and quit to title",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == want),
+                "{want} not visible in {texts:?}"
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("stone")),
+            "the HUD is still drawn"
+        );
+    }
+
+    #[test]
+    fn panels_drawn_into_one_ui_hide_the_second() {
+        // The reference for `layer`: without it the pause screen was clipped away.
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let full = frame(&ctx, |ui| {
+                hud(ui, None, &["stone"], 0, None, None, false);
+                let _ = pause(ui);
+            });
+            texts = visible_texts(&full);
+        }
+        assert!(!texts.iter().any(|t| t == "Back to game"), "{texts:?}");
+    }
+
+    #[test]
+    fn settings_over_the_game_show_their_tabs_and_preview_changes() {
+        let dir = std::env::temp_dir().join(format!("client-menu-{}", std::process::id()));
+        let worlds = dir.join("worlds");
+        std::fs::create_dir_all(&worlds).expect("dir");
+        let settings = Settings::default();
+        let mut menu = Menu::new(worlds, &settings);
+        menu.open_settings_from_game(&settings, SettingsTab::Graphics);
+        assert!(menu.in_game_screen());
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let full = frame(&ctx, |ui| {
+                hud(&mut layer(ui), None, &["stone"], 0, None, None, false);
+                let a = menu.show(&mut layer(ui), &settings);
+                assert!(matches!(a, MenuAction::None), "nothing changed yet");
+            });
+            texts = visible_texts(&full);
+        }
+        for want in [
+            "Graphics",
+            "Display",
+            "Shaders",
+            "Resource packs",
+            "Back",
+            "Render distance: 12 chunks",
+            "Far view (LOD): 128 chunks",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == want),
+                "{want} not visible in {texts:?}"
+            );
+        }
+        // A change that applies at once comes back as a preview, packs kept.
+        menu.draft.render_distance = Some(20);
+        menu.draft.max_fps = 120;
+        menu.draft.shader_pack = Some("x".into());
+        let full = frame(&ctx, |ui| match menu.show(&mut layer(ui), &settings) {
+            MenuAction::PreviewSettings(s) => {
+                assert_eq!(s.render().render_distance, 20);
+                assert_eq!(s.max_fps, 120);
+                assert_eq!(s.shader_pack, None, "packs apply on Back");
+            }
+            _ => panic!("expected a preview"),
+        });
+        drop(full);
+        // Esc saves everything and returns to the pause screen.
+        assert!(matches!(
+            menu.back_from_game_screen(),
+            MenuAction::SaveSettings(s) if s.shader_pack.as_deref() == Some("x")
+        ));
+        assert!(!menu.in_game_screen());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Draws the in-game screens to PNGs in `$MENU_PREVIEW_DIR` on a
+    /// software or real GPU (a look, not a check):
+    /// `MENU_PREVIEW_DIR=out cargo test -p client --bin client menu_preview -- --ignored`.
+    #[test]
+    #[ignore = "needs a GPU adapter; writes PNGs"]
+    fn menu_preview() {
+        const W: u32 = 1280;
+        const H: u32 = 720;
+        let out = PathBuf::from(std::env::var_os("MENU_PREVIEW_DIR").expect("MENU_PREVIEW_DIR"));
+        std::fs::create_dir_all(&out).expect("dir");
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut egui_rpass =
+            egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+        let settings = Settings::default();
+        let dir = out.join("data");
+        let mut menu = Menu::new(dir.join("worlds"), &settings);
+        let ctx = egui::Context::default();
+        let scenes: [(&str, Option<SettingsTab>); 5] = [
+            ("pause", None),
+            ("settings-graphics", Some(SettingsTab::Graphics)),
+            ("settings-display", Some(SettingsTab::Display)),
+            ("settings-controls", Some(SettingsTab::Controls)),
+            ("settings-shaders", Some(SettingsTab::Shaders)),
+        ];
+        for (name, tab) in scenes {
+            if let Some(t) = tab {
+                menu.open_settings_from_game(&settings, t);
+            }
+            let mut full = None;
+            for _ in 0..3 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(W as f32, H as f32),
+                    )),
+                    ..Default::default()
+                };
+                let f = ctx.run_ui(raw, |ui| {
+                    hud(
+                        &mut layer(ui),
+                        Some(144.0),
+                        &["stone", "dirt", "planks"],
+                        1,
+                        None,
+                        None,
+                        false,
+                    );
+                    if tab.is_some() {
+                        let _ = menu.show(&mut layer(ui), &settings);
+                    } else {
+                        let _ = pause(&mut layer(ui));
+                    }
+                });
+                // Every frame's texture updates go to the GPU.
+                for (id, deltas) in &f.textures_delta.set {
+                    for delta in deltas {
+                        egui_rpass.update_texture(&device, &queue, *id, delta);
+                    }
+                }
+                if let Some(mut old) = full.replace(f) {
+                    old.textures_delta.clear();
+                }
+            }
+            let mut full = full.expect("frame");
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(W * H * 4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let screen = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [W, H],
+                pixels_per_point: full.pixels_per_point,
+            };
+            let jobs = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+            full.textures_delta.clear();
+            let mut enc = device.create_command_encoder(&Default::default());
+            let _ = egui_rpass.update_buffers(&device, &queue, &mut enc, &jobs, &screen);
+            {
+                // A sky-and-sand stand-in for the game behind the menu.
+                let mut pass = enc
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: None,
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color {
+                                    r: 0.35,
+                                    g: 0.5,
+                                    b: 0.7,
+                                    a: 1.0,
+                                }),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    })
+                    .forget_lifetime();
+                egui_rpass.render(&mut pass, &jobs, &screen);
+            }
+            enc.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(W * 4),
+                        rows_per_image: Some(H),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([enc.finish()]);
+            buf.slice(..)
+                .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(std::time::Duration::from_secs(120)),
+                })
+                .expect("poll");
+            let data = buf.slice(..).get_mapped_range().expect("mapped").to_vec();
+            let file = std::fs::File::create(out.join(format!("{name}.png"))).expect("png");
+            let mut png = png::Encoder::new(std::io::BufWriter::new(file), W, H);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header()
+                .expect("header")
+                .write_image_data(&data)
+                .expect("data");
+        }
+    }
 }

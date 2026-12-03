@@ -72,6 +72,14 @@ pub enum ClientEvent {
         /// The tiles, at most [`MAX_LOD_REQUEST`].
         tiles: Vec<LodTileXz>,
     },
+    /// Stream columns within this Chebyshev radius around the player (the
+    /// client's render distance + 2, T1-30). The server keeps it within its
+    /// own view distance ([`crate::Spawn::view_distance`]); sent again when
+    /// the player changes the render distance or travels.
+    ViewDistance {
+        /// Radius in columns, at least 2.
+        columns: u8,
+    },
 }
 
 /// Server → client events.
@@ -114,6 +122,7 @@ impl Message for ClientEvent {
         match self {
             Self::Chat { text } => check_text(text, MAX_CHAT_LEN, "chat text"),
             Self::Dig { .. } | Self::Place { .. } => Ok(()),
+            Self::ViewDistance { columns } => check(*columns >= 2, "view distance"),
             Self::LodRequest { tiles, .. } => {
                 check(tiles.len() <= MAX_LOD_REQUEST, "LOD request size")?;
                 check(

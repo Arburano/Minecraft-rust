@@ -164,6 +164,7 @@ impl Node {
             msg => {
                 let id = match &msg {
                     ToWorld::Intents { id, .. }
+                    | ToWorld::ViewDistance { id, .. }
                     | ToWorld::Delivered { id, .. }
                     | ToWorld::Edit { id, .. } => id.clone(),
                     _ => return,
