@@ -8,7 +8,7 @@ use client::settings::Settings;
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use render::selection::{BackendKind, PowerPreference};
-use render::terrain::profiles::QualityProfile;
+use render::terrain::profiles::{MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, QualityProfile};
 
 /// Window title and menu heading.
 // OPEN-QUESTION: 15 — the game has no name yet; a neutral working title.
@@ -72,6 +72,8 @@ pub struct Menu {
     /// Screen to return to from the pack screens (settings, or the pause menu).
     pub packs_return: Option<Screen>,
     shader_cache: Option<(String, Result<ShaderPack, String>)>,
+    /// The settings screen was opened from the pause screen.
+    settings_from_game: bool,
     direct: String,
     add_name: String,
     add_address: String,
@@ -172,6 +174,7 @@ impl Menu {
             packs_root,
             packs_return: None,
             shader_cache: None,
+            settings_from_game: false,
             screen: Screen::Main,
             worlds: worlds::list(&worlds_root),
             worlds_root,
@@ -544,9 +547,14 @@ impl Menu {
                         (QualityProfile::High, "High (16)"),
                         (QualityProfile::Ultra, "Ultra (24)"),
                     ] {
-                        ui.radio_value(&mut d.quality, p, name);
+                        // A profile brings its own distance back.
+                        if ui.radio_value(&mut d.quality, p, name).clicked() {
+                            d.render_distance = None;
+                        }
                     }
                 });
+                ui.end_row();
+                render_distance_slider(ui, d);
                 ui.end_row();
                 // Far LOD from height tiles (T1-28).
                 ui.label("Far view");
@@ -666,7 +674,7 @@ impl Menu {
                 self.open_packs(Screen::ShaderPack, Screen::Settings);
             }
         });
-        ui.small("Texture changes apply when a world is opened.");
+        ui.small("Texture and render distance changes apply when a world is opened.");
         ui.small("GPU changes apply after a restart.");
         ui.small(&self.gpu_line);
         ui.add_space(12.0);
@@ -675,12 +683,23 @@ impl Menu {
             if ui.button("Save").clicked() {
                 action = MenuAction::SaveSettings(self.draft.clone());
                 self.screen = Screen::Main;
+                self.settings_from_game = false;
             }
             if ui.button("Cancel").clicked() {
                 self.screen = Screen::Main;
+                self.settings_from_game = false;
             }
         });
         action
+    }
+
+    /// Opens the settings screen over the paused game (Done returns to the
+    /// pause screen).
+    pub fn open_settings_from_game(&mut self, settings: &Settings) {
+        self.draft = settings.clone();
+        self.screen = Screen::Settings;
+        self.packs_return = None;
+        self.settings_from_game = true;
     }
 
     /// Opens a pack screen; `back` is where Done/Cancel return (`None` for
@@ -702,6 +721,24 @@ impl Menu {
     #[must_use]
     pub fn in_pack_screen(&self) -> bool {
         matches!(self.screen, Screen::ResourcePacks | Screen::ShaderPack)
+    }
+
+    /// Whether a screen opened from the pause screen is showing over the
+    /// game (settings or a pack screen).
+    #[must_use]
+    pub fn in_game_screen(&self) -> bool {
+        self.in_pack_screen() || (self.settings_from_game && self.screen == Screen::Settings)
+    }
+
+    /// Esc on a screen over the game: one step back, without saving
+    /// (a pack screen opened from the settings goes back to them).
+    pub fn back_from_game_screen(&mut self) {
+        if self.in_pack_screen() {
+            self.leave_packs();
+        } else {
+            self.screen = Screen::Main;
+            self.settings_from_game = false;
+        }
     }
 
     fn leave_packs(&mut self) {
@@ -868,6 +905,19 @@ impl Menu {
     }
 }
 
+/// The render distance slider: whole chunks, one step at a time, as in the
+/// original game (`MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE`).
+fn render_distance_slider(ui: &mut Ui, d: &mut Settings) {
+    ui.label("Render distance");
+    let mut chunks = d.render().render_distance;
+    let slider = egui::Slider::new(&mut chunks, MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE)
+        .step_by(1.0)
+        .suffix(" chunks");
+    if ui.add(slider).changed() {
+        d.render_distance = Some(chunks);
+    }
+}
+
 /// What the pause screen returns.
 pub enum PauseAction {
     /// Keep the pause screen.
@@ -876,45 +926,84 @@ pub enum PauseAction {
     Resume,
     /// Save, close the world and go to the title screen.
     SaveAndQuit,
+    /// Open the settings screen over the paused game.
+    Options,
     /// Open a pack screen over the paused game.
     Packs(Screen),
 }
 
-/// The pause screen over the game.
+/// A child `Ui` over the whole screen that takes no space from `ui`.
+///
+/// Every in-game layer (the HUD, the pause screen, the screens opened from
+/// it) is a panel that fills the space it is given and then marks it used;
+/// drawn one after another into the same `Ui`, the second got an empty
+/// rectangle and was clipped away (the pause screen did not show).
+pub fn layer(ui: &mut Ui) -> Ui {
+    let rect = ui.max_rect();
+    ui.new_child(egui::UiBuilder::new().max_rect(rect))
+}
+
+/// The pause screen over the game (Esc).
 pub fn pause(ui: &mut Ui) -> PauseAction {
+    const WIDE: [f32; 2] = [300.0, 34.0];
+    const HALF: [f32; 2] = [146.0, 34.0];
     let mut action = PauseAction::None;
     egui::CentralPanel::no_frame().show(ui, |ui| {
         let rect = ui.max_rect();
         ui.painter()
             .rect_filled(rect, 0.0, Color32::from_black_alpha(140));
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
-            ui.add_space(rect.height() / 3.0);
-            ui.heading("Paused");
-            ui.add_space(12.0);
+            ui.add_space((rect.height() / 4.0).max(16.0));
+            ui.heading(RichText::new("Game menu").size(24.0).color(Color32::WHITE));
+            ui.add_space(16.0);
             if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Back to game"))
+                .add_sized(WIDE, egui::Button::new("Back to game"))
                 .clicked()
             {
                 action = PauseAction::Resume;
             }
+            ui.add_space(12.0);
+            // Two half-width buttons per row, centred under the wide ones.
+            let row = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui)| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(WIDE[0], HALF[1]),
+                    Layout::left_to_right(Align::Center),
+                    |ui| f(ui),
+                );
+            };
+            row(ui, &mut |ui| {
+                if ui.add_sized(HALF, egui::Button::new("Options…")).clicked() {
+                    action = PauseAction::Options;
+                }
+                if ui
+                    .add_sized(HALF, egui::Button::new("Resource packs…"))
+                    .clicked()
+                {
+                    action = PauseAction::Packs(Screen::ResourcePacks);
+                }
+            });
+            row(ui, &mut |ui| {
+                if ui
+                    .add_sized(HALF, egui::Button::new("Shader pack…"))
+                    .clicked()
+                {
+                    action = PauseAction::Packs(Screen::ShaderPack);
+                }
+                ui.add_enabled(
+                    false,
+                    egui::Button::new("Open to LAN").min_size(HALF.into()),
+                )
+                .on_disabled_hover_text("Not yet: start a server to play with others.");
+            });
+            ui.add_space(12.0);
             if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Resource packs…"))
-                .clicked()
-            {
-                action = PauseAction::Packs(Screen::ResourcePacks);
-            }
-            if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Shader pack…"))
-                .clicked()
-            {
-                action = PauseAction::Packs(Screen::ShaderPack);
-            }
-            if ui
-                .add_sized([240.0, 34.0], egui::Button::new("Save and quit to title"))
+                .add_sized(WIDE, egui::Button::new("Save and quit to title"))
                 .clicked()
             {
                 action = PauseAction::SaveAndQuit;
             }
+            ui.add_space(8.0);
+            ui.small(RichText::new("Esc: back to game").color(Color32::from_gray(200)));
         });
     });
     action
@@ -982,4 +1071,83 @@ pub fn hud(
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text drawn in a frame, with the rectangle it is clipped to.
+    fn visible_texts(full: &egui::FullOutput) -> Vec<String> {
+        full.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if s.clip_rect.is_positive() => {
+                    let r = t.visual_bounding_rect();
+                    s.clip_rect
+                        .intersects(r)
+                        .then(|| t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn frame(ctx: &egui::Context, f: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(raw, f);
+        // No renderer here to apply the font atlas.
+        full.textures_delta.clear();
+        full
+    }
+
+    #[test]
+    fn pause_screen_shows_over_the_hud() {
+        let ctx = egui::Context::default();
+        // Two frames: egui sizes some widgets on the second.
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let full = frame(&ctx, |ui| {
+                hud(&mut layer(ui), &["stone"], 0, None, None, false);
+                let _ = pause(&mut layer(ui));
+            });
+            texts = visible_texts(&full);
+        }
+        for want in [
+            "Game menu",
+            "Back to game",
+            "Options…",
+            "Save and quit to title",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == want),
+                "{want} not visible in {texts:?}"
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("stone")),
+            "the HUD is still drawn"
+        );
+    }
+
+    #[test]
+    fn panels_drawn_into_one_ui_hide_the_second() {
+        // The reference for `layer`: without it the pause screen was clipped away.
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let full = frame(&ctx, |ui| {
+                hud(ui, &["stone"], 0, None, None, false);
+                let _ = pause(ui);
+            });
+            texts = visible_texts(&full);
+        }
+        assert!(!texts.iter().any(|t| t == "Back to game"), "{texts:?}");
+    }
 }

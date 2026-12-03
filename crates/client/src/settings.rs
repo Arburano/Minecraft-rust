@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use render::selection::GpuPreference;
-use render::terrain::profiles::QualityProfile;
+use render::terrain::profiles::{
+    MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, QualityProfile, RenderSettings,
+};
 use serde::{Deserialize, Serialize};
 
 /// Everything the settings screen changes.
@@ -12,8 +14,12 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// Name for offline play (development and private tests only).
     pub offline_name: Option<String>,
-    /// Quality profile (render distance 8 / 12 / 16 / 24 chunks).
+    /// Quality profile (fog, mipmaps and its own render distance: 8 / 12 /
+    /// 16 / 24 chunks).
     pub quality: QualityProfile,
+    /// Render distance in chunks chosen with the slider, `8..=24`; `None` =
+    /// the quality profile's own.
+    pub render_distance: Option<u32>,
     /// Far view (T1-28): how far height-tile LOD reaches, in chunks (0:
     /// off; 64, 128 or 256).
     pub far_view: u32,
@@ -88,6 +94,7 @@ impl Default for Settings {
         Self {
             offline_name: None,
             quality: QualityProfile::Default,
+            render_distance: None,
             far_view: 128,
             gpu: GpuPreference::default(),
             mouse_sensitivity: 2.0,
@@ -124,6 +131,17 @@ impl Settings {
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(tmp, path)
+    }
+
+    /// The render settings in use: the quality profile's, with the slider's
+    /// render distance, kept within `MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE`.
+    #[must_use]
+    pub fn render(&self) -> RenderSettings {
+        let mut rs = self.quality.settings();
+        if let Some(d) = self.render_distance {
+            rs.render_distance = d.clamp(MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
+        }
+        rs
     }
 
     /// Worker threads to start.
@@ -183,5 +201,27 @@ mod tests {
             (Settings::default(), None)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn slider_overrides_the_profile_distance_within_bounds() {
+        let mut s = Settings {
+            quality: QualityProfile::High,
+            ..Settings::default()
+        };
+        assert_eq!(s.render().render_distance, 16);
+        s.render_distance = Some(10);
+        assert_eq!(s.render().render_distance, 10);
+        assert_eq!(
+            s.render().fog_start,
+            QualityProfile::High.settings().fog_start
+        );
+        s.render_distance = Some(2);
+        assert_eq!(s.render().render_distance, MIN_RENDER_DISTANCE);
+        s.render_distance = Some(99);
+        assert_eq!(s.render().render_distance, MAX_RENDER_DISTANCE);
+        // A file from before the slider keeps its profile's distance.
+        let old: Settings = toml::from_str("quality = \"ultra\"").expect("parse");
+        assert_eq!(old.render().render_distance, MAX_RENDER_DISTANCE);
     }
 }

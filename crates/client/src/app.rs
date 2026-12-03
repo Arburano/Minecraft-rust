@@ -318,7 +318,7 @@ impl App {
 
     fn session_config(&self) -> SessionConfig {
         let mut config = SessionConfig::new(self.play_mods.clone());
-        config.radius = self.settings.quality.settings().render_distance as i32;
+        config.radius = self.settings.render().render_distance as i32;
         config.threads = self.settings.threads();
         config.autosave = Duration::from_secs(u64::from(self.settings.autosave_seconds.max(5)));
         if let Some(name) = &self.settings.offline_name {
@@ -535,7 +535,7 @@ impl App {
             let profile = format!(
                 "{:?} ({} chunks)",
                 self.settings.quality,
-                self.settings.quality.settings().render_distance
+                self.settings.render().render_distance
             );
             let gpu = format!(
                 "{}, {}",
@@ -632,6 +632,10 @@ impl App {
             KeyCode::ControlLeft => game.keys.sprint = down,
             KeyCode::ShiftLeft => game.keys.descend = down,
             KeyCode::F3 if down => game.debug = !game.debug,
+            // Esc on a screen opened from the pause screen goes back to it.
+            KeyCode::Escape if down && game.paused && self.menu.in_game_screen() => {
+                self.menu.back_from_game_screen();
+            }
             KeyCode::Escape if down => {
                 game.paused = !game.paused;
                 game.keys = Keys::default();
@@ -749,7 +753,7 @@ impl App {
                         })
                     });
                 menu::hud(
-                    ui,
+                    &mut menu::layer(ui),
                     &names,
                     g.selected,
                     debug.as_deref(),
@@ -757,10 +761,10 @@ impl App {
                     !g.session.is_playing(),
                 );
                 if g.paused {
-                    if menu.in_pack_screen() {
-                        menu_action = menu.show(ui, settings);
+                    if menu.in_game_screen() {
+                        menu_action = menu.show(&mut menu::layer(ui), settings);
                     } else {
-                        pause_action = menu::pause(ui);
+                        pause_action = menu::pause(&mut menu::layer(ui));
                     }
                 }
             }
@@ -800,7 +804,7 @@ impl App {
             game.view.sync_far(&gpu.device, &mut game.session);
             let prepare_start = Instant::now();
             let alpha = game.acc.as_secs_f64() / TICK.as_secs_f64();
-            let rs = self.settings.quality.settings();
+            let rs = self.settings.render();
             game.view.prepare(
                 &gpu.queue,
                 &game.session,
@@ -987,10 +991,19 @@ impl App {
                 Err(e) => self.menu.message = Some(e),
             },
             MenuAction::SaveSettings(s) => {
+                let distance_changed =
+                    s.render().render_distance != self.settings.render().render_distance;
                 self.settings = s;
                 self.save_settings();
                 if let Some(game) = &mut self.game {
                     game.session.set_far_view(self.settings.far_view);
+                    if distance_changed {
+                        // The world's loaded radius is fixed when it opens.
+                        game.notice = Some((
+                            "Render distance changes apply when the world is reopened".into(),
+                            Instant::now(),
+                        ));
+                    }
                 }
             }
             MenuAction::ApplyPacks(s) => {
@@ -1013,6 +1026,7 @@ impl App {
                 self.set_grab(true);
             }
             PauseAction::SaveAndQuit => self.close_world(),
+            PauseAction::Options => self.menu.open_settings_from_game(&self.settings),
             PauseAction::Packs(screen) => self.menu.open_packs_from_game(screen, &self.settings),
         }
     }
@@ -1240,6 +1254,7 @@ impl ApplicationHandler for App {
             let route = self.opts.bench_route;
             // The route sets its own render distance (not saved).
             self.settings.quality = route.quality();
+            self.settings.render_distance = None;
             let name = format!("stage1-exit-route-{}", client::worlds::now());
             match client::worlds::create(&root, &name, crate::bench::SEED) {
                 Ok(d) => {

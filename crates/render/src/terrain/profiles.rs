@@ -19,6 +19,9 @@ pub enum QualityProfile {
     Ultra,
 }
 
+/// The smallest render distance, in chunks (PRD §14).
+pub const MIN_RENDER_DISTANCE: u32 = 8;
+
 /// The largest full-data render distance, in chunks.
 pub const MAX_RENDER_DISTANCE: u32 = 24;
 // The kept area (render distance + 2 for light and meshing + 2 of unload
@@ -85,7 +88,7 @@ mod tests {
             QualityProfile::Ultra,
         ] {
             assert!(
-                p.settings().render_distance >= 8,
+                p.settings().render_distance >= MIN_RENDER_DISTANCE,
                 "PRD §14: never below 8 chunks"
             );
         }
