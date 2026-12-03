@@ -49,11 +49,14 @@ The full T1-25 laptop run ([full run](../../docs/research/t1-25-2026-11-28/full-
   - In many spike frames a step that is pure CPU work over a few hundred items took hundreds of times its usual time: `boxes_ms` 231 ms with 98 visible chunks (frame 40261; usually ≈ 0.1–0.2 ms), `cull_ms` 119 ms (74371), `scan_ms` 120 ms with no candidates (41545). Such a step cannot take that long while its thread runs, so the main thread was not running: it was preempted.
   - A possible engine cause: too many busy threads. In single-player the client job pool has `cores − 1` workers (7 on the laptop's 8 logical cores), the embedded server's generation pool has the same count again (`SessionConfig::threads`), plus 2 region threads, the main thread and the driver's threads. While walking, generation keeps them busy, and the OS shares 8 cores among ≈ 17 busy threads.
   - Next (owner's laptop): an A/B walk run with fewer workers: set `worker_threads = 3` in `%APPDATA%\voxel-engine\settings.toml` (it sets both pools), run `powershell -File scripts\stage1_exit.ps1 -Runs 1`, then set it back to `0`. If the bursts go away, the fix is to split the cores between the two pools and lower the workers' priority; if not, the stalls are outside the engine (driver, power states, background programs).
+- Done (laptop A/B walk, 2026-12-03, `worker_threads = 3`): Vega 10 92 → **18** frames over 33 ms (1% low 98.6 → 138.0, max 358.8 → 138.8 ms); GTX 1660 Ti 29 → **2** (1% low 129.2 → 202.5, max 96.4 → 37.0 ms). The preemption bursts are gone; what remains is mostly `present`/`acquire`/`outside`. Recorded in [t1-26-2026-12-03/summary.md](../../docs/research/t1-26-2026-12-03/summary.md).
+- Fix (cloud, 2026-12-03): the default worker count per pool is `(cores − 2) / 2`, at least 1 (`client::settings::default_threads`; 3 + 3 on 8 cores) instead of `cores − 1` each. Test `default_threads_leave_two_cores_and_split_the_rest`.
+- Next (owner's laptop): set `worker_threads` back to `0` (the new default gives 3 on this laptop) and run the fly route, `powershell -File scripts\stage1_exit.ps1 -Mode fly -Runs 1`, to check that 3 generation threads keep up at 16 chunks.
 
 ## Acceptance criteria
 
-- [ ] Each of the three spikes is explained by a finer counter or shown to be outside the engine.
-- [ ] The engine causes found are fixed, each with a before/after number.
+- [x] Each of the three spikes is explained by a finer counter or shown to be outside the engine (main-thread preemption by too many worker threads, 2026-12-03).
+- [x] The engine causes found are fixed, each with a before/after number (unload scan 2026-11-29; worker threads 2026-12-03).
 - [x] A 30 min fly run at 16 chunks on the Vega 10 with no engine-caused frame over 33 ms.
 
 ## Out of scope

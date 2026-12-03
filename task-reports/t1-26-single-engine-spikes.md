@@ -59,3 +59,9 @@
 - The three laptop spikes are not explained yet: `generation` 51 ms with no unload, the 31 ms tick and the 32 ms `prepare`. The VM shows none of them as work. The laptop re-run with the new counters is what decides; the task stays in progress.
 - `cave_visible` still allocates its queue and its sets every frame (render crate). This is left until `cull_ms` shows it matters.
 - A candidate if the counters point at preemption: in single-player the embedded server's threads run at normal priority next to the client's main thread on a 4-core, 8-thread CPU. That would be a separate decision, so no change was made here.
+
+## Update 2026-12-03: worker threads
+
+- **What was done:** the owner's walk runs of 2026-12-01 showed bursts of frames where pure CPU steps took 100–230 ms, so the main thread was preempted. Both job pools already ran at low priority, but in single-player they had `cores − 1` workers each (7 + 7 on 8 cores). An A/B walk run on the laptop with 3 + 3 (`worker_threads = 3`, 1 run per GPU, bare metal): frames over 33 ms 92 → 18 (Vega 10) and 29 → 2 (GTX 1660 Ti), 1% low 98.6 → 138.0 and 129.2 → 202.5 FPS ([summary](../docs/research/t1-26-2026-12-03/summary.md)). The default is now `(cores − 2) / 2` per pool (`client::settings::default_threads`), with a test. `cargo test -p client` passed on the VM.
+- **What went wrong:** lowering the workers' priority alone (done earlier) was not enough on Windows; the number of threads was the cause.
+- **Issues encountered:** not yet checked that 3 generation threads keep up on the fly route at 16 chunks; the owner's next laptop run. The remaining Vega 10 spikes are mostly `present`/`acquire`/`outside` (driver and display pacing, out of scope) and two `scan_ms` frames of 32 and 57 ms that are not explained.

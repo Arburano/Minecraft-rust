@@ -38,7 +38,7 @@ pub struct Settings {
     pub fov_degrees: f32,
     /// Autosave interval in seconds.
     pub autosave_seconds: u32,
-    /// Worker threads for world jobs (0 = all cores but one).
+    /// Worker threads for world jobs, per pool (0 = [`default_threads`]).
     pub worker_threads: usize,
     /// Textures from the player's own installation (T1-14).
     pub own_assets: OwnAssets,
@@ -196,9 +196,24 @@ impl Settings {
         if self.worker_threads > 0 {
             self.worker_threads
         } else {
-            std::thread::available_parallelism().map_or(3, |n| n.get().saturating_sub(1).max(1))
+            default_threads(std::thread::available_parallelism().map_or(4, |n| n.get()))
         }
     }
+}
+
+/// Worker threads per pool on a machine with `cores` logical cores (T1-26).
+///
+/// Single-player runs two pools of this size, the client's (light,
+/// meshing) and the embedded server's (generation), next to the main
+/// thread, 2 region threads and the GPU driver. With `cores − 1` each
+/// (7 + 7 on 8 cores) the OS preempted the main thread for tens to hundreds
+/// of milliseconds while walking; with 3 + 3 the laptop's walk spikes over
+/// 33 ms went from 92 to 18 (Vega 10) and from 29 to 2 (GTX 1660 Ti). So
+/// two cores are left to the main thread and the driver and the rest is
+/// split in half.
+#[must_use]
+pub fn default_threads(cores: usize) -> usize {
+    (cores.saturating_sub(2) / 2).max(1)
 }
 
 /// The default per-user data directory (settings, worlds, caches).
@@ -247,6 +262,15 @@ mod tests {
             (Settings::default(), None)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_threads_leave_two_cores_and_split_the_rest() {
+        assert_eq!(default_threads(1), 1);
+        assert_eq!(default_threads(4), 1);
+        assert_eq!(default_threads(8), 3, "the laptop's A/B run");
+        assert_eq!(default_threads(12), 5);
+        assert_eq!(default_threads(16), 7);
     }
 
     #[test]

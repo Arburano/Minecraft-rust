@@ -1,0 +1,10 @@
+stage 1 exit route: 711276 frames over 1800 s, GPU: NVIDIA GeForce GTX 1660 Ti (Dx12), path PullingIndexed, vsync, profile Default (12 chunks)
+average FPS 395.1 (target 60)
+1% low FPS 202.5 (target >= 45)
+frame time p50 2.45 ms, p99 4.46 ms, max 37.01 ms
+frames > 33 ms: 2 (target 0)
+process memory peak 310 MiB, average 297 MiB (target <= 1536 MiB; internal budget 1024 MiB)
+route: walk, 5368 blocks walked (sprinting) on the ground at ≈ 5.6 blocks/s; 1798 memory samples
+spikes attributed: 2
+spike causes (longest phase): prepare 1 (avg 37.0 ms); submit 1 (avg 34.8 ms);
+mean phase over spikes, ms: generation 0.28; saved_reads 0.00; relight 0.00; saves 0.00; autosave 0.00; ticks 0.00; ui 0.12; upload_batches 0.00; upload_light 0.00; prepare 13.85; acquire 0.05; encode 0.13; submit 16.78; present 3.92; outside 0.78;
