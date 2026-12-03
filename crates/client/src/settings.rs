@@ -17,11 +17,11 @@ pub struct Settings {
     /// Quality profile (fog, mipmaps and its own render distance: 8 / 12 /
     /// 16 / 24 chunks).
     pub quality: QualityProfile,
-    /// Render distance in chunks chosen with the slider, `8..=24`; `None` =
+    /// Render distance in chunks chosen with the slider, `8..=32`; `None` =
     /// the quality profile's own.
     pub render_distance: Option<u32>,
     /// Far view (T1-28): how far height-tile LOD reaches, in chunks (0:
-    /// off; 64, 128 or 256).
+    /// off; up to 1024 in steps of 32, T1-31).
     pub far_view: u32,
     /// GPU and backend override (T1-05).
     pub gpu: GpuPreference,
@@ -299,6 +299,6 @@ mod tests {
         assert!(live.resource_packs.is_empty());
         // A file from before the slider keeps its profile's distance.
         let old: Settings = toml::from_str("quality = \"ultra\"").expect("parse");
-        assert_eq!(old.render().render_distance, MAX_RENDER_DISTANCE);
+        assert_eq!(old.render().render_distance, 24);
     }
 }

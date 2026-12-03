@@ -110,7 +110,7 @@ impl Default for LoadConfig {
             unload_margin: 2,
             apply_budget: Duration::from_millis(1),
             tick_budget: Duration::from_millis(2),
-            max_in_flight: 32,
+            max_in_flight: 96,
             generate: true,
         }
     }

@@ -15,7 +15,7 @@ use glam::IVec3;
 /// a 512 × 512 × 128 R8 texture (32 MiB).
 pub const ATLAS_BRICKS: [u32; 3] = [32, 32, 8];
 /// Indirection volume in sections (x, y, z), toroidal.
-pub const INDIRECTION: [u32; 3] = [64, 32, 64];
+pub const INDIRECTION: [u32; 3] = [80, 32, 80];
 /// Flag of an indirection entry that points at a brick.
 pub const BRICK_FLAG: u32 = 1 << 31;
 
@@ -150,8 +150,18 @@ mod tests {
         assert_eq!(a.used(), 0, "brick freed");
         assert_eq!(LightAtlas::slot_origin(33), [16, 16, 0]);
         assert_eq!(
-            LightAtlas::indirection_index(IVec3::new(-1, -1, 64)),
-            [63, 31, 0]
+            LightAtlas::indirection_index(IVec3::new(-1, -1, INDIRECTION[2] as i32)),
+            [INDIRECTION[0] - 1, 31, 0]
         );
+    }
+
+    #[test]
+    fn the_shader_wraps_sections_with_the_same_indirection_size() {
+        let wgsl = include_str!("terrain-common.wgsl");
+        let dims = format!(
+            "vec3<i32>({}, {}, {})",
+            INDIRECTION[0], INDIRECTION[1], INDIRECTION[2]
+        );
+        assert!(wgsl.contains(&dims), "terrain-common.wgsl must use {dims}");
     }
 }
