@@ -21,5 +21,5 @@ Owner request (2026-12-03): "make a menu when you press Escape, right now there 
 
 ## Out of scope / follow-up
 
-- Changing the render distance in a running world: the loaded radius (client and embedded server view distance) is fixed when the world opens. The game shows a notice; the new distance applies on reopening.
+- Changing the render distance in a running world: done in [T1-30](T1-30-live-render-distance-and-settings-screen.md).
 - Past 24 chunks: the light indirection holds 64 columns each way. 32 chunks needs it at ≥ 80 columns and a check of the quad and light-block budgets (24 chunks already uses 4.1 M of 8 M quads).

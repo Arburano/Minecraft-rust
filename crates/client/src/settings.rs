@@ -25,6 +25,13 @@ pub struct Settings {
     pub far_view: u32,
     /// GPU and backend override (T1-05).
     pub gpu: GpuPreference,
+    /// Frame rate cap (T1-30); 0 = unlimited.
+    pub max_fps: u32,
+    /// Wait for the display's refresh (no tearing; caps the frame rate at
+    /// the refresh rate).
+    pub vsync: bool,
+    /// Frames per second in the corner of the screen.
+    pub show_fps: bool,
     /// Mouse look speed, radians per pixel × 1000.
     pub mouse_sensitivity: f32,
     /// Vertical field of view in degrees.
@@ -97,6 +104,9 @@ impl Default for Settings {
             render_distance: None,
             far_view: 128,
             gpu: GpuPreference::default(),
+            max_fps: 0,
+            vsync: true,
+            show_fps: false,
             mouse_sensitivity: 2.0,
             fov_degrees: 70.0,
             autosave_seconds: 30,
@@ -142,6 +152,42 @@ impl Settings {
             rs.render_distance = d.clamp(MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
         }
         rs
+    }
+
+    /// `self` with what applies at once taken from `draft` (T1-30): the
+    /// render distance and quality, far view, frame rate cap, vsync, FPS
+    /// counter, field of view and mouse. Packs, textures, the GPU and the
+    /// rest stay: they apply when the settings screen is left, a world is
+    /// opened, or the game restarts.
+    #[must_use]
+    pub fn with_live(&self, draft: &Settings) -> Settings {
+        Settings {
+            quality: draft.quality,
+            render_distance: draft.render_distance,
+            far_view: draft.far_view,
+            max_fps: draft.max_fps,
+            vsync: draft.vsync,
+            show_fps: draft.show_fps,
+            fov_degrees: draft.fov_degrees,
+            mouse_sensitivity: draft.mouse_sensitivity,
+            ..self.clone()
+        }
+    }
+
+    /// The settings that "Reset settings" restores: the defaults, keeping
+    /// who the player is, the server list, packs and textures.
+    #[must_use]
+    pub fn reset(&self) -> Settings {
+        Settings {
+            offline_name: self.offline_name.clone(),
+            servers: self.servers.clone(),
+            resource_packs: self.resource_packs.clone(),
+            shader_pack: self.shader_pack.clone(),
+            shader_options: self.shader_options.clone(),
+            own_assets: self.own_assets.clone(),
+            gpu: self.gpu.clone(),
+            ..Settings::default()
+        }
     }
 
     /// Worker threads to start.
@@ -220,6 +266,13 @@ mod tests {
         assert_eq!(s.render().render_distance, MIN_RENDER_DISTANCE);
         s.render_distance = Some(99);
         assert_eq!(s.render().render_distance, MAX_RENDER_DISTANCE);
+        // Only the live part is taken from a draft.
+        let mut draft = s.clone();
+        draft.fov_degrees = 90.0;
+        draft.resource_packs = vec!["x".into()];
+        let live = Settings::default().with_live(&draft);
+        assert_eq!(live.fov_degrees, 90.0);
+        assert!(live.resource_packs.is_empty());
         // A file from before the slider keeps its profile's distance.
         let old: Settings = toml::from_str("quality = \"ultra\"").expect("parse");
         assert_eq!(old.render().render_distance, MAX_RENDER_DISTANCE);

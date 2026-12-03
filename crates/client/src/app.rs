@@ -239,6 +239,34 @@ impl App {
         }
     }
 
+    /// Applies `s` (T1-30): render distance, far view and vsync at once, in
+    /// a running world too; packs when they changed; `save` writes the file.
+    fn apply_settings(&mut self, s: Settings, save: bool) {
+        let old = std::mem::replace(&mut self.settings, s);
+        if save {
+            self.save_settings();
+        }
+        if old.vsync != self.settings.vsync
+            && let Some(gpu) = &mut self.gpu
+        {
+            gpu.config.present_mode = present_mode(self.opts.no_vsync, self.settings.vsync);
+            gpu.surface.configure(&gpu.device, &gpu.config);
+        }
+        if let Some(game) = &mut self.game {
+            game.session.set_far_view(self.settings.far_view);
+            game.session
+                .set_render_distance(self.settings.render().render_distance as i32);
+        }
+        if old.resource_packs != self.settings.resource_packs {
+            self.apply_resource_packs();
+        }
+        if old.shader_pack != self.settings.shader_pack
+            || old.shader_options != self.settings.shader_options
+        {
+            self.apply_shader_pack();
+        }
+    }
+
     fn save_settings(&mut self) {
         let _ = std::fs::create_dir_all(&self.opts.data_dir);
         if let Err(e) = self
@@ -287,11 +315,7 @@ impl App {
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
-        config.present_mode = if self.opts.no_vsync {
-            wgpu::PresentMode::AutoNoVsync
-        } else {
-            wgpu::PresentMode::AutoVsync
-        };
+        config.present_mode = present_mode(self.opts.no_vsync, self.settings.vsync);
         surface.configure(&selected.device, &config);
         self.menu.gpu_line = format!(
             "GPU: {} ({:?}), path {:?}",
@@ -611,6 +635,17 @@ impl App {
     }
 
     fn game_key(&mut self, code: KeyCode, down: bool) {
+        // Esc on the settings over the game goes back to the pause screen.
+        if code == KeyCode::Escape
+            && down
+            && self.game.as_ref().is_some_and(|g| g.paused)
+            && self.menu.in_game_screen()
+        {
+            if let MenuAction::SaveSettings(s) = self.menu.back_from_game_screen() {
+                self.apply_settings(s, true);
+            }
+            return;
+        }
         let Some(game) = &mut self.game else { return };
         match code {
             KeyCode::KeyW => game.keys.forward = down,
@@ -632,10 +667,6 @@ impl App {
             KeyCode::ControlLeft => game.keys.sprint = down,
             KeyCode::ShiftLeft => game.keys.descend = down,
             KeyCode::F3 if down => game.debug = !game.debug,
-            // Esc on a screen opened from the pause screen goes back to it.
-            KeyCode::Escape if down && game.paused && self.menu.in_game_screen() => {
-                self.menu.back_from_game_screen();
-            }
             KeyCode::Escape if down => {
                 game.paused = !game.paused;
                 game.keys = Keys::default();
@@ -752,8 +783,10 @@ impl App {
                             format!("Flying — speed ×{:.2} (mouse wheel)", g.session.fly_speed())
                         })
                     });
+                let fps = settings.show_fps.then(|| 1000.0 / g.frame_ms.max(0.1));
                 menu::hud(
                     &mut menu::layer(ui),
+                    fps,
                     &names,
                     g.selected,
                     debug.as_deref(),
@@ -804,7 +837,9 @@ impl App {
             game.view.sync_far(&gpu.device, &mut game.session);
             let prepare_start = Instant::now();
             let alpha = game.acc.as_secs_f64() / TICK.as_secs_f64();
-            let rs = self.settings.render();
+            let mut rs = self.settings.render();
+            // What the session loads (a server may allow less).
+            rs.render_distance = game.session.render_distance().max(1) as u32;
             game.view.prepare(
                 &gpu.queue,
                 &game.session,
@@ -990,31 +1025,8 @@ impl App {
                 }
                 Err(e) => self.menu.message = Some(e),
             },
-            MenuAction::SaveSettings(s) => {
-                let distance_changed =
-                    s.render().render_distance != self.settings.render().render_distance;
-                self.settings = s;
-                self.save_settings();
-                if let Some(game) = &mut self.game {
-                    game.session.set_far_view(self.settings.far_view);
-                    if distance_changed {
-                        // The world's loaded radius is fixed when it opens.
-                        game.notice = Some((
-                            "Render distance changes apply when the world is reopened".into(),
-                            Instant::now(),
-                        ));
-                    }
-                }
-            }
-            MenuAction::ApplyPacks(s) => {
-                let textures_changed = s.resource_packs != self.settings.resource_packs;
-                self.settings = s;
-                self.save_settings();
-                if textures_changed {
-                    self.apply_resource_packs();
-                }
-                self.apply_shader_pack();
-            }
+            MenuAction::SaveSettings(s) => self.apply_settings(s, true),
+            MenuAction::PreviewSettings(s) => self.apply_settings(s, false),
             MenuAction::Quit => event_loop.exit(),
         }
         match pause_action {
@@ -1026,9 +1038,17 @@ impl App {
                 self.set_grab(true);
             }
             PauseAction::SaveAndQuit => self.close_world(),
-            PauseAction::Options => self.menu.open_settings_from_game(&self.settings),
-            PauseAction::Packs(screen) => self.menu.open_packs_from_game(screen, &self.settings),
+            PauseAction::Settings(tab) => self.menu.open_settings_from_game(&self.settings, tab),
         }
+    }
+}
+
+/// Vsync on unless `--no-vsync` (measurements) or the setting turns it off.
+fn present_mode(no_vsync_flag: bool, vsync: bool) -> wgpu::PresentMode {
+    if no_vsync_flag || !vsync {
+        wgpu::PresentMode::AutoNoVsync
+    } else {
+        wgpu::PresentMode::AutoVsync
     }
 }
 
@@ -1406,6 +1426,20 @@ impl ApplicationHandler for App {
             self.finish_bench(event_loop);
             return;
         }
+        // Frame rate cap (T1-30); bench runs are never capped.
+        let cap = if self.bench.is_some() {
+            0
+        } else {
+            self.settings.max_fps
+        };
+        if cap > 0 {
+            let due = self.last_frame + Duration::from_secs_f64(1.0 / f64::from(cap));
+            if Instant::now() < due {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(due));
+                return;
+            }
+        }
+        event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         if let Some(w) = &self.window {
             w.request_redraw();
         }

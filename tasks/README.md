@@ -84,6 +84,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-27](stage-1/T1-27-build-presentation-and-merged-data.md) | Build presentation and merged data lists (VoxelCore review) | T1-24, T1-17; part 2: open question 23 | agent (cloud) | done |
 | [T1-28](stage-1/T1-28-far-lod-256.md) | Far LOD to 256 chunks (height tiles) | T1-11, T2-02, T1-17 | agent (cloud) + laptop | in-progress |
 | [T1-29](stage-1/T1-29-pause-menu-and-render-distance-slider.md) | Pause menu and render distance slider | T1-13, T1-28 | agent (cloud) | done |
+| [T1-30](stage-1/T1-30-live-render-distance-and-settings-screen.md) | Live render distance and the new settings screen | T1-29, T1-28 | agent (cloud) | done |
 
 ### Stage 1: order and parallel work
 

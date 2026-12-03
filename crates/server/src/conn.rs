@@ -336,6 +336,13 @@ async fn read_client_events(
                         }
                         None
                     }
+                    ClientEvent::ViewDistance { columns } => {
+                        let _ = world.send(ToWorld::ViewDistance {
+                            id: id.clone(),
+                            columns: i32::from(columns),
+                        });
+                        None
+                    }
                     ClientEvent::Chat { text } => {
                         // Chat UI comes with stage 4; the world sees commands.
                         let _ = world.send(ToWorld::Chat {

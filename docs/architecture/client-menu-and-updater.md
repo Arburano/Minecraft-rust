@@ -70,7 +70,12 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **Screens:**
   - title: the offline name field (required while Microsoft login is not available, T0-10), single-player, multiplayer (T2-08), settings, about, quit;
   - world list: play, delete with confirmation, create with a name and a seed (a number is used as is, text is hashed, empty is random);
-  - settings: quality profile, FOV, mouse sensitivity, graphics API, GPU class, GPU name filter, autosave interval;
+  - settings (T1-30): one box with tabs on the left (Graphics, Display, Controls, Resource packs, Shaders, World and textures) and Open data folder, Reset settings and Back below them; each setting is "Name: value" over a slider:
+    - Graphics: render distance 8–24 chunks in steps of 1, far view (LOD) off or 32–256 chunks, quality preset (fog, filtering and its own distance);
+    - Display: max framerate 10–250 in steps of 10 or unlimited, vsync, FPS counter, FOV, graphics API, GPU class and name filter (after a restart);
+    - Controls: mouse sensitivity and the key list; Resource packs and Shaders: the pack lists; World and textures: autosave, own textures;
+    - what can apply at once does so while the screen is open, in a running world too (render distance on slider release, far view, framerate, vsync, FOV, mouse); packs apply on Back; Back saves `settings.toml`;
+  - pause screen (Esc in a world): Back to game, Settings, Resource packs, Shaders, Save and quit to title. The settings open over the game, which stays visible; Esc there goes back to the pause screen;
   - about: the `docs/legal.md` rule 4 notice, which is also on the title screen.
 - **Settings** live in `<data>/settings.toml`. The data folder is per user: `%APPDATA%\voxel-engine`, `~/Library/Application Support/voxel-engine` or `$XDG_DATA_HOME/voxel-engine`, or `--data-dir`. A damaged file falls back to the defaults with a message.
 - **Worlds** live in `<data>/worlds/<folder>/`. `world.toml` holds the name, seed, generator mode and player state; the T1-02 store (`world.redb` + `region/`) holds the edited columns.
