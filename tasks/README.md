@@ -89,6 +89,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-32](stage-1/T1-32-lod-under-loading-columns-and-gpu-choice.md) | LOD under loading columns, frame-rate-independent loading, GPU choice | T1-31 | agent (cloud) | done |
 | [T1-33](stage-1/T1-33-lod-trees-zoom-and-vsync.md) | Trees in the far LOD, zoom, LOD colors, vsync at 30 FPS | T1-32 | agent (cloud) | done |
 | [T1-34](stage-1/T1-34-light-window-fast-initial-light-and-loading.md) | Persistent light window, fast initial light, cheaper loading | T1-33 | agent (cloud) | done |
+| [T1-35](stage-1/T1-35-light-edits-under-100-us.md) | Light edits ≤ 100 µs p95 (in-place export of relit cells) | T1-34 | agent (cloud autopilot) | done |
 
 ### Stage 1: order and parallel work
 
