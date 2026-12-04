@@ -50,6 +50,9 @@ pub struct Settings {
     pub shader_options: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
     /// The multiplayer server list (T2-08).
     pub servers: Vec<SavedServer>,
+    /// The menu language: a `data/lang/<code>.toml` table in the build's
+    /// mods (T1-40). Unknown codes show the English strings.
+    pub language: String,
 }
 
 /// A server in the multiplayer list.
@@ -116,6 +119,7 @@ impl Default for Settings {
             shader_pack: None,
             shader_options: std::collections::BTreeMap::new(),
             servers: Vec::new(),
+            language: crate::i18n::FALLBACK.to_owned(),
         }
     }
 }

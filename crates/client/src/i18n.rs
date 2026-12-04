@@ -44,6 +44,30 @@ fn load_table(mods: &ModSet, lang: &str) -> Result<HashMap<String, String>, Stri
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The language codes the build's mods have tables for (`lang/*.toml`),
+/// sorted, English first.
+#[must_use]
+pub fn languages(mods: &ModSet) -> Vec<String> {
+    let Some(en) = mods.find(&format!("lang/{FALLBACK}.toml")) else {
+        return vec![FALLBACK.to_owned()];
+    };
+    let mut codes: Vec<String> = en
+        .parent()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.strip_suffix(".toml").map(str::to_owned)
+        })
+        .filter(|c| c != FALLBACK)
+        .collect();
+    codes.sort();
+    codes.insert(0, FALLBACK.to_owned());
+    codes
+}
+
 impl Strings {
     /// Builds the strings from two parsed tables (`lang` and English).
     #[must_use]
@@ -106,6 +130,12 @@ mod tests {
     }
 
     #[test]
+    fn old_settings_files_get_english() {
+        let s: crate::settings::Settings = toml::from_str("vsync = false").expect("settings");
+        assert_eq!(s.language, FALLBACK);
+    }
+
+    #[test]
     fn non_string_values_are_errors() {
         assert!(parse("\"a\" = 1").is_err());
         assert!(parse("[section]\n\"a\" = \"x\"").is_err());
@@ -124,6 +154,7 @@ mod tests {
         assert_eq!(a, b, "en.toml and uk.toml must have the same keys");
         let s = Strings::load(&mods, "uk").expect("uk");
         assert_eq!(s.get("settings.language"), "Мова");
+        assert_eq!(languages(&mods), ["en", "uk"]);
         let s = Strings::load(&mods, "xx").expect("unknown language");
         assert_eq!(s.get("settings.language"), "Language");
     }
