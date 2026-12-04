@@ -171,6 +171,9 @@ pub struct LoaderCost {
     pub sourced: u32,
     /// The longest single submission or source call.
     pub longest_submit: Duration,
+    /// The longest single submission per kind (T1-37): a column taken from
+    /// the source, a generation job, a light job, a mesh job.
+    pub longest_by_kind: [Duration; 4],
 }
 
 enum JobOutput {
@@ -705,7 +708,7 @@ impl Loader {
                 self.finished.push_back(JobOutput::Generated(column));
                 self.stats.submitted += 1;
                 self.cost.sourced += 1;
-                self.note_submit(t.elapsed());
+                self.note_submit(t.elapsed(), 0);
                 continue;
             }
             if matches!(target, Target::Generate(_)) && !self.config.generate {
@@ -718,14 +721,20 @@ impl Loader {
                 Target::Generate(_) => {}
             }
             self.submit(target, map, pool, class);
-            self.note_submit(t.elapsed());
+            let kind = match target {
+                Target::Generate(_) => 1,
+                Target::Light(_) => 2,
+                Target::Mesh(_) => 3,
+            };
+            self.note_submit(t.elapsed(), kind);
         }
         self.cost.submit = submit_start.elapsed();
     }
 
-    fn note_submit(&mut self, d: Duration) {
+    fn note_submit(&mut self, d: Duration, kind: usize) {
         self.stats.max_submit = self.stats.max_submit.max(d);
         self.cost.longest_submit = self.cost.longest_submit.max(d);
+        self.cost.longest_by_kind[kind] = self.cost.longest_by_kind[kind].max(d);
     }
 
     fn submit(&mut self, target: Target, map: &WorldMap, pool: &JobPool, class: Priority) {
@@ -740,14 +749,21 @@ impl Loader {
                 });
             }
             Target::Light(c) => {
-                // A private 3×3 map: light_column needs the neighbors' blocks only.
-                let mut local = WorldMap::new(Arc::clone(&registry), map.bounds());
-                for n in std::iter::once(c).chain(neighbors(c)) {
-                    if let Some(col) = map.column(n) {
-                        let _ = local.insert_column(col.clone());
-                    }
-                }
+                // A private 3×3 map: light_column needs the neighbors' blocks
+                // only. The main thread clones the columns (shared section
+                // pointers, ≈ 10 µs); the worker builds the map, whose slot
+                // table is a large allocation that cost 0.3–5.8 ms on the main
+                // thread (T1-37).
+                let columns: Vec<Column> = std::iter::once(c)
+                    .chain(neighbors(c))
+                    .filter_map(|n| map.column(n).cloned())
+                    .collect();
+                let bounds = map.bounds();
                 pool.submit(class, token.clone(), move |_| {
+                    let mut local = WorldMap::new(Arc::clone(&registry), bounds);
+                    for col in columns {
+                        let _ = local.insert_column(col);
+                    }
                     let props = props_from_registry(&registry);
                     let mut lights = WorldLight::new();
                     if light_column(&local, &mut lights, c, &props).is_err() {
