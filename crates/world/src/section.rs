@@ -652,6 +652,18 @@ impl Section {
         }
     }
 
+    /// Whether some state of the section may satisfy `f`. Paletted sections
+    /// are checked over the palette, so the answer can be a false positive
+    /// until [`Section::compact`] drops unused entries (never a false
+    /// negative).
+    pub fn may_contain(&self, f: impl Fn(BlockStateId) -> bool) -> bool {
+        match &self.blocks {
+            SectionBlocks::Single(v) => f(*v),
+            SectionBlocks::Paletted { palette, .. } => palette.iter().any(|&v| f(v)),
+            SectionBlocks::Direct(arr) => arr.iter().any(|&v| f(v)),
+        }
+    }
+
     /// Bits per packed index: 0 for `Single`, 1..=8 for `Paletted`, 16 for the
     /// flat `Direct` representation.
     #[must_use]

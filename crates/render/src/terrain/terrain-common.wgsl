@@ -92,7 +92,7 @@ fn terrain_vertex(quad: vec2<u32>, corner: u32, slot: u32) -> VertexOutput {
 
 fn light_at(cell: vec3<i32>) -> vec2<f32> {
     let section = cell >> vec3<u32>(4u);
-    let dims = vec3<i32>(64, 32, 64);
+    let dims = vec3<i32>(80, 32, 80);
     let idx = ((section % dims) + dims) % dims;
     let entry = textureLoad(light_index, idx, 0).r;
     var v = entry & 255u;

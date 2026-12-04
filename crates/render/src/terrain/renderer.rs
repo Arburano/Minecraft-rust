@@ -76,8 +76,8 @@ const QUAD_BYTES: u64 = 8;
 const DEFAULT_LIGHT: u32 = 15 << 4;
 /// The shader-pack uniform: 8 options, the time, then 24 more options.
 const PACK_PARAMS_BYTES: u64 = 48 + 96;
-// One dirty bit per z slice of the light indirection (`index_dirty: u64`).
-const _: () = assert!(INDIRECTION[2] <= 64);
+// One dirty bit per z slice of the light indirection (`index_dirty: u128`).
+const _: () = assert!(INDIRECTION[2] <= 128);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -202,7 +202,7 @@ pub struct TerrainRenderer {
     /// a row of columns leaving the view used to cost ~900 tiny writes).
     index_mirror: Vec<u32>,
     /// Bit per z slice of `index_mirror` changed since the last upload.
-    index_dirty: u64,
+    index_dirty: u128,
     /// Culling boxes grow by this (vertex displacement of a pack).
     cull_margin: f32,
     /// (slot, quad range) per draw, rebuilt by `prepare`.
@@ -1166,12 +1166,12 @@ impl TerrainRenderer {
         let i = ((z * INDIRECTION[1] + y) * INDIRECTION[0] + x) as usize;
         if self.index_mirror[i] != entry {
             self.index_mirror[i] = entry;
-            self.index_dirty |= 1 << z;
+            self.index_dirty |= 1u128 << z;
         }
     }
 
     /// Uploads the indirection entries changed since the last call: one
-    /// `write_texture` per changed z slice (64 × 32 entries, 8 KiB). Called by
+    /// `write_texture` per changed z slice (80 × 32 entries, 10 KiB). Called by
     /// [`Self::prepare`]; light changes take effect in the next frame drawn.
     pub fn flush_light_index(&mut self, queue: &wgpu::Queue) -> u32 {
         let mut writes = 0;

@@ -1043,6 +1043,22 @@ impl App {
     }
 }
 
+/// Waits for the next frame of the frame rate cap. The event loop's own
+/// timed wait (`ControlFlow::WaitUntil`) wakes on the OS timer tick, about
+/// 15.6 ms on Windows, which turned every cap into ≈ 60 FPS; `thread::sleep`
+/// uses a high-resolution timer, and the last half millisecond is a yield
+/// loop.
+fn wait_until(due: Instant) {
+    const SPIN: Duration = Duration::from_micros(500);
+    let now = Instant::now();
+    if due > now + SPIN {
+        std::thread::sleep(due - now - SPIN);
+    }
+    while Instant::now() < due {
+        std::thread::yield_now();
+    }
+}
+
 /// Vsync on unless `--no-vsync` (measurements) or the setting turns it off.
 fn present_mode(no_vsync_flag: bool, vsync: bool) -> wgpu::PresentMode {
     if no_vsync_flag || !vsync {
@@ -1434,10 +1450,7 @@ impl ApplicationHandler for App {
         };
         if cap > 0 {
             let due = self.last_frame + Duration::from_secs_f64(1.0 / f64::from(cap));
-            if Instant::now() < due {
-                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(due));
-                return;
-            }
+            wait_until(due);
         }
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         if let Some(w) = &self.window {

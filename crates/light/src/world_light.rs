@@ -465,6 +465,9 @@ pub struct ColumnLightStats {
     pub opaque: u32,
     /// Sections set without a BFS because they are open sky with no blocks around.
     pub open_sky: u32,
+    /// Sections set without a BFS because no sky reaches them (every
+    /// column around is covered above them) and no block around emits (T1-31).
+    pub buried: u32,
     /// Sections lit with a full snapshot BFS.
     pub computed: u32,
 }
@@ -482,8 +485,8 @@ pub fn light_column(
     let column = map.column(pos).ok_or(WorldLightError::NotLoaded(pos))?;
     let mut stats = ColumnLightStats::default();
     let mut snap: Option<LightNeighborhood> = None;
-    // Highest heightmap value over the 3×3 columns around.
-    let mut max_height = i32::MIN;
+    // Highest and lowest heightmap values over the 3×3 columns around.
+    let (mut max_height, mut min_height) = (i32::MIN, i32::MAX);
     for cz in pos.z - 1..=pos.z + 1 {
         for cx in pos.x - 1..=pos.x + 1 {
             let c = map
@@ -491,7 +494,9 @@ pub fn light_column(
                 .ok_or(WorldLightError::NotLoaded(ColumnPos { x: cx, z: cz }))?;
             for z in 0..16 {
                 for x in 0..16 {
-                    max_height = max_height.max(c.height(x, z));
+                    let h = c.height(x, z);
+                    max_height = max_height.max(h);
+                    min_height = min_height.min(h);
                 }
             }
         }
@@ -522,6 +527,14 @@ pub fn light_column(
                 block: Nibbles::Single(0),
                 sky: Nibbles::Single(MAX_LIGHT),
             }
+        } else if buried(map, center, min_height, props)? {
+            // What a snapshot BFS would give: the box around the section
+            // (one section each way) has no open sky and no light source.
+            stats.buried += 1;
+            SectionLight {
+                block: Nibbles::Single(0),
+                sky: Nibbles::Single(0),
+            }
         } else {
             stats.computed += 1;
             let snap = match &mut snap {
@@ -537,6 +550,41 @@ pub fn light_column(
         light.insert(center, result);
     }
     Ok(stats)
+}
+
+/// Whether the snapshot box around `center` (its 27 sections) has no light
+/// at all: every column of the 3×3 is covered above the box (`min_height`,
+/// the lowest heightmap value, is above its top, so no cell of it is open to
+/// the sky) and no block in it emits. Initial light does not import light
+/// from outside the box, so the BFS would leave the center dark (T1-31).
+fn buried(
+    map: &WorldMap,
+    center: SectionPos,
+    min_height: i32,
+    props: &impl Fn(BlockStateId) -> LightProps,
+) -> Result<bool, WorldLightError> {
+    if min_height <= (center.y + 2) * SECTION_SIZE {
+        return Ok(false);
+    }
+    for dy in -1..=1 {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let sp = SectionPos {
+                    x: center.x + dx,
+                    y: center.y + dy,
+                    z: center.z + dz,
+                };
+                match section_at(map, sp)? {
+                    SectionSlot::Loaded(s) if s.may_contain(|b| props(b).emission > 0) => {
+                        return Ok(false);
+                    }
+                    SectionSlot::AboveWorld => return Ok(false),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether all 27 sections around `center` (inside the world) are air.

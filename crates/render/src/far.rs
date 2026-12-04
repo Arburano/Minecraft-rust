@@ -51,11 +51,26 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> Out {
     return o;
 }
 
-@fragment
-fn fs(in: Out) -> @location(0) vec4<f32> {
+fn shade(in: Out) -> vec4<f32> {
     let d = distance(in.world.xz, u.eye.xz);
     let f = clamp((d - u.fog.x) / max(u.fog.y - u.fog.x, 1.0), 0.0, 1.0);
     return vec4<f32>(mix(in.color, u.sky.rgb, f * f), 1.0);
+}
+
+@fragment
+fn fs(in: Out) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+// After a render graph (T1-31): only where the scene drew nothing.
+@group(1) @binding(0) var scene_depth: texture_depth_2d;
+
+@fragment
+fn fs_behind(in: Out) -> @location(0) vec4<f32> {
+    if textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0) < 1.0 {
+        discard;
+    }
+    return shade(in);
 }
 ";
 
@@ -69,6 +84,9 @@ struct GpuTile {
 /// Draws far-LOD tiles.
 pub struct LodRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// Draws only where a render graph's scene depth is empty (T1-31).
+    behind: wgpu::RenderPipeline,
+    behind_layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
     depth: Option<(wgpu::TextureView, u32, u32)>,
@@ -116,46 +134,71 @@ impl LodRenderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("far lod"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<LodVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: FAR_DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let behind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("far lod scene depth"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
         });
+        let behind_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("far lod behind"),
+                bind_group_layouts: &[Some(&layout), Some(&behind_layout)],
+                immediate_size: 0,
+            });
+        let make = |layout: &wgpu::PipelineLayout, fs: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("far lod"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<LodVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: FAR_DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make(&pipeline_layout, "fs");
+        let behind = make(&behind_pipeline_layout, "fs_behind");
         Self {
             pipeline,
+            behind,
+            behind_layout,
             uniform,
             bind,
             depth: None,
@@ -241,8 +284,42 @@ impl LodRenderer {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        (width, height): (u32, u32),
+        size: (u32, u32),
         clear: wgpu::Color,
+    ) {
+        self.record(device, encoder, target, size, Some(clear), None);
+    }
+
+    /// Records the far pass over a finished picture (a shader pack's render
+    /// graph, T1-31): tiles are drawn only where `scene_depth` (the same
+    /// size as `target`) is still 1.0, so everything the scene drew stays.
+    pub fn render_behind(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        scene_depth: &wgpu::TextureView,
+    ) {
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("far lod scene depth"),
+            layout: &self.behind_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(scene_depth),
+            }],
+        });
+        self.record(device, encoder, target, size, None, Some(&bind));
+    }
+
+    fn record(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        (width, height): (u32, u32),
+        clear: Option<wgpu::Color>,
+        behind: Option<&wgpu::BindGroup>,
     ) {
         if self
             .depth
@@ -277,7 +354,7 @@ impl LodRenderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
+                    load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -291,7 +368,13 @@ impl LodRenderer {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        match behind {
+            Some(b) => {
+                pass.set_pipeline(&self.behind);
+                pass.set_bind_group(1, b, &[]);
+            }
+            None => pass.set_pipeline(&self.pipeline),
+        }
         pass.set_bind_group(0, &self.bind, &[]);
         for k in &self.visible {
             if let Some(t) = self.tiles.get(k) {

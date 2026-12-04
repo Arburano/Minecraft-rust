@@ -8,7 +8,7 @@ use client::settings::Settings;
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use render::selection::{BackendKind, PowerPreference};
-use render::terrain::profiles::{MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, QualityProfile};
+use render::terrain::profiles::{MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE};
 
 /// Window title and menu heading.
 // OPEN-QUESTION: 15 — the game has no name yet; a neutral working title.
@@ -646,6 +646,8 @@ impl Menu {
             ui,
             &if far == 0 {
                 "Far view (LOD): off".to_owned()
+            } else if far <= d.render().render_distance {
+                format!("Far view (LOD): {far} chunks (off: not past the render distance)")
             } else {
                 format!("Far view (LOD): {far} chunks")
             },
@@ -654,23 +656,6 @@ impl Menu {
         ui.small(
             "Past the render distance the land is drawn from height maps (no edits, no trees).",
         );
-        ui.add_space(8.0);
-        ui.label("Quality preset");
-        ui.horizontal_wrapped(|ui| {
-            for (p, name) in [
-                (QualityProfile::Low, "Low"),
-                (QualityProfile::Default, "Default"),
-                (QualityProfile::High, "High"),
-                (QualityProfile::Ultra, "Ultra"),
-            ] {
-                // A preset brings its own render distance back.
-                if ui.radio_value(&mut d.quality, p, name).clicked() {
-                    d.render_distance = None;
-                    self.distance_drag = None;
-                }
-            }
-        });
-        ui.small("The preset sets fog and texture filtering, and a render distance of 8 / 12 / 16 / 24 chunks.");
     }
 
     fn display_tab(&mut self, ui: &mut Ui) {
@@ -999,7 +984,7 @@ impl SettingsTab {
 /// The frame-rate slider's last step: no cap.
 const UNLIMITED_FPS: u32 = 260;
 /// The far view slider's range and step, in chunks (0 = off).
-const MAX_FAR_VIEW: u32 = 256;
+const MAX_FAR_VIEW: u32 = 1024;
 const FAR_VIEW_STEP: u32 = 32;
 
 /// The dark see-through box the in-game screens are drawn in.

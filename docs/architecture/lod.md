@@ -32,7 +32,7 @@ For a 64-chunk target, LOD0–LOD3 are enough. Beyond that is optional on High/U
 - Seams between rings are "skirts" (vertical strips down along the edge). Target: 0 visible holes from 8 viewpoints (screenshot test).
 - Dynamic far effects (seasons, snow) are shader parameters, not new geometry.
 
-## Far LOD from height tiles (T1-28, owner request 2026-12-01: up to 256 chunks)
+## Far LOD from height tiles (T1-28, owner request 2026-12-01: up to 256 chunks; T1-31: up to 1024)
 
 The voxel rings above are kept for a later step (LOD of the real, edited world). To see 256 chunks (4,096 blocks) now, far terrain is drawn from **height tiles**:
 
@@ -60,17 +60,17 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 - **Client:**
   - `client::far::FarView`: rings around the player, at most 48 requests in flight, retries after 10 s, meshing within 1.5 ms per frame, removals when tiles fall out;
   - `textures::top_colors`: each block's top face from its 1 × 1 mip;
-  - the setting "Far view": off, 64, 128 (default) or 256 chunks;
+  - the setting "Far view": off or 32–1024 chunks in steps of 32 (default 128; T1-31). It is off while it does not reach past the render distance, and the slider says so;
   - the debug overlay counts tiles.
 - **Render (`render::far::LodRenderer`):**
   - one vertex buffer per tile, culled by frustum;
-  - its own projection (near 2, far = far view + 256) and depth buffer;
-  - the pass clears the target, and the terrain pass loads it.
+  - its own projection (near = 0.4 × the render distance in blocks, at least 2; far = far view + 256) and depth buffer: at 1024 chunks (16 km) a near plane of 2 left the depth buffer too coarse;
+  - the pass clears the target, and the terrain pass loads it;
+  - under a version 2 shader pack (T1-31) the graph clears its own targets, so the LOD is drawn after it into the output, only where the graph's scene depth is still 1.0 (`LodRenderer::render_behind`, `GraphRenderer::depth_view`). It is not tone-mapped or jittered by the pack.
 
   With the far view on, the fog ends at the far view distance, so the terrain edge meets the LOD instead of fading into the sky.
 - **Not yet:**
   - edits and trees in tiles;
-  - LOD under a version 2 shader pack (the graph draws its own frame, so no LOD there yet);
   - a disk cache;
   - checking requests against the player's position;
   - tiles meshed on workers instead of the main thread.

@@ -15,9 +15,10 @@ use render::terrain::renderer::{
     CameraParams, FrameStats, TerrainPath, TerrainRenderer, TerrainTextures,
 };
 
-/// Quads the shared buffer holds (8 bytes each, 64 MiB). Measured need
-/// (`capacity_probe`, classic_plus): 1.9 M quads at 16 chunks, 4.1 M at 24.
-const QUAD_CAPACITY: u32 = 8 << 20;
+/// Quads the shared buffer holds (8 bytes each, 96 MiB). Measured need
+/// (`capacity_probe`, classic_plus): 1.9 M quads at 16 chunks, 4.1 M at 24;
+/// ≈ 7.2 M expected at 32 (area × (65/49)²).
+const QUAD_CAPACITY: u32 = 12 << 20;
 
 /// Sky color (linear RGB), also the fog color and the clear color.
 pub const SKY: [f32; 3] = [0.55, 0.72, 0.95];
@@ -231,7 +232,8 @@ impl WorldView {
     }
 
     /// Records the frame through a render graph into `output`, after
-    /// [`Self::prepare`]. Entity boxes are not drawn through graphs yet.
+    /// [`Self::prepare`], then the far LOD behind it. Entity boxes are not
+    /// drawn through graphs yet.
     pub fn render_graph(
         &mut self,
         graph: &mut render::graph::exec::GraphRenderer,
@@ -257,6 +259,13 @@ impl WorldView {
             },
             output,
         );
+        // The far LOD where the pack drew nothing (T1-31): graphs clear
+        // their own targets, so it cannot go first as in the built-in look.
+        if self.far_on {
+            let size = graph.size();
+            self.far
+                .render_behind(device, encoder, output, size, graph.depth_view());
+        }
     }
 
     /// Applies the session's far-LOD meshes and removals (T1-28).
@@ -312,7 +321,12 @@ impl WorldView {
         self.far_on = lod_far > far;
         let fog = if self.far_on {
             let fog = (lod_far * 0.6, lod_far);
-            let lod_proj = perspective(fov_degrees.to_radians(), aspect, 2.0, lod_far + 256.0)
+            // LOD starts at the render distance, so the near plane can sit
+            // well inside it (0.4: off-axis points are nearer in depth): at
+            // 1024 chunks (16 km) a near plane of 2 left the depth buffer
+            // too coarse.
+            let near = (far * 0.4).max(2.0);
+            let lod_proj = perspective(fov_degrees.to_radians(), aspect, near, lod_far + 256.0)
                 * look_to(eye, dir, Vec3::Y);
             self.far.prepare(queue, lod_proj, eye, fog, SKY);
             fog

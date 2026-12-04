@@ -442,6 +442,19 @@ impl GraphRenderer {
         slot
     }
 
+    /// The scene depth of the last frame (1.0 where nothing was drawn):
+    /// the far LOD is drawn behind it after the graph (T1-31).
+    #[must_use]
+    pub fn depth_view(&self) -> &wgpu::TextureView {
+        &self.targets.depth
+    }
+
+    /// The size of the targets (the output's).
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        (self.targets.width, self.targets.height)
+    }
+
     /// Records one frame into `encoder`, ending in `output`. The terrain
     /// renderer must have been prepared for this frame's camera.
     pub fn render(

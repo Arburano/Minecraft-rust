@@ -28,14 +28,18 @@ fn registry() -> Arc<Registry> {
 
 /// Generated columns in `-r..=r` around the origin.
 fn world(reg: &Arc<Registry>, r: i32, seed: u64) -> WorldMap {
+    world_in(reg, r, seed, BOUNDS)
+}
+
+fn world_in(reg: &Arc<Registry>, r: i32, seed: u64, bounds: WorldBounds) -> WorldMap {
     let src = data().read("worldgen/overworld.toml").expect("config");
     let ctx = GenContext::new(
         seed,
         WorldgenConfig::from_toml(&src, reg).expect("config"),
-        BOUNDS,
+        bounds,
     );
     let p = Pipeline::overworld();
-    let mut map = WorldMap::new(Arc::clone(reg), BOUNDS);
+    let mut map = WorldMap::new(Arc::clone(reg), bounds);
     for x in -r..=r {
         for z in -r..=r {
             let col = p
@@ -61,21 +65,44 @@ fn light_area(map: &WorldMap, r: i32, reg: &Registry) -> WorldLight {
 
 #[test]
 fn shortcuts_match_full_relight() {
+    let totals = shortcuts_match_full_relight_in(BOUNDS, 5);
+    assert!(
+        totals[1] > 0 && totals[3] > 0,
+        "both shortcut and BFS paths used: {totals:?}"
+    );
+}
+
+/// The full default height (T1-31): deep sections under covered columns
+/// take the buried shortcut, and it must equal the BFS too.
+#[test]
+fn buried_shortcut_matches_full_relight_at_full_height() {
+    for seed in [5, 7] {
+        let totals = shortcuts_match_full_relight_in(WorldBounds::default(), seed);
+        assert!(totals[2] > 0, "buried shortcut used: {totals:?}");
+    }
+}
+
+/// Lights the 5×5 middle and checks each section against a snapshot BFS;
+/// returns opaque / open sky / buried / computed counts.
+fn shortcuts_match_full_relight_in(bounds: WorldBounds, seed: u64) -> [u32; 4] {
     let reg = registry();
-    let map = world(&reg, 3, 5);
+    let map = world_in(&reg, 3, seed, bounds);
     let props = props_from_registry(&reg);
     let mut light = WorldLight::new();
-    let mut totals = (0, 0, 0);
+    let mut totals = [0; 4];
     for x in -2..=2 {
         for z in -2..=2 {
             let s = light_column(&map, &mut light, ColumnPos { x, z }, &props).expect("lit");
-            totals = (
-                totals.0 + s.opaque,
-                totals.1 + s.open_sky,
-                totals.2 + s.computed,
-            );
-            for sy in 0..8 {
-                let sp = SectionPos { x, y: sy, z };
+            totals[0] += s.opaque;
+            totals[1] += s.open_sky;
+            totals[2] += s.buried;
+            totals[3] += s.computed;
+            for i in 0..bounds.section_count as i32 {
+                let sp = SectionPos {
+                    x,
+                    y: bounds.min_section_y + i,
+                    z,
+                };
                 let mut snap =
                     snapshot_from_world(&map, &light, sp, &props, false).expect("snapshot");
                 snap.full_relight();
@@ -83,10 +110,7 @@ fn shortcuts_match_full_relight() {
             }
         }
     }
-    assert!(
-        totals.1 > 0 && totals.2 > 0,
-        "both shortcut and BFS paths used: {totals:?}"
-    );
+    totals
 }
 
 struct Rng(u64);
