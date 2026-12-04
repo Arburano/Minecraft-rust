@@ -1,7 +1,8 @@
 //! The outline of the targeted block (T1-38): the 12 edges of its box as
 //! lines, drawn after the terrain into the same pass and depth buffer.
 //! Only a uniform, no vertex buffers, so it works on render paths B, Bi and
-//! C alike.
+//! C alike. While a block is dug, its faces get cracks: a procedural pattern
+//! (no texture) that grows over 10 stages.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -22,7 +23,11 @@ struct OutlineBlock {
     min: [f32; 4],
     max: [f32; 4],
     color: [f32; 4],
+    crack: [f32; 4],
 }
+
+/// The number of crack stages ([`OutlineRenderer::prepare`]'s `crack`).
+pub const CRACK_STAGES: u8 = 10;
 
 /// The box an outline is drawn around: `min` to `max` in world blocks
 /// (relative to the same origin as the camera's `view_proj`).
@@ -37,9 +42,11 @@ pub fn outline_box(block_min: Vec3, size: Vec3) -> (Vec3, Vec3) {
 /// The outline renderer.
 pub struct OutlineRenderer {
     pipeline: wgpu::RenderPipeline,
+    crack_pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     visible: bool,
+    cracked: bool,
 }
 
 impl OutlineRenderer {
@@ -82,52 +89,70 @@ impl OutlineRenderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("block outline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |entry: (&str, &str), topology| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("block outline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(entry.0),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry.1),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make(("vs_main", "fs_main"), wgpu::PrimitiveTopology::LineList);
+        let crack_pipeline = make(
+            ("vs_crack", "fs_crack"),
+            wgpu::PrimitiveTopology::TriangleList,
+        );
         Self {
             pipeline,
+            crack_pipeline,
             uniform,
             bind_group,
             visible: false,
+            cracked: false,
         }
     }
 
     /// Uploads this frame's camera and box; `None` hides the outline.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, view_proj: Mat4, outline: Option<(Vec3, Vec3)>) {
+    /// `crack` is the dig stage `0..CRACK_STAGES` of the same box, `None`
+    /// when it is not being dug.
+    pub fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        view_proj: Mat4,
+        outline: Option<(Vec3, Vec3)>,
+        crack: Option<u8>,
+    ) {
         self.visible = outline.is_some();
+        self.cracked = self.visible && crack.is_some();
         let Some((min, max)) = outline else {
             return;
         };
@@ -136,6 +161,7 @@ impl OutlineRenderer {
             min: min.extend(1.0).to_array(),
             max: max.extend(1.0).to_array(),
             color: COLOR,
+            crack: [crack_progress(crack), 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&block));
     }
@@ -148,7 +174,19 @@ impl OutlineRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..24, 0..1);
+        if self.cracked {
+            pass.set_pipeline(&self.crack_pipeline);
+            pass.draw(0..36, 0..1);
+        }
     }
+}
+
+/// The shader's crack progress for a stage: stage 0 already shows a little,
+/// the last stage covers the face.
+fn crack_progress(stage: Option<u8>) -> f32 {
+    stage.map_or(0.0, |s| {
+        f32::from(s.min(CRACK_STAGES - 1) + 1) / f32::from(CRACK_STAGES)
+    })
 }
 
 #[cfg(test)]
@@ -164,6 +202,16 @@ mod tests {
         )
         .validate(&module)
         .expect("valid");
+    }
+
+    #[test]
+    fn crack_progress_grows_with_the_stage() {
+        assert_eq!(crack_progress(None), 0.0);
+        let p: Vec<f32> = (0..CRACK_STAGES).map(|s| crack_progress(Some(s))).collect();
+        assert!(p[0] > 0.0);
+        assert!(p.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(p[usize::from(CRACK_STAGES) - 1], 1.0);
+        assert_eq!(crack_progress(Some(200)), 1.0);
     }
 
     #[test]

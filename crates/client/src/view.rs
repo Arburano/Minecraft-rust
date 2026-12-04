@@ -443,7 +443,13 @@ impl WorldView {
                 glam::Vec3::ONE,
             )
         });
-        self.outline.prepare(queue, view_proj, target);
+        // Cracks only on the outlined block (they reset when it changes).
+        let crack = session
+            .crack()
+            .zip(session.target())
+            .filter(|((dug, _), hit)| *dug == hit.block)
+            .map(|((_, stage), _)| stage);
+        self.outline.prepare(queue, view_proj, target, crack);
         let t3 = Instant::now();
         cost.boxes = t3 - t2;
         let stats = self.terrain.prepare(queue, &camera, visible);
