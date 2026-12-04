@@ -32,3 +32,4 @@ Template — [0000-template.md](0000-template.md).
 | [0017](0017-modular-base-game-and-builds.md) | Modular base game and builds | Accepted |
 | [0018](0018-engine-capabilities-per-build.md) | Engine capabilities activated by builds | Accepted |
 | [0019](0019-moving-block-structures.md) | Moving block structures: grids with rigid-body physics | Accepted |
+| [0020](0020-persistent-light-window.md) | Persistent light window around edits | Accepted |

@@ -22,6 +22,7 @@
 //! `non_air` counter; [`Section::all_opaque`] takes the caller's opacity predicate.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::{BlockStateId, SECTION_VOLUME};
 
@@ -151,9 +152,13 @@ impl ReverseIndex {
 /// Create with [`Section::new`] (all air), [`Section::uniform`] or
 /// [`Section::from_blocks`]. Read with [`Section::get`], edit with
 /// [`Section::set`], bulk-read for meshing with [`Section::unpack_into`].
+///
+/// The blocks are shared (`Arc`, copy-on-write, T1-34): cloning a section
+/// is a reference count, so jobs get the world's sections without copying
+/// them, and the first edit of a shared section copies it.
 #[derive(Clone)]
 pub struct Section {
-    blocks: SectionBlocks,
+    blocks: Arc<SectionBlocks>,
     /// Count of blocks that are not air. Maintained on every edit.
     non_air: u16,
 }
@@ -345,14 +350,21 @@ impl Section {
     /// An all-air section.
     #[must_use]
     pub fn new() -> Self {
-        Self::uniform(BlockStateId::AIR)
+        // One shared all-air representation: no allocation per new section.
+        static AIR: OnceLock<Arc<SectionBlocks>> = OnceLock::new();
+        Self {
+            blocks: Arc::clone(
+                AIR.get_or_init(|| Arc::new(SectionBlocks::Single(BlockStateId::AIR))),
+            ),
+            non_air: 0,
+        }
     }
 
     /// A section filled with one state.
     #[must_use]
     pub fn uniform(value: BlockStateId) -> Self {
         Self {
-            blocks: SectionBlocks::Single(value),
+            blocks: Arc::new(SectionBlocks::Single(value)),
             non_air: if value == BlockStateId::AIR {
                 0
             } else {
@@ -366,7 +378,7 @@ impl Section {
     pub fn from_blocks(arr: &[BlockStateId; VOLUME]) -> Self {
         let non_air = arr.iter().filter(|&&v| v != BlockStateId::AIR).count() as u16;
         Self {
-            blocks: build_from_array(arr),
+            blocks: Arc::new(build_from_array(arr)),
             non_air,
         }
     }
@@ -376,7 +388,7 @@ impl Section {
     #[must_use]
     pub fn get(&self, index: usize) -> BlockStateId {
         debug_assert!(index < VOLUME);
-        match &self.blocks {
+        match &*self.blocks {
             SectionBlocks::Single(v) => *v,
             SectionBlocks::Paletted {
                 palette,
@@ -396,7 +408,11 @@ impl Section {
     /// the cold path, not the per-edit hot loop.
     pub fn set(&mut self, index: usize, value: BlockStateId) {
         debug_assert!(index < VOLUME);
-        let replacement = match &mut self.blocks {
+        // Before copy-on-write: writing the same state never copies.
+        if self.get(index) == value {
+            return;
+        }
+        let replacement = match Arc::make_mut(&mut self.blocks) {
             SectionBlocks::Single(s) => {
                 let old = *s;
                 if old == value {
@@ -465,7 +481,7 @@ impl Section {
             }
         };
         if let Some(blocks) = replacement {
-            self.blocks = blocks;
+            self.blocks = Arc::new(blocks);
         }
     }
 
@@ -474,7 +490,7 @@ impl Section {
     /// palette u16s + packed u64 words (paletted), or tag `2` + 4096 u16s
     /// (direct). Little endian.
     pub fn encode(&self, out: &mut Vec<u8>) {
-        match &self.blocks {
+        match &*self.blocks {
             SectionBlocks::Single(v) => {
                 out.push(0);
                 out.extend_from_slice(&v.0.to_le_bytes());
@@ -553,12 +569,12 @@ impl Section {
                 let reverse = build_reverse(&palette);
                 Ok((
                     Self {
-                        blocks: SectionBlocks::Paletted {
+                        blocks: Arc::new(SectionBlocks::Paletted {
                             palette,
                             bits,
                             data,
                             reverse,
-                        },
+                        }),
                         non_air,
                     },
                     end,
@@ -574,7 +590,7 @@ impl Section {
                 let non_air = arr.iter().filter(|&&v| v != BlockStateId::AIR).count() as u16;
                 Ok((
                     Self {
-                        blocks: SectionBlocks::Direct(arr),
+                        blocks: Arc::new(SectionBlocks::Direct(arr)),
                         non_air,
                     },
                     end,
@@ -600,7 +616,7 @@ impl Section {
     /// Unpacks the whole section into `out`, word by word. The basis of fast
     /// gather for meshing (see world-storage.md).
     pub fn unpack_into(&self, out: &mut [BlockStateId; VOLUME]) {
-        match &self.blocks {
+        match &*self.blocks {
             SectionBlocks::Single(v) => out.fill(*v),
             SectionBlocks::Paletted {
                 palette,
@@ -618,7 +634,7 @@ impl Section {
     pub fn compact(&mut self) {
         let mut arr = [BlockStateId::AIR; VOLUME];
         self.unpack_into(&mut arr);
-        self.blocks = build_from_array(&arr);
+        self.blocks = Arc::new(build_from_array(&arr));
     }
 
     /// Number of blocks that are not air.
@@ -645,7 +661,7 @@ impl Section {
         if self.non_air != VOLUME as u16 {
             return false;
         }
-        match &self.blocks {
+        match &*self.blocks {
             SectionBlocks::Single(v) => is_opaque(*v),
             SectionBlocks::Paletted { palette, .. } => palette.iter().all(|&v| is_opaque(v)),
             SectionBlocks::Direct(arr) => arr.iter().all(|&v| is_opaque(v)),
@@ -657,7 +673,7 @@ impl Section {
     /// until [`Section::compact`] drops unused entries (never a false
     /// negative).
     pub fn may_contain(&self, f: impl Fn(BlockStateId) -> bool) -> bool {
-        match &self.blocks {
+        match &*self.blocks {
             SectionBlocks::Single(v) => f(*v),
             SectionBlocks::Paletted { palette, .. } => palette.iter().any(|&v| f(v)),
             SectionBlocks::Direct(arr) => arr.iter().any(|&v| f(v)),
@@ -668,7 +684,7 @@ impl Section {
     /// flat `Direct` representation.
     #[must_use]
     pub fn bits(&self) -> u8 {
-        match &self.blocks {
+        match &*self.blocks {
             SectionBlocks::Single(_) => 0,
             SectionBlocks::Paletted { bits, .. } => *bits,
             SectionBlocks::Direct(_) => 16,
@@ -679,7 +695,7 @@ impl Section {
     /// length for `Paletted`, more than 256 for `Direct`).
     #[must_use]
     pub fn palette_len(&self) -> usize {
-        match &self.blocks {
+        match &*self.blocks {
             SectionBlocks::Single(_) => 1,
             SectionBlocks::Paletted { palette, .. } => palette.len(),
             SectionBlocks::Direct(_) => VOLUME,
@@ -694,8 +710,12 @@ impl Section {
     /// is a speed add-on accounted separately.
     #[must_use]
     pub fn storage_bytes(&self) -> usize {
+        // The section (a pointer and the counter), the shared allocation's
+        // two reference counts and the representation.
         std::mem::size_of::<Self>()
-            + match &self.blocks {
+            + 2 * std::mem::size_of::<usize>()
+            + std::mem::size_of::<SectionBlocks>()
+            + match &*self.blocks {
                 SectionBlocks::Single(_) => 0,
                 SectionBlocks::Paletted { palette, data, .. } => palette.len() * 2 + data.len() * 8,
                 SectionBlocks::Direct(_) => VOLUME * 2,
@@ -795,8 +815,23 @@ mod tests {
     }
 
     #[test]
-    fn section_struct_is_56_bytes() {
-        assert_eq!(std::mem::size_of::<Section>(), 56);
+    fn section_is_a_pointer_and_its_data_is_shared() {
+        // T1-34: 16 bytes (the shared representation and the counter).
+        assert_eq!(std::mem::size_of::<Section>(), 16);
+        assert_eq!(std::mem::size_of::<SectionBlocks>(), 48);
+        // A clone shares; the first change copies, and only the clone changes.
+        let mut a = Section::uniform(BlockStateId(3));
+        a.set(5, BlockStateId(4));
+        let mut b = a.clone();
+        assert!(Arc::ptr_eq(&a.blocks, &b.blocks));
+        b.set(5, BlockStateId(4));
+        assert!(Arc::ptr_eq(&a.blocks, &b.blocks), "same state: no copy");
+        b.set(6, BlockStateId(7));
+        assert!(!Arc::ptr_eq(&a.blocks, &b.blocks));
+        assert_eq!((a.get(6), b.get(6)), (BlockStateId(3), BlockStateId(7)));
+        assert_eq!((a.non_air(), b.non_air()), (4096, 4096));
+        // New air sections share one representation.
+        assert!(Arc::ptr_eq(&Section::new().blocks, &Section::new().blocks));
     }
 
     #[test]
@@ -950,44 +985,44 @@ mod tests {
 
     #[test]
     fn storage_sizes_match_spec_table() {
-        // Single: 56 bytes.
-        assert_eq!(Section::new().storage_bytes(), 56);
+        // Single: 80 bytes (56 before the shared representation, T1-34).
+        assert_eq!(Section::new().storage_bytes(), 80);
 
-        // Surface: 8 distinct, 3 bit -> 1640.
+        // Surface: 8 distinct, 3 bit -> 1664.
         let mut surface = [BlockStateId::AIR; VOLUME];
         for (i, v) in surface.iter_mut().enumerate() {
             *v = BlockStateId((i % 8) as u16);
         }
         let s = Section::from_blocks(&surface);
         assert_eq!(s.bits(), 3);
-        assert_eq!(s.storage_bytes(), 1640);
+        assert_eq!(s.storage_bytes(), 1664);
 
-        // Dungeon: 10 distinct, 4 bit -> 2124.
+        // Dungeon: 10 distinct, 4 bit -> 2148.
         let mut dungeon = [BlockStateId::AIR; VOLUME];
         for (i, v) in dungeon.iter_mut().enumerate() {
             *v = BlockStateId((i % 10) as u16);
         }
         let s = Section::from_blocks(&dungeon);
         assert_eq!(s.bits(), 4);
-        assert_eq!(s.storage_bytes(), 2124);
+        assert_eq!(s.storage_bytes(), 2148);
 
-        // 256 distinct, 8 bit -> 4664.
+        // 256 distinct, 8 bit -> 4688.
         let mut wide = [BlockStateId::AIR; VOLUME];
         for (i, v) in wide.iter_mut().enumerate() {
             *v = BlockStateId((i % 256) as u16);
         }
         let s = Section::from_blocks(&wide);
         assert_eq!(s.bits(), 8);
-        assert_eq!(s.storage_bytes(), 4664);
+        assert_eq!(s.storage_bytes(), 4688);
 
-        // Direct: flat u16 -> 8192 data + 56 struct.
+        // Direct: flat u16 -> 8192 data + 80.
         let mut worst = [BlockStateId::AIR; VOLUME];
         for (i, v) in worst.iter_mut().enumerate() {
             *v = BlockStateId(i as u16);
         }
         let s = Section::from_blocks(&worst);
         assert_eq!(s.bits(), 16);
-        assert_eq!(s.storage_bytes(), 8248);
+        assert_eq!(s.storage_bytes(), 8272);
     }
 
     #[test]

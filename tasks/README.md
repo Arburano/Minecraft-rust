@@ -88,6 +88,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-31](stage-1/T1-31-far-view-1024-and-loading.md) | Far view to 1024 chunks, LOD under shader packs, frame cap, faster initial light | T1-30, T1-28, T1-16 | agent (cloud) | done |
 | [T1-32](stage-1/T1-32-lod-under-loading-columns-and-gpu-choice.md) | LOD under loading columns, frame-rate-independent loading, GPU choice | T1-31 | agent (cloud) | done |
 | [T1-33](stage-1/T1-33-lod-trees-zoom-and-vsync.md) | Trees in the far LOD, zoom, LOD colors, vsync at 30 FPS | T1-32 | agent (cloud) | done |
+| [T1-34](stage-1/T1-34-light-window-fast-initial-light-and-loading.md) | Persistent light window, fast initial light, cheaper loading | T1-33 | agent (cloud) | done |
 
 ### Stage 1: order and parallel work
 

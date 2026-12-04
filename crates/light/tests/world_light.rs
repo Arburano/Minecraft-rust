@@ -468,3 +468,103 @@ fn removing_a_column_by_key_matches_the_reference_scan() {
         }
     }
 }
+
+/// T1-34 (ADR-0020): edits relit on the persistent light window equal fresh
+/// lighting, and so do the same edits through the snapshot path. The window
+/// is warmed first, then edits of every kind (torches, glowstone, stone,
+/// glass, water, digging, deep shafts opened and roofed) are relit on it.
+#[test]
+fn window_edits_equal_fresh_lighting_and_the_snapshot_path() {
+    let reg = registry();
+    let props = props_from_registry(&reg);
+    let id = |n: &str| reg.state_id(n).expect(n);
+    let kinds = [
+        BlockStateId::AIR,
+        id("core:stone"),
+        id("core:torch"),
+        id("core:glowstone"),
+        id("core:glass"),
+        id("core:water"),
+    ];
+    for seed in [11u64, 12, 13] {
+        for windowed in [true, false] {
+            let mut map = world(&reg, 5, seed);
+            let mut light = light_area(&map, 4, &reg);
+            let mut updates = if windowed {
+                LightUpdates::new()
+            } else {
+                LightUpdates::without_window()
+            };
+            // A first edit in column (0, 0) centers the window; then warm it while
+            // the edit is still pending (stone over open sky: a decrease the
+            // window must see against the light it loads).
+            let first = BlockPos::new(8, map.height(8, 8).expect("loaded"), 8);
+            let old = map.get_block(first).expect("loaded");
+            map.set_block(first, kinds[1]).expect("valid");
+            updates.record(first, props(old));
+            for _ in 0..20 {
+                updates.process(&map, &mut light, &props, 0).expect("lit");
+            }
+            assert_eq!(updates.window_ready(&light), windowed, "seed {seed}");
+            let mut rng = Rng(seed * 0x2545_f491 + 3);
+            let edit = |map: &mut WorldMap, updates: &mut LightUpdates, pos: BlockPos, b| {
+                if !(1..128).contains(&pos.y) {
+                    return;
+                }
+                let old = map.get_block(pos).expect("loaded");
+                map.set_block(pos, b).expect("valid");
+                updates.record(pos, props(old));
+            };
+            for step in 0..80 {
+                // Inner 3 × 3 columns of the window: -16..32.
+                let (x, z) = (rng.below(48) as i32 - 16, rng.below(48) as i32 - 16);
+                let h = map.height(x, z).expect("loaded");
+                if step % 10 == 9 {
+                    // A shaft from the surface, sometimes roofed again.
+                    let depth = 4 + rng.below(60) as i32;
+                    for y in (h - depth).max(2)..h {
+                        edit(&mut map, &mut updates, BlockPos::new(x, y, z), kinds[0]);
+                    }
+                    if rng.below(2) == 0 {
+                        let roof = kinds[1 + rng.below(5) as usize];
+                        edit(&mut map, &mut updates, BlockPos::new(x, h + 2, z), roof);
+                    }
+                } else {
+                    let y = h - 8 + rng.below(16) as i32;
+                    let b = kinds[rng.below(kinds.len() as u64) as usize];
+                    edit(&mut map, &mut updates, BlockPos::new(x, y, z), b);
+                }
+                if step % 4 == 0 {
+                    updates
+                        .process(&map, &mut light, &props, 1 + rng.below(3) as usize)
+                        .expect("lit");
+                }
+            }
+            while !updates.is_empty() {
+                updates.process(&map, &mut light, &props, 1).expect("lit");
+            }
+            if windowed {
+                assert!(
+                    updates.window_ready(&light),
+                    "still current after its edits"
+                );
+                assert!(updates.window_passes() > 20, "{}", updates.window_passes());
+            } else {
+                assert_eq!(updates.window_passes(), 0);
+            }
+            let fresh = light_area(&map, 3, &reg);
+            for x in -3..=3 {
+                for z in -3..=3 {
+                    for sy in 0..8 {
+                        let sp = SectionPos { x, y: sy, z };
+                        assert_eq!(
+                            light.get(sp),
+                            fresh.get(sp),
+                            "seed {seed}, window {windowed}, section {sp:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

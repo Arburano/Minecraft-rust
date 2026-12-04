@@ -31,6 +31,7 @@ use world::{BlockStateId, ColumnPos, Registry, SECTION_SIZE, SECTION_VOLUME, Sec
 
 use crate::neighborhood::{EDGE, LightNeighborhood, LightProps, VOLUME};
 use crate::nibbles::{MAX_LIGHT, Nibbles, PACKED_BYTES, SectionLight};
+use crate::window::LightWindow;
 
 /// Errors of world lighting.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +111,11 @@ pub struct WorldLight {
     /// Sections stored since the last `take_changed`, when tracking is on
     /// (the renderer uploads them).
     changed: Option<HashSet<SectionPos>>,
+    /// A version per column, raised whenever any of its light is stored or
+    /// dropped (T1-34: the persistent light window reloads a column whose
+    /// version moved).
+    versions: HashMap<ColumnPos, u64>,
+    clock: u64,
 }
 
 impl WorldLight {
@@ -130,7 +136,20 @@ impl WorldLight {
         if let Some(c) = &mut self.changed {
             c.insert(pos);
         }
+        self.bump(ColumnPos { x: pos.x, z: pos.z });
         self.sections.insert(pos, light);
+    }
+
+    /// The light version of a column: it changes whenever light of the
+    /// column is stored or dropped (0 if never).
+    #[must_use]
+    pub fn column_version(&self, pos: ColumnPos) -> u64 {
+        self.versions.get(&pos).copied().unwrap_or(0)
+    }
+
+    fn bump(&mut self, pos: ColumnPos) {
+        self.clock += 1;
+        self.versions.insert(pos, self.clock);
     }
 
     /// Starts recording which sections get new light (off by default, so
@@ -164,12 +183,14 @@ impl WorldLight {
     /// sections, T1-26).
     pub fn remove_column(&mut self, pos: ColumnPos) {
         self.sections.retain(|s, _| s.x != pos.x || s.z != pos.z);
+        self.bump(pos);
     }
 
     /// Drops the light of an unloaded column whose sections lie within
     /// `bounds` (all sections of a dimension do): one lookup per section,
     /// independent of how much else is lit.
     pub fn remove_column_in(&mut self, pos: ColumnPos, bounds: world::WorldBounds) {
+        self.bump(pos);
         for i in 0..bounds.section_count as i32 {
             self.sections.remove(&SectionPos {
                 x: pos.x,
@@ -241,19 +262,23 @@ impl WorldLight {
             return Err(WorldLightError::Corrupt("trailing bytes"));
         }
         self.sections.extend(decoded);
+        self.bump(pos);
         Ok(())
     }
 }
 
 /// Section of `map` at `pos`: `Ok(None)` above the world, an opaque marker
 /// below it, an error if the column is not loaded.
-enum SectionSlot<'a> {
+pub(crate) enum SectionSlot<'a> {
     Loaded(&'a Section),
     AboveWorld,
     BelowWorld,
 }
 
-fn section_at(map: &WorldMap, pos: SectionPos) -> Result<SectionSlot<'_>, WorldLightError> {
+pub(crate) fn section_at(
+    map: &WorldMap,
+    pos: SectionPos,
+) -> Result<SectionSlot<'_>, WorldLightError> {
     let col = ColumnPos { x: pos.x, z: pos.z };
     let column = map.column(col).ok_or(WorldLightError::NotLoaded(col))?;
     let bounds = map.bounds();
@@ -463,18 +488,26 @@ fn reload_region(
 pub struct ColumnLightStats {
     /// Sections set without a BFS because they are opaque and non-emitting.
     pub opaque: u32,
-    /// Sections set without a BFS because they are open sky with no blocks around.
+    /// Sections set without a BFS because every cell is open to direct sky:
+    /// no blocks around and the 3×3 columns below it, or (T1-34) the column
+    /// itself below it and no emitting block around.
     pub open_sky: u32,
     /// Sections set without a BFS because no sky reaches them (every
     /// column around is covered above them) and no block around emits (T1-31).
     pub buried: u32,
-    /// Sections lit with a full snapshot BFS.
+    /// Sections lit with a BFS.
     pub computed: u32,
+    /// Tall boxes the BFS sections were lit in (T1-34; one per run).
+    pub boxes: u32,
 }
 
 /// Initial light of every section of a loaded column. Its neighbors' blocks
 /// must be loaded (light within 15 blocks depends on them); their light is not
 /// needed. Results are independent of the order columns are lit in.
+///
+/// Sections whose light is known without a BFS (opaque, open to the sky,
+/// buried) are set directly; the rest are lit in tall boxes, one per run of
+/// such sections (T1-34), with the same result as a 3×3×3 snapshot BFS each.
 pub fn light_column(
     map: &WorldMap,
     light: &mut WorldLight,
@@ -484,23 +517,30 @@ pub fn light_column(
     let bounds = map.bounds();
     let column = map.column(pos).ok_or(WorldLightError::NotLoaded(pos))?;
     let mut stats = ColumnLightStats::default();
-    let mut snap: Option<LightNeighborhood> = None;
-    // Highest and lowest heightmap values over the 3×3 columns around.
+    // Highest and lowest heightmap values over the 3×3 columns around, and
+    // the highest of the column itself.
     let (mut max_height, mut min_height) = (i32::MIN, i32::MAX);
+    let mut own_max = i32::MIN;
     for cz in pos.z - 1..=pos.z + 1 {
         for cx in pos.x - 1..=pos.x + 1 {
             let c = map
                 .column(ColumnPos { x: cx, z: cz })
                 .ok_or(WorldLightError::NotLoaded(ColumnPos { x: cx, z: cz }))?;
+            let own = cx == pos.x && cz == pos.z;
             for z in 0..16 {
                 for x in 0..16 {
                     let h = c.height(x, z);
                     max_height = max_height.max(h);
                     min_height = min_height.min(h);
+                    if own {
+                        own_max = own_max.max(h);
+                    }
                 }
             }
         }
     }
+    // Runs of sections that need a BFS: (first, last).
+    let mut run: Option<(i32, i32)> = None;
     for i in 0..bounds.section_count as i32 {
         let sy = bounds.min_section_y + i;
         let center = SectionPos {
@@ -521,7 +561,12 @@ pub fn light_column(
                 block: Nibbles::Single(0),
                 sky: Nibbles::Single(0),
             }
-        } else if max_height <= sy * SECTION_SIZE && neighbors_empty(map, center)? {
+        } else if (max_height <= sy * SECTION_SIZE && neighbors_empty(map, center)?)
+            || (own_max <= sy * SECTION_SIZE && !emitters_around(map, center, props)?)
+        {
+            // Every cell is a direct-sky source (15), and no block light can
+            // reach it (T1-34: the second test, for air sections next to
+            // hills).
             stats.open_sky += 1;
             SectionLight {
                 block: Nibbles::Single(0),
@@ -537,19 +582,52 @@ pub fn light_column(
             }
         } else {
             stats.computed += 1;
-            let snap = match &mut snap {
-                Some(s) => {
-                    reload_from_world(s, map, light, center, props, false)?;
-                    s
+            run = match run {
+                // A gap of up to 2 sections costs no more inside one box
+                // than a second box would.
+                Some((first, last)) if sy - last <= 3 => Some((first, sy)),
+                Some((first, last)) => {
+                    stats.boxes += 1;
+                    crate::column::light_run(map, light, pos, first, last, props)?;
+                    Some((sy, sy))
                 }
-                None => snap.insert(snapshot_from_world(map, light, center, props, false)?),
+                None => Some((sy, sy)),
             };
-            snap.full_relight();
-            snap.section_light(1, 1, 1)
+            continue;
         };
         light.insert(center, result);
     }
+    if let Some((first, last)) = run {
+        stats.boxes += 1;
+        crate::column::light_run(map, light, pos, first, last, props)?;
+    }
     Ok(stats)
+}
+
+/// Whether any of the 27 sections around `center` may hold a block that
+/// emits light.
+fn emitters_around(
+    map: &WorldMap,
+    center: SectionPos,
+    props: &impl Fn(BlockStateId) -> LightProps,
+) -> Result<bool, WorldLightError> {
+    for dy in -1..=1 {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let sp = SectionPos {
+                    x: center.x + dx,
+                    y: center.y + dy,
+                    z: center.z + dz,
+                };
+                if let SectionSlot::Loaded(s) = section_at(map, sp)?
+                    && s.may_contain(|b| props(b).emission > 0)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the snapshot box around `center` (its 27 sections) has no light
@@ -611,23 +689,77 @@ fn neighbors_empty(map: &WorldMap, center: SectionPos) -> Result<bool, WorldLigh
 /// Block edits waiting for relighting. Record each edit with the block's light
 /// properties **before** the edit; `process` relights a limited number of
 /// sections per call and leaves the rest queued.
-#[derive(Default)]
 pub struct LightUpdates {
     pending: Vec<(BlockPos, LightProps)>,
     /// Reused snapshot: no allocation per processed section after the first.
     scratch: Option<Box<LightNeighborhood>>,
+    /// The persistent light window (T1-34, ADR-0020), if used.
+    use_window: bool,
+    window: Option<Box<LightWindow>>,
+    /// Where the window should move: the column of the last edit it did not
+    /// cover.
+    recenter: Option<ColumnPos>,
+    /// Sections' worth of edits relit on the window so far.
+    window_passes: u64,
 }
 
+impl Default for LightUpdates {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Columns the light window loads per [`LightUpdates::process`] call at
+/// most (each ≈ 0.2–0.4 ms on the cloud VM).
+const WINDOW_COLUMNS_PER_CALL: usize = 3;
+
 impl LightUpdates {
-    /// Empty queue.
+    /// Empty queue, with the persistent light window.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            pending: Vec::new(),
+            scratch: None,
+            use_window: true,
+            window: None,
+            recenter: None,
+            window_passes: 0,
+        }
+    }
+
+    /// Empty queue that relights every edit through a snapshot (the
+    /// reference path; slower, no persistent memory).
+    #[must_use]
+    pub fn without_window() -> Self {
+        Self {
+            use_window: false,
+            ..Self::new()
+        }
     }
 
     /// Records an edit already applied to the world map.
     pub fn record(&mut self, pos: BlockPos, before: LightProps) {
         self.pending.push((pos, before));
+        if self.use_window {
+            let c = ColumnPos::of_block(pos);
+            if !self.window.as_ref().is_some_and(|w| w.covers(c)) {
+                self.recenter = Some(c);
+            }
+        }
+    }
+
+    /// Whether the light window is loaded and current (for tests and
+    /// profiling).
+    #[must_use]
+    pub fn window_ready(&self, light: &WorldLight) -> bool {
+        self.window.as_ref().is_some_and(|w| w.ready(light))
+    }
+
+    /// Sections' worth of edits relit on the light window so far (the rest
+    /// went through snapshots).
+    #[must_use]
+    pub fn window_passes(&self) -> u64 {
+        self.window_passes
     }
 
     /// Edits still waiting.
@@ -665,6 +797,14 @@ impl LightUpdates {
         max_sections: usize,
     ) -> Result<usize, WorldLightError> {
         let bounds = map.bounds();
+        if let Some(c) = self.recenter.take() {
+            self.window
+                .get_or_insert_with(|| Box::new(LightWindow::new(bounds)))
+                .recenter(c);
+        }
+        if let Some(w) = &mut self.window {
+            w.warm(map, light, &self.pending, props, WINDOW_COLUMNS_PER_CALL);
+        }
         let mut done = 0;
         while done < max_sections && !self.pending.is_empty() {
             let center = self
@@ -684,6 +824,22 @@ impl LightUpdates {
                 }
             }
             self.pending = rest;
+            if let Some(w) = &mut self.window
+                && w.covers(ColumnPos {
+                    x: center.x,
+                    z: center.z,
+                })
+                && w.ready(light)
+            {
+                for &(pos, _) in &applied {
+                    let now = map.get_block(pos).map_or(LightProps::AIR, props);
+                    w.set_block(pos, now);
+                }
+                w.export(light);
+                self.window_passes += 1;
+                done += 1;
+                continue;
+            }
             // Light changes from an edit reach at most 14 cells, so only a box
             // of ±15 cells around the edits is loaded, with the layer around
             // it frozen. An edit that may move a column's direct-sky run

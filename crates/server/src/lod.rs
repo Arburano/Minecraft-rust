@@ -31,6 +31,14 @@ pub const LOD_PRIORITY: i32 = -10_000;
 
 type Key = (u8, LodTileXz);
 
+/// LOD workers for a server with `threads` generation workers (T1-34): 2,
+/// up to 4 on machines with many cores. They run at the lowest priority,
+/// like the job pools, so they never preempt the game's main thread.
+#[must_use]
+pub fn worker_threads(threads: usize) -> usize {
+    (threads / 2).clamp(2, 4)
+}
+
 struct Job {
     key: Key,
     reply: oneshot::Sender<Option<Arc<[u8]>>>,
@@ -56,7 +64,12 @@ impl LodService {
             let (rx, cache, contexts) = (rx.clone(), Arc::clone(&cache), Arc::clone(&contexts));
             let _ = std::thread::Builder::new()
                 .name(format!("lod-{i}"))
-                .spawn(move || work(&rx, &cache, &contexts));
+                .spawn(move || {
+                    let _ = thread_priority::set_current_thread_priority(
+                        thread_priority::ThreadPriority::Min,
+                    );
+                    work(&rx, &cache, &contexts);
+                });
         }
         Arc::new(Self {
             jobs,
@@ -320,6 +333,14 @@ mod tests {
             };
             assert!(service.request(0, far).await.expect("answer").is_none());
         });
+    }
+
+    #[test]
+    fn lod_workers_grow_with_the_generation_workers() {
+        assert_eq!(worker_threads(1), 2);
+        assert_eq!(worker_threads(3), 2, "the 8-thread laptop");
+        assert_eq!(worker_threads(7), 3);
+        assert_eq!(worker_threads(14), 4);
     }
 
     #[test]

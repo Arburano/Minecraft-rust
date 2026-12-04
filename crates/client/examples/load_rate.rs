@@ -40,9 +40,15 @@ fn main() {
     println!("{build}, radius {radius} ({want} columns), {threads} worker threads per pool");
     let mut next = Instant::now() + Duration::from_secs(1);
     let mut done = None;
+    // Main-thread time spent handing jobs to the workers (T1-34).
+    let (mut submit_total, mut submit_max, mut ticks) = (Duration::ZERO, Duration::ZERO, 0u32);
     while start.elapsed() < Duration::from_secs(120) {
         let f = Instant::now();
         s.update().expect("update");
+        let c = s.loader().last_cost();
+        submit_total += c.submit;
+        submit_max = submit_max.max(c.longest_submit);
+        ticks += 1;
         s.render_updates(|_| {}, |_, _| {}, |_, _| {});
         let p = s.player().pos;
         let center = ColumnPos {
@@ -86,6 +92,11 @@ fn main() {
         ),
         None => println!("not all ready after 120 s"),
     }
+    println!(
+        "job submission on the main thread: {:.1} ms in all over {ticks} updates, longest single job {:.3} ms",
+        submit_total.as_secs_f64() * 1e3,
+        submit_max.as_secs_f64() * 1e3
+    );
     let _ = s.close();
     let _ = std::fs::remove_dir_all(root);
 }

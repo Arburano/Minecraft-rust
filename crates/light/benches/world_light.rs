@@ -2,7 +2,8 @@
 //! (default bounds y -64..320, real generator, seed 7) and single edits
 //! through `LightUpdates::process` (snapshot from the world + stored light +
 //! frozen border + incremental relight + export of 27 sections), against the
-//! ≤ 100 / 200 µs p95 per-edit budget.
+//! ≤ 100 / 200 µs p95 per-edit budget; since T1-34 also through the persistent
+//! light window (ADR-0020).
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -71,39 +72,9 @@ fn bench_world_light(c: &mut Criterion) {
             BlockPos::new(x, map.height(x, z).expect("loaded"), z)
         })
         .collect();
-    let mut updates = LightUpdates::new();
-    let mut edit = |map: &mut WorldMap, light: &mut WorldLight, pos: BlockPos, id: BlockStateId| {
-        let old = map.get_block(pos).expect("loaded");
-        map.set_block(pos, id).expect("valid");
-        updates.record(pos, props(old));
-        let t = Instant::now();
-        updates.process(map, light, &props, 1).expect("lit");
-        t.elapsed()
-    };
-    for (name, id) in [("torch", torch), ("stone_on_surface", stone)] {
-        let (mut add, mut remove) = (Vec::new(), Vec::new());
-        for _ in 0..3 {
-            for &pos in &spots {
-                let before = map.get_block(pos).expect("loaded");
-                add.push(edit(&mut map, &mut light, pos, id));
-                remove.push(edit(&mut map, &mut light, pos, before));
-            }
-        }
-        for (kind, mut v) in [("place", add), ("restore", remove)] {
-            v.sort();
-            let q = |f: f64| v[((v.len() - 1) as f64 * f) as usize].as_secs_f64() * 1e6;
-            eprintln!(
-                "world edit {name} {kind}: {} edits, p50 {:.0} us, p95 {:.0} us, max {:.0} us",
-                v.len(),
-                q(0.5),
-                q(0.95),
-                q(1.0)
-            );
-        }
-    }
     // A roof placed over / removed from a 60-block shaft: the case that still
-    // needs the downward direct-sky recompute (T1-16).
-    let mut shafts = LightUpdates::new();
+    // needs the downward direct-sky recompute (T1-16). Dig the shafts first.
+    let mut shafts = LightUpdates::without_window();
     let roofs: Vec<BlockPos> = (0..16)
         .map(|i| {
             let (x, z) = ((i * 11) % 40 - 12, (i * 17) % 40 - 12);
@@ -120,22 +91,73 @@ fn bench_world_light(c: &mut Criterion) {
     while !shafts.is_empty() {
         shafts.process(&map, &mut light, &props, 8).expect("lit");
     }
-    let (mut add, mut remove) = (Vec::new(), Vec::new());
-    for _ in 0..3 {
-        for &pos in &roofs {
-            add.push(edit(&mut map, &mut light, pos, stone));
-            remove.push(edit(&mut map, &mut light, pos, BlockStateId::AIR));
+    // Every edit lies in the inner 3 × 3 columns around (0, 0), so with the
+    // persistent window (T1-34, ADR-0020) all of them go through it once it
+    // is warm; `without_window` is the snapshot path of T1-16.
+    for (mode, mut updates) in [
+        ("snapshot", LightUpdates::without_window()),
+        ("window", LightUpdates::new()),
+    ] {
+        let edit = |updates: &mut LightUpdates,
+                    map: &mut WorldMap,
+                    light: &mut WorldLight,
+                    pos: BlockPos,
+                    id: BlockStateId| {
+            let old = map.get_block(pos).expect("loaded");
+            map.set_block(pos, id).expect("valid");
+            updates.record(pos, props(old));
+            let t = Instant::now();
+            updates.process(map, light, &props, 1).expect("lit");
+            t.elapsed()
+        };
+        // Warm-up: center the window on (0, 0) and load it (not timed).
+        let warm = BlockPos::new(8, map.height(8, 8).expect("loaded") + 1, 8);
+        edit(&mut updates, &mut map, &mut light, warm, torch);
+        for _ in 0..20 {
+            updates.process(&map, &mut light, &props, 0).expect("lit");
         }
-    }
-    for (kind, mut v) in [("place", add), ("remove", remove)] {
-        v.sort();
-        let q = |f: f64| v[((v.len() - 1) as f64 * f) as usize].as_secs_f64() * 1e6;
+        edit(&mut updates, &mut map, &mut light, warm, BlockStateId::AIR);
+        let report = |name: &str, kind: &str, mut v: Vec<std::time::Duration>| {
+            v.sort();
+            let q = |f: f64| v[((v.len() - 1) as f64 * f) as usize].as_secs_f64() * 1e6;
+            eprintln!(
+                "world edit [{mode}] {name} {kind}: {} edits, p50 {:.0} us, p95 {:.0} us, max {:.0} us",
+                v.len(),
+                q(0.5),
+                q(0.95),
+                q(1.0)
+            );
+        };
+        for (name, id) in [("torch", torch), ("stone_on_surface", stone)] {
+            let (mut add, mut remove) = (Vec::new(), Vec::new());
+            for _ in 0..3 {
+                for &pos in &spots {
+                    let before = map.get_block(pos).expect("loaded");
+                    add.push(edit(&mut updates, &mut map, &mut light, pos, id));
+                    remove.push(edit(&mut updates, &mut map, &mut light, pos, before));
+                }
+            }
+            report(name, "place", add);
+            report(name, "restore", remove);
+        }
+        let (mut add, mut remove) = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            for &pos in &roofs {
+                add.push(edit(&mut updates, &mut map, &mut light, pos, stone));
+                remove.push(edit(
+                    &mut updates,
+                    &mut map,
+                    &mut light,
+                    pos,
+                    BlockStateId::AIR,
+                ));
+            }
+        }
+        report("roof_over_shaft", "place", add);
+        report("roof_over_shaft", "remove", remove);
         eprintln!(
-            "world edit roof_over_shaft {kind}: {} edits, p50 {:.0} us, p95 {:.0} us, max {:.0} us",
-            v.len(),
-            q(0.5),
-            q(0.95),
-            q(1.0)
+            "[{mode}] edits through the window: {}",
+            updates.window_passes()
         );
     }
     let mut g = c.benchmark_group("world_light");

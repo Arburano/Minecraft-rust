@@ -19,6 +19,7 @@ netcode = { path = "../netcode" }
 net = { path = "../net" }
 sim = { path = "../sim" }
 crossbeam-channel = { workspace = true }
+thread-priority = { workspace = true }
 bevy_ecs = { workspace = true }
 rayon = { workspace = true }
 glam = { workspace = true }
