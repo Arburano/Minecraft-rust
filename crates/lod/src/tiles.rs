@@ -65,11 +65,14 @@ impl TileKey {
     }
 }
 
-/// The tiles needed around `(cx, cz)` (blocks) from the full-data distance
-/// `inner` to `outer` (blocks, Chebyshev, like the full-data area): level
-/// `n` covers the ring from `inner·2^(n-1)` to `inner·2^n`. A tile is taken
+/// The tiles needed around `(cx, cz)` (blocks) out to `outer` (blocks,
+/// Chebyshev, like the full-data area), sized by the full-data distance
+/// `inner`: level 1 covers from the player to `inner·2`, level `n > 1` the
+/// ring from `inner·2^(n-1)` to `inner·2^n`. Level 1 lies under the
+/// full-data area too (T1-32): it stands in for columns not ready yet, and
+/// the renderer hides it where the real terrain is drawn. A tile is taken
 /// when its square reaches into its level's ring. `out` is cleared and
-/// filled nearest first.
+/// filled nearest first; it stays empty unless `outer > inner`.
 pub fn ring_tiles(cx: f64, cz: f64, inner: f64, outer: f64, out: &mut Vec<TileKey>) {
     out.clear();
     if outer <= inner || inner <= 0.0 {
@@ -77,7 +80,11 @@ pub fn ring_tiles(cx: f64, cz: f64, inner: f64, outer: f64, out: &mut Vec<TileKe
     }
     let mut keyed: Vec<(f64, TileKey)> = Vec::new();
     for level in 1..=MAX_LEVEL {
-        let lo = inner * f64::from(1u32 << (level - 1));
+        let lo = if level == 1 {
+            0.0
+        } else {
+            inner * f64::from(1u32 << (level - 1))
+        };
         if lo >= outer {
             break;
         }
@@ -95,7 +102,7 @@ pub fn ring_tiles(cx: f64, cz: f64, inner: f64, outer: f64, out: &mut Vec<TileKe
             for x in x0..=x1 {
                 let key = TileKey { level, x, z };
                 let (near, far) = key.distances(cx, cz);
-                if near < hi && far > lo {
+                if near < hi && (far > lo || level == 1) {
                     keyed.push((near, key));
                 }
             }
@@ -261,8 +268,8 @@ mod tests {
         assert_eq!(k.sample_pos(31, 31), (-256 + 31 * 8 + 4, 768 + 31 * 8 + 4));
     }
 
-    /// Reference: every point of the area from `inner` to `outer` lies in a
-    /// tile of the level whose ring holds it.
+    /// Reference: every point of the area out to `outer` lies in a tile of
+    /// the level whose ring holds it (level 1 under the full-data area too).
     #[test]
     fn rings_cover_the_area_without_holes() {
         let (cx, cz) = (1234.5, -987.25);
@@ -276,7 +283,7 @@ mod tests {
             for m in -64..=64 {
                 let (px, pz) = (cx + f64::from(k) * 63.7, cz + f64::from(m) * 63.7);
                 let d = (px - cx).abs().max((pz - cz).abs());
-                if d <= inner || d >= outer {
+                if d >= outer {
                     continue;
                 }
                 probes += 1;
@@ -296,8 +303,9 @@ mod tests {
         assert!(probes > 5000);
         // Nearest first, and the counts stay small at 256 chunks.
         assert_eq!(tiles[0].level, 1);
-        assert!(tiles.len() < 400, "{} tiles", tiles.len());
-        // A smaller far view needs fewer tiles; none past the inner edge.
+        assert!(tiles.len() < 420, "{} tiles", tiles.len());
+        // A smaller far view needs fewer tiles; none without a far view past
+        // the inner edge.
         let mut near = Vec::new();
         ring_tiles(cx, cz, inner, 64.0 * 16.0, &mut near);
         assert!(near.len() < tiles.len());
