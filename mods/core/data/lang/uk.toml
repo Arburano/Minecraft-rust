@@ -1,0 +1,8 @@
+# Menu strings, Ukrainian (T1-40). Same keys as en.toml.
+"menu.singleplayer" = "Одиночна гра"
+"menu.multiplayer" = "Гра по мережі"
+"menu.settings" = "Налаштування"
+"menu.quit" = "Вийти"
+"pause.back_to_game" = "Повернутися до гри"
+"pause.save_and_quit" = "Зберегти й вийти в меню"
+"settings.language" = "Мова"

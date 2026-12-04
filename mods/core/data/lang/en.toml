@@ -1,0 +1,9 @@
+# Menu strings, English (T1-40). Keys are dotted ids; the client falls back
+# to this table for keys another language lacks. Ukrainian: uk.toml.
+"menu.singleplayer" = "Singleplayer"
+"menu.multiplayer" = "Multiplayer"
+"menu.settings" = "Settings"
+"menu.quit" = "Quit"
+"pause.back_to_game" = "Back to game"
+"pause.save_and_quit" = "Save and quit to title"
+"settings.language" = "Language"
