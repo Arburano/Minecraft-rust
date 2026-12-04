@@ -323,6 +323,28 @@ impl App {
             selected.candidate.backend,
             TerrainPath::default_for(selected.adapter.get_downlevel_capabilities().flags)
         );
+        // Why another GPU was not used (T1-32): it failed, or it cannot
+        // show this window.
+        for f in &selected.failed {
+            self.menu.gpu_line += &format!(
+                "\nnot used: {} ({:?}): {}",
+                f.candidate.name, f.candidate.backend, f.error
+            );
+        }
+        for c in &selected.no_surface {
+            self.menu.gpu_line += &format!(
+                "\nnot used: {} ({:?}): cannot show the window",
+                c.name, c.backend
+            );
+        }
+        self.menu.gpu_names.clear();
+        for c in selected.candidates.iter().chain(&selected.no_surface) {
+            if c.device != render::selection::DeviceKind::Cpu
+                && !self.menu.gpu_names.contains(&c.name)
+            {
+                self.menu.gpu_names.push(c.name.clone());
+            }
+        }
         let egui = egui_wgpu::Renderer::new(
             &selected.device,
             config.format,

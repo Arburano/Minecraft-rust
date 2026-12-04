@@ -167,11 +167,13 @@ fn device_rank(device: DeviceKind, power: PowerPreference) -> u8 {
 /// Ordered attempt list: indices into `candidates`, best first. The caller
 /// tries to create a device on each in turn and keeps the first that works.
 ///
-/// Order: backends by the user's choice, then `backend_order(os)`, then any
-/// other backend that enumerated adapters; inside a backend, adapters matching
-/// the user's name first, then by GPU class, then by name (stable, never by
-/// enumeration index). Software adapters come after every hardware adapter of
-/// every backend.
+/// Order: adapters matching the user's name first; then the user's backend,
+/// if one was chosen; then by GPU class (T1-32: before the backend order, so
+/// a discrete GPU seen only through DX12 wins over an integrated one that
+/// Vulkan lists alone, as behind the AMD switchable-graphics layer); then
+/// backends by `backend_order(os)`, then any other backend that enumerated
+/// adapters; then by name (stable, never by enumeration index). Software
+/// adapters come after every hardware adapter of every backend.
 #[must_use]
 pub fn attempt_order(
     candidates: &[AdapterCandidate],
@@ -200,18 +202,21 @@ pub fn attempt_order(
         let (ca, cb) = (&candidates[a], &candidates[b]);
         let software = |c: &AdapterCandidate| c.device == DeviceKind::Cpu;
         let backend_pos = |c: &AdapterCandidate| backends.iter().position(|&x| x == c.backend);
+        let user_backend = |c: &AdapterCandidate| preference.backend != Some(c.backend);
         (
             software(ca),
             name_rank(ca),
-            backend_pos(ca),
+            user_backend(ca),
             device_rank(ca.device, preference.power),
+            backend_pos(ca),
             &ca.name,
         )
             .cmp(&(
                 software(cb),
                 name_rank(cb),
-                backend_pos(cb),
+                user_backend(cb),
                 device_rank(cb.device, preference.power),
+                backend_pos(cb),
                 &cb.name,
             ))
     });
@@ -261,6 +266,10 @@ pub struct SelectedDevice {
     pub candidate: AdapterCandidate,
     /// Attempts that failed before this one.
     pub failed: Vec<FailedAttempt>,
+    /// Every adapter that was considered, best first (the settings list).
+    pub candidates: Vec<AdapterCandidate>,
+    /// Adapters that cannot present to the window (not considered).
+    pub no_surface: Vec<AdapterCandidate>,
 }
 
 /// Enumerates every backend of this OS (plus the user's), orders the adapters
@@ -279,8 +288,10 @@ pub fn select_device(
     }
     let mut adapters: Vec<(wgpu::Adapter, AdapterCandidate)> =
         backends.into_iter().flat_map(enumerate).collect();
+    let no_surface: Vec<AdapterCandidate> = Vec::new();
     let candidates: Vec<AdapterCandidate> = adapters.iter().map(|(_, c)| c.clone()).collect();
     let order = attempt_order(&candidates, preference, os);
+    let candidates: Vec<AdapterCandidate> = order.iter().map(|&i| candidates[i].clone()).collect();
     let mut slots: Vec<Option<(wgpu::Adapter, AdapterCandidate)>> =
         adapters.drain(..).map(Some).collect();
     let mut failed = Vec::new();
@@ -296,6 +307,8 @@ pub fn select_device(
                     queue,
                     candidate,
                     failed,
+                    candidates: candidates.clone(),
+                    no_surface: no_surface.clone(),
                 });
             }
             Err(e) => failed.push(FailedAttempt {
@@ -317,10 +330,10 @@ pub fn select_for_surface(
     descriptor: &wgpu::DeviceDescriptor<'_>,
 ) -> Result<SelectedDevice, Vec<FailedAttempt>> {
     let os = OsFamily::current();
+    let mut no_surface: Vec<AdapterCandidate> = Vec::new();
     let mut adapters: Vec<(wgpu::Adapter, AdapterCandidate)> =
         pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
             .into_iter()
-            .filter(|a| a.is_surface_supported(surface))
             .filter_map(|adapter| {
                 let info = adapter.get_info();
                 let backend = match info.backend {
@@ -336,11 +349,16 @@ pub fn select_for_surface(
                     device: info.device_type.into(),
                     path: select_path(adapter.get_downlevel_capabilities().flags),
                 };
+                if !adapter.is_surface_supported(surface) {
+                    no_surface.push(candidate);
+                    return None;
+                }
                 Some((adapter, candidate))
             })
             .collect();
     let candidates: Vec<AdapterCandidate> = adapters.iter().map(|(_, c)| c.clone()).collect();
     let order = attempt_order(&candidates, preference, os);
+    let candidates: Vec<AdapterCandidate> = order.iter().map(|&i| candidates[i].clone()).collect();
     let mut slots: Vec<Option<(wgpu::Adapter, AdapterCandidate)>> =
         adapters.drain(..).map(Some).collect();
     let mut failed = Vec::new();
@@ -356,6 +374,8 @@ pub fn select_for_surface(
                     queue,
                     candidate,
                     failed,
+                    candidates: candidates.clone(),
+                    no_surface: no_surface.clone(),
                 });
             }
             Err(e) => failed.push(FailedAttempt {
@@ -485,6 +505,44 @@ mod tests {
             .map(|&i| cands[i].device)
             .collect();
         assert_eq!(tail, vec![DeviceKind::Cpu, DeviceKind::Cpu]);
+    }
+
+    /// T1-32, the owner's report: Vulkan lists only the integrated GPU (the
+    /// AMD switchable-graphics layer), DX12 lists both. The discrete one must
+    /// still come first, unless the user asks for Vulkan or the integrated GPU.
+    #[test]
+    fn a_discrete_gpu_beats_an_integrated_one_on_an_earlier_backend() {
+        let mut cands = laptop(false);
+        cands.push(c(
+            BackendKind::Vulkan,
+            "AMD Radeon(TM) RX Vega 10 Graphics",
+            DeviceKind::Integrated,
+        ));
+        let order = attempt_order(&cands, &GpuPreference::default(), OsFamily::Windows);
+        assert_eq!(
+            names(&cands, &order)[..3],
+            [
+                "Dx12:NVIDIA GeForce GTX 1660 Ti",
+                "Vulkan:AMD Radeon(TM) RX Vega 10 Graphics",
+                "Dx12:AMD Radeon(TM) RX Vega 10 Graphics",
+            ]
+        );
+        let vulkan = GpuPreference {
+            backend: Some(BackendKind::Vulkan),
+            ..GpuPreference::default()
+        };
+        let order = attempt_order(&cands, &vulkan, OsFamily::Windows);
+        assert_eq!(
+            cands[order[0]].backend,
+            BackendKind::Vulkan,
+            "the user's API first"
+        );
+        let low = GpuPreference {
+            power: PowerPreference::LowPower,
+            ..GpuPreference::default()
+        };
+        let order = attempt_order(&cands, &low, OsFamily::Windows);
+        assert_eq!(cands[order[0]].device, DeviceKind::Integrated);
     }
 
     #[test]

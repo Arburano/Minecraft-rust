@@ -37,6 +37,11 @@ pub struct WorldView {
     far: render::far::LodRenderer,
     /// Whether the far pass draws this frame.
     far_on: bool,
+    /// The far renderer's ready mask needs rebuilding (T1-32).
+    mask_dirty: bool,
+    mask_center: Option<(i32, i32)>,
+    /// Mesh chunks per mesh column (scratch for the mask).
+    mesh_columns: HashMap<(i32, i32), i32>,
     upload_errors: u32,
     /// The camera of the last `prepare` (render graphs need it).
     last_camera: Option<CameraParams>,
@@ -117,6 +122,9 @@ impl WorldView {
             prepare_cost: PrepareCost::default(),
             far: render::far::LodRenderer::new(device, format),
             far_on: false,
+            mask_dirty: true,
+            mask_center: None,
+            mesh_columns: HashMap::new(),
             upload_errors: 0,
             last_camera: None,
         }
@@ -145,6 +153,9 @@ impl WorldView {
         let t1 = Instant::now();
         cost.batch_time = t1 - t0;
         cost.removed_sections = removed.len() as u32;
+        if cost.batches > 0 || !removed.is_empty() {
+            self.mask_dirty = true;
+        }
         cost.light_sections = pending_light.len() as u32;
         // Free unloaded sections' bricks before new light takes slots.
         for sp in removed {
@@ -300,6 +311,35 @@ impl WorldView {
         self.far_on
     }
 
+    /// Tells the far renderer which columns the terrain draws (all their
+    /// mesh chunks are ready), when the meshes or the player's column
+    /// changed (T1-32).
+    fn update_ready_mask(&mut self, queue: &wgpu::Queue, session: &Session) {
+        let p = session.player().pos;
+        let center = ((p.x / 16.0).floor() as i32, (p.z / 16.0).floor() as i32);
+        if !self.mask_dirty && self.mask_center == Some(center) {
+            return;
+        }
+        self.mask_dirty = false;
+        self.mask_center = Some(center);
+        let b = session.map().bounds();
+        let levels = (b.min_section_y + b.section_count as i32 - 1).div_euclid(2)
+            - b.min_section_y.div_euclid(2)
+            + 1;
+        self.mesh_columns.clear();
+        for m in session.loader().meshes().keys() {
+            *self.mesh_columns.entry((m.x, m.z)).or_insert(0) += 1;
+        }
+        let ready = self
+            .mesh_columns
+            .iter()
+            .filter(|&(_, &n)| n >= levels)
+            .flat_map(|(&(mx, mz), _)| {
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, k)| (mx * 2 + i, mz * 2 + k))
+            });
+        self.far.set_ready(queue, Some(center), ready);
+    }
+
     /// Culls and prepares a frame; returns the camera used.
     pub fn prepare(
         &mut self,
@@ -321,13 +361,12 @@ impl WorldView {
         self.far_on = lod_far > far;
         let fog = if self.far_on {
             let fog = (lod_far * 0.6, lod_far);
-            // LOD starts at the render distance, so the near plane can sit
-            // well inside it (0.4: off-axis points are nearer in depth): at
-            // 1024 chunks (16 km) a near plane of 2 left the depth buffer
-            // too coarse.
-            let near = (far * 0.4).max(2.0);
-            let lod_proj = perspective(fov_degrees.to_radians(), aspect, near, lod_far + 256.0)
+            // Reversed depth (near and far swapped): precise from 1 block
+            // to 16 km, so the LOD can stand in for columns right next to
+            // the player that are not ready yet (T1-32).
+            let lod_proj = perspective(fov_degrees.to_radians(), aspect, lod_far + 256.0, 1.0)
                 * look_to(eye, dir, Vec3::Y);
+            self.update_ready_mask(queue, session);
             self.far.prepare(queue, lod_proj, eye, fog, SKY);
             fog
         } else {

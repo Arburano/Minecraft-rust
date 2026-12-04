@@ -91,10 +91,13 @@ pub struct LoadConfig {
     pub radius: i32,
     /// Columns are unloaded (and their jobs cancelled) beyond `radius + margin`.
     pub unload_margin: i32,
-    /// Main-thread time per tick for applying finished results.
+    /// Main-thread time per tick for applying finished results, at 60 ticks
+    /// a second; slower ticks get proportionally more, up to 4× (T1-32), so
+    /// loading does not slow down with the frame rate.
     pub apply_budget: Duration,
-    /// Main-thread time per tick in total; job submission (which copies the
-    /// job inputs) stops when it is used up and continues next tick.
+    /// Main-thread time per tick in total, scaled like `apply_budget`; job
+    /// submission (which copies the job inputs) stops when it is used up and
+    /// continues next tick.
     pub tick_budget: Duration,
     /// Jobs in flight at most (bounds queued work and main-thread copying).
     pub max_in_flight: usize,
@@ -204,6 +207,17 @@ pub struct Loader {
     finished: VecDeque<JobOutput>,
     stats: LoadStats,
     cost: LoaderCost,
+    /// When the last tick started, and this tick's budget scale.
+    last_tick: Option<Instant>,
+    budget_scale: f64,
+}
+
+/// How much of the per-tick budgets a tick gets, from the time since the
+/// last tick: 1 at 60 ticks a second or faster, proportionally more for
+/// slower ticks, at most 4 (15 FPS; a longer pause gets no more).
+#[must_use]
+pub fn budget_scale(since_last: Option<Duration>) -> f64 {
+    since_last.map_or(1.0, |dt| (dt.as_secs_f64() * 60.0).clamp(1.0, 4.0))
 }
 
 impl Loader {
@@ -229,6 +243,8 @@ impl Loader {
             finished: VecDeque::new(),
             stats: LoadStats::default(),
             cost: LoaderCost::default(),
+            last_tick: None,
+            budget_scale: 1.0,
         }
     }
 
@@ -415,6 +431,8 @@ impl Loader {
         mut source: Option<&mut dyn FnMut(ColumnPos) -> Option<Column>>,
     ) {
         let start = Instant::now();
+        self.budget_scale = budget_scale(self.last_tick.map(|t| start - t));
+        self.last_tick = Some(start);
         self.cost = LoaderCost::default();
         let center = viewer.column();
         // Columns within the radius become ready: their mesh chunks need light
@@ -502,7 +520,7 @@ impl Loader {
             self.apply(out, map, light, &inside, keep);
             self.stats.applied += 1;
             self.cost.applied += 1;
-            if apply_start.elapsed() >= self.config.apply_budget {
+            if apply_start.elapsed() >= self.config.apply_budget.mul_f64(self.budget_scale) {
                 break;
             }
         }
@@ -666,7 +684,7 @@ impl Loader {
         let submit_start = Instant::now();
         for (score, target) in candidates {
             if self.in_flight.len() >= self.config.max_in_flight
-                || tick_start.elapsed() >= self.config.tick_budget
+                || tick_start.elapsed() >= self.config.tick_budget.mul_f64(self.budget_scale)
             {
                 break;
             }
@@ -785,6 +803,15 @@ fn neighbors(c: ColumnPos) -> impl Iterator<Item = ColumnPos> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slower_frames_get_proportionally_more_budget() {
+        let ms = |m: u64| Some(Duration::from_millis(m));
+        assert_eq!(budget_scale(None), 1.0);
+        assert_eq!(budget_scale(ms(7)), 1.0, "fast frames keep the base");
+        assert!((budget_scale(ms(33)) - 1.98).abs() < 1e-9, "30 FPS: twice");
+        assert_eq!(budget_scale(ms(500)), 4.0, "a pause gets no more than 4x");
+    }
 
     #[test]
     fn nearer_first_and_ahead_before_behind() {

@@ -65,6 +65,8 @@ pub struct Menu {
     pub message: Option<String>,
     /// GPU line for the settings and about screens.
     pub gpu_line: String,
+    /// GPUs found at startup, for the settings' GPU list (T1-32).
+    pub gpu_names: Vec<String>,
     packs_root: PathBuf,
     shader_cache: Option<(String, Result<ShaderPack, String>)>,
     /// The settings screen was opened from the pause screen.
@@ -186,6 +188,7 @@ impl Menu {
             confirm_delete: None,
             message: None,
             gpu_line: String::new(),
+            gpu_names: Vec::new(),
             direct: String::new(),
             add_name: String::new(),
             add_address: String::new(),
@@ -724,11 +727,15 @@ impl Menu {
             );
         });
         ui.horizontal(|ui| {
-            ui.label("GPU name contains");
-            let mut name = d.gpu.adapter_name.clone().unwrap_or_default();
-            if ui.text_edit_singleline(&mut name).changed() {
-                d.gpu.adapter_name = (!name.trim().is_empty()).then(|| name.trim().to_owned());
-            }
+            ui.label("GPU");
+            egui::ComboBox::from_id_salt("gpu name")
+                .selected_text(d.gpu.adapter_name.as_deref().unwrap_or("Automatic"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.gpu.adapter_name, None, "Automatic");
+                    for n in &self.gpu_names {
+                        ui.selectable_value(&mut d.gpu.adapter_name, Some(n.clone()), n);
+                    }
+                });
         });
         ui.small(&self.gpu_line);
     }

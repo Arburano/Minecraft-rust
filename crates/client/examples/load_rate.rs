@@ -9,6 +9,8 @@
 //! the radius are not ready, at worst and at the end.
 //!
 //! `cargo run --release -p client --example load_rate -- [radius] [threads] [build] [fly speed]`
+//! (`FPS=n` sets the simulated frame rate, default 60: the loader works a
+//! budget per frame, so loading follows the frame rate.)
 
 use std::time::{Duration, Instant};
 
@@ -71,7 +73,7 @@ fn main() {
                 break;
             }
         }
-        std::thread::sleep(Duration::from_micros(16_667).saturating_sub(f.elapsed()));
+        std::thread::sleep(frame_time().saturating_sub(f.elapsed()));
     }
     if let (Some(_), Some(speed)) = (done, fly) {
         fly_phase(&mut s, radius, speed);
@@ -169,7 +171,7 @@ fn fly_phase(s: &mut Session, radius: i32, speed: f64) {
                 not_ready(s, radius / 2),
             );
         }
-        std::thread::sleep(Duration::from_micros(16_667).saturating_sub(f.elapsed()));
+        std::thread::sleep(frame_time().saturating_sub(f.elapsed()));
     }
     let to = s.player().pos;
     let dist = (to.x - from.x).hypot(to.z - from.z);
@@ -178,4 +180,13 @@ fn fly_phase(s: &mut Session, radius: i32, speed: f64) {
         dist / 20.0,
         radius / 2
     );
+}
+
+/// The simulated frame: `FPS` (default 60).
+fn frame_time() -> Duration {
+    let fps: f64 = std::env::var("FPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60.0);
+    Duration::from_secs_f64(1.0 / fps.max(1.0))
 }

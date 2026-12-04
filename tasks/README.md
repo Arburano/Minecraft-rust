@@ -86,6 +86,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-29](stage-1/T1-29-pause-menu-and-render-distance-slider.md) | Pause menu and render distance slider | T1-13, T1-28 | agent (cloud) | done |
 | [T1-30](stage-1/T1-30-live-render-distance-and-settings-screen.md) | Live render distance and the new settings screen | T1-29, T1-28 | agent (cloud) | done |
 | [T1-31](stage-1/T1-31-far-view-1024-and-loading.md) | Far view to 1024 chunks, LOD under shader packs, frame cap, faster initial light | T1-30, T1-28, T1-16 | agent (cloud) | done |
+| [T1-32](stage-1/T1-32-lod-under-loading-columns-and-gpu-choice.md) | LOD under loading columns, frame-rate-independent loading, GPU choice | T1-31 | agent (cloud) | done |
 
 ### Stage 1: order and parallel work
 

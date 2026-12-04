@@ -37,7 +37,7 @@ For a 64-chunk target, LOD0–LOD3 are enough. Beyond that is optional on High/U
 The voxel rings above are kept for a later step (LOD of the real, edited world). To see 256 chunks (4,096 blocks) now, far terrain is drawn from **height tiles**:
 
 - A tile is 32 × 32 samples of the land's **surface height and top block**. Level `n` (1–5) samples every `2^(n+1)` blocks: 4, 8, 16, 32, 64, so a tile covers 128, 256, 512, 1,024 or 2,048 blocks.
-- **Rings:** level 1 covers from the full-data distance `D0` to `2·D0`, and level `n` covers to `2^n·D0`, up to the LOD distance. A tile belongs to a level if its square reaches into that level's ring. Every ring has about `3π·(D0/4)²` samples, so going from 64 to 256 chunks adds two cheap rings.
+- **Rings:** level 1 covers from the player to `2·D0` (`D0`: the full-data distance; under the full-data area too since T1-32), and level `n` covers from `2^(n-1)·D0` to `2^n·D0`, up to the LOD distance. A tile belongs to a level if its square reaches into that level's ring. Every ring has about `3π·(D0/4)²` samples, so going from 64 to 256 chunks adds two cheap rings.
 - **Source (ADR-0011):** the server samples the generator's 2D pass (`GenContext::surface` plus the beach and sea rules), so LOD matches the full terrain (rivers, mountains, biomes). The client never has the seed. Not yet: edits and structures (trees) are not in the tiles.
 - **Protocol:** the client asks for tiles (`LodRequest`, nearest first, a few dozen in flight), and the server sends each as a `ChunkStream::Lod` stream (heights and top blocks, zstd).
 - **Client:**
@@ -64,7 +64,8 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
   - the debug overlay counts tiles.
 - **Render (`render::far::LodRenderer`):**
   - one vertex buffer per tile, culled by frustum;
-  - its own projection (near = 0.4 × the render distance in blocks, at least 2; far = far view + 256) and depth buffer: at 1024 chunks (16 km) a near plane of 2 left the depth buffer too coarse;
+  - its own projection and depth buffer, with reversed depth since T1-32 (near 1, far = far view + 256, `Greater`, cleared to 0): precise from 1 block to 16 km, so tiles can be drawn right next to the player (T1-31 had moved the near plane out to 0.4 × the render distance instead);
+  - a ready mask (T1-32): an `R8Uint` 128 × 128 toroidal texture of the columns whose mesh chunks are all ready, around the player's column; the LOD discards fragments over those columns. So a column changes from LOD to real terrain only when the terrain can be drawn, and nothing is empty in between (before, tiles inside the render distance were dropped while the columns were still loading, which showed the sky). Rebuilt when meshes change or the player enters another column (`WorldView::update_ready_mask`);
   - the pass clears the target, and the terrain pass loads it;
   - under a version 2 shader pack (T1-31) the graph clears its own targets, so the LOD is drawn after it into the output, only where the graph's scene depth is still 1.0 (`LodRenderer::render_behind`, `GraphRenderer::depth_view`). It is not tone-mapped or jittered by the pack.
 

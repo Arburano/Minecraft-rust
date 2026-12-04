@@ -1,8 +1,10 @@
 //! Far LOD drawing (T1-28, `docs/architecture/lod.md`): height-tile meshes
 //! in a pass of their own, before the terrain, with their own projection
-//! (out to the far view distance) and their own depth buffer. The terrain
-//! pass then draws over the picture: full data is always nearer, so the
-//! painter's order is right and the terrain keeps its depth precision.
+//! (out to the far view distance, reversed depth for precision from 1 block
+//! to 16 km) and their own depth buffer. The terrain pass then draws over
+//! the picture. Tiles also lie under the full-data area (T1-32): a mask of
+//! the columns whose real meshes are ready hides the LOD there, so a column
+//! switches from LOD to terrain only when the terrain can be drawn.
 
 use std::collections::HashMap;
 
@@ -16,6 +18,10 @@ use crate::terrain::culling::Frustum;
 /// Depth format of the far pass.
 const FAR_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Edge of the ready-columns mask, in columns (toroidal; it must exceed the
+/// full-data area's width, at most 2 · 32 + 5).
+pub const READY_MASK: usize = 128;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FarUniform {
@@ -24,6 +30,8 @@ struct FarUniform {
     // x fog start, y fog end (blocks)
     fog: [f32; 4],
     sky: [f32; 4],
+    // x, z: the mask's center column; w: 1 when the mask is in use
+    ready: [i32; 4],
 }
 
 const SHADER: &str = "
@@ -32,8 +40,11 @@ struct FarUniform {
     eye: vec4<f32>,
     fog: vec4<f32>,
     sky: vec4<f32>,
+    ready: vec4<i32>,
 }
 @group(0) @binding(0) var<uniform> u: FarUniform;
+// 1 where the column's real terrain is drawn (T1-32).
+@group(0) @binding(1) var ready_mask: texture_2d<u32>;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -52,6 +63,18 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> Out {
 }
 
 fn shade(in: Out) -> vec4<f32> {
+    if u.ready.w != 0 {
+        let c = vec2<i32>(floor(in.world.xz / 16.0));
+        let off = c - u.ready.xy;
+        // READY_MASK and half of it.
+        if all(abs(off) < vec2<i32>(64)) {
+            let n = 128;
+            let t = ((c % n) + n) % n;
+            if textureLoad(ready_mask, t, 0).r != 0u {
+                discard;
+            }
+        }
+    }
     let d = distance(in.world.xz, u.eye.xz);
     let f = clamp((d - u.fog.x) / max(u.fog.y - u.fog.x, 1.0), 0.0, 1.0);
     return vec4<f32>(mix(in.color, u.sky.rgb, f * f), 1.0);
@@ -90,6 +113,9 @@ pub struct LodRenderer {
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
     depth: Option<(wgpu::TextureView, u32, u32)>,
+    mask: wgpu::Texture,
+    mask_bytes: Vec<u8>,
+    ready: [i32; 4],
     tiles: HashMap<TileKey, GpuTile>,
     visible: Vec<TileKey>,
 }
@@ -104,16 +130,28 @@ impl LodRenderer {
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("far lod"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("far lod camera"),
@@ -121,13 +159,34 @@ impl LodRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mask = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("far lod ready mask"),
+            size: wgpu::Extent3d {
+                width: READY_MASK as u32,
+                height: READY_MASK as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mask_view = mask.create_view(&Default::default());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("far lod"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&mask_view),
+                },
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("far lod"),
@@ -174,7 +233,8 @@ impl LodRenderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: FAR_DEPTH,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    // Reversed depth: 1 at the near plane, 0 far away.
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -202,6 +262,9 @@ impl LodRenderer {
             uniform,
             bind,
             depth: None,
+            mask,
+            mask_bytes: vec![0; READY_MASK * READY_MASK],
+            ready: [0; 4],
             tiles: HashMap::new(),
             visible: Vec::new(),
         }
@@ -251,8 +314,52 @@ impl LodRenderer {
         self.tiles.len()
     }
 
+    /// The columns whose real terrain is drawn, around `center` (column
+    /// coordinates; those farther than half the mask are ignored): the LOD
+    /// is hidden there. `None` shows the LOD everywhere.
+    pub fn set_ready(
+        &mut self,
+        queue: &wgpu::Queue,
+        center: Option<(i32, i32)>,
+        ready: impl IntoIterator<Item = (i32, i32)>,
+    ) {
+        let Some((cx, cz)) = center else {
+            self.ready = [0; 4];
+            return;
+        };
+        let (n, half) = (READY_MASK as i32, READY_MASK as i32 / 2);
+        self.mask_bytes.fill(0);
+        for (x, z) in ready {
+            if (x - cx).abs() < half && (z - cz).abs() < half {
+                let i = z.rem_euclid(n) as usize * READY_MASK + x.rem_euclid(n) as usize;
+                self.mask_bytes[i] = 1;
+            }
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.mask,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.mask_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(READY_MASK as u32),
+                rows_per_image: Some(READY_MASK as u32),
+            },
+            wgpu::Extent3d {
+                width: READY_MASK as u32,
+                height: READY_MASK as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.ready = [cx, cz, 0, 1];
+    }
+
     /// Camera, fog and culling for this frame: `view_proj` must reach the
-    /// far view distance.
+    /// far view distance, with reversed depth (near plane at 1, see
+    /// [`crate::terrain::camera::perspective`] with near and far swapped).
     pub fn prepare(
         &mut self,
         queue: &wgpu::Queue,
@@ -266,6 +373,7 @@ impl LodRenderer {
             eye: [eye.x, eye.y, eye.z, 0.0],
             fog: [fog.0, fog.1, 0.0, 0.0],
             sky: [sky[0], sky[1], sky[2], 1.0],
+            ready: self.ready,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(view_proj);
@@ -361,7 +469,7 @@ impl LodRenderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
@@ -396,5 +504,12 @@ mod tests {
         )
         .validate(&module)
         .expect("valid");
+    }
+
+    #[test]
+    fn the_shader_uses_the_mask_size() {
+        let n = super::READY_MASK;
+        assert!(super::SHADER.contains(&format!("let n = {n};")));
+        assert!(super::SHADER.contains(&format!("vec2<i32>({})", n / 2)));
     }
 }
