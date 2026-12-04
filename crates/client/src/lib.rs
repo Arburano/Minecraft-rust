@@ -4,6 +4,7 @@
 //! Spec: `docs/architecture/client-menu-and-updater.md`.
 
 pub mod bots;
+pub mod digging;
 pub mod edit;
 pub mod embedded;
 pub mod far;

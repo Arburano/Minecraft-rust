@@ -258,6 +258,8 @@ pub struct Session {
     /// cone's half angle.
     zoom_levels: u8,
     zoom_half_angle: f64,
+    /// Hold to dig (T1-38).
+    digging: crate::digging::Digging,
 }
 
 impl Session {
@@ -461,6 +463,7 @@ impl Session {
             far: crate::far::FarView::new(radius),
             zoom_levels: 0,
             zoom_half_angle: 0.0,
+            digging: crate::digging::Digging::new(),
         };
         session.request_view();
         Ok(session)
@@ -1205,6 +1208,30 @@ impl Session {
             self.predicted(hit.block, old, None);
         }
         done
+    }
+
+    /// Hold to dig (T1-38): advances digging by `dt` seconds with the dig
+    /// button `held`, and breaks the target once its break time has passed
+    /// (`crate::digging`). Returns whether a block broke this call.
+    pub fn dig_tick(&mut self, dt: f32, held: bool) -> bool {
+        let target = if held {
+            self.target().and_then(|hit| {
+                let state = self.map.get_block(hit.block)?;
+                Some((hit.block, self.registry.hardness(state)))
+            })
+        } else {
+            None
+        };
+        match self.digging.tick(dt, held, target) {
+            crate::digging::DigStep::Break => self.dig(),
+            _ => false,
+        }
+    }
+
+    /// The block being dug and its crack stage 0..=9, for the renderer.
+    #[must_use]
+    pub fn crack(&self) -> Option<(BlockPos, u8)> {
+        self.digging.crack_stage()
     }
 
     /// Sends a predicted edit to the server (single-player: nothing to do).

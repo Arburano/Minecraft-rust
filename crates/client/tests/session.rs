@@ -314,3 +314,41 @@ fn update_reports_where_its_time_went() {
     s.close().expect("close");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn holding_the_dig_button_breaks_the_block_after_its_break_time() {
+    let root = std::env::temp_dir().join(format!("client-dig-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = worlds::create(&root, "Dig world", 7).expect("create");
+    let mut s = Session::open(&dir, config()).expect("open");
+    run(&mut s, PlayerInput::default(), |s, _| s.is_playing());
+    s.look(0.0, -1.5);
+    let hit = s.target().expect("looking at the ground");
+    let state = s.map().get_block(hit.block).expect("a block");
+    let time = client::digging::break_time(s.registry().hardness(state));
+    assert!(time > 0.1, "the ground should take time to dig ({time} s)");
+
+    // Simulated frames of 1/60 s: the block breaks within a frame of its
+    // break time, and the cracks advance on the way.
+    let dt = 1.0 / 60.0;
+    let mut held = 0.0f32;
+    let mut last_stage = 0u8;
+    while !s.dig_tick(dt, true) {
+        held += dt;
+        assert!(held <= time + 2.0 * dt, "not broken after {held} s");
+        if let Some((pos, stage)) = s.crack() {
+            assert_eq!(pos, hit.block);
+            assert!(stage >= last_stage);
+            last_stage = stage;
+        }
+    }
+    assert!(held >= time - 2.0 * dt, "broke after {held} s of {time} s");
+    assert_eq!(last_stage, 9);
+    assert_ne!(s.map().get_block(hit.block), Some(state));
+    // Releasing the button clears the cracks.
+    s.dig_tick(dt, false);
+    assert_eq!(s.crack(), None);
+
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}

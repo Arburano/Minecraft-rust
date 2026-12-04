@@ -124,6 +124,8 @@ struct Keys {
     toggle_fly: bool,
     /// Alt held: the zoom (T1-33).
     zoom: bool,
+    /// The dig button held (T1-38).
+    dig: bool,
 }
 
 /// The magnification Alt zooms to by default, and its range (T1-33).
@@ -803,6 +805,9 @@ impl App {
                 game.playing_since = Some(Instant::now());
             }
             if !game.paused {
+                // Hold to dig (T1-38): per frame, so the break time does
+                // not depend on the tick rate.
+                game.session.dig_tick(dt.as_secs_f32(), game.keys.dig);
                 let t = Instant::now();
                 game.acc = (game.acc + dt).min(TICK * 5);
                 while game.acc >= TICK {
@@ -1484,7 +1489,8 @@ impl ApplicationHandler for App {
                 if let Some(g) = &mut self.game {
                     match button {
                         MouseButton::Left => {
-                            g.session.dig();
+                            // Hold to dig (T1-38): the frame loop digs.
+                            g.keys.dig = true;
                         }
                         MouseButton::Right => {
                             if let Some(&(id, _)) = g.hotbar.get(g.selected) {
@@ -1493,6 +1499,15 @@ impl ApplicationHandler for App {
                         }
                         _ => {}
                     }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(g) = &mut self.game {
+                    g.keys.dig = false;
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.playing() => {
