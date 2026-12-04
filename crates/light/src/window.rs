@@ -67,6 +67,12 @@ pub(crate) struct LightWindow {
     /// Sections whose light changed since the last export (`(cz * SIDE + cx)
     /// * sections + sy`).
     touched: Vec<bool>,
+    /// Per section (same index as `touched`), the local indices (YZX) of the
+    /// cells whose light may have changed since the last export, with
+    /// repeats; capped at [`FULL_REPACK`] entries (T1-35).
+    cells: Vec<Vec<u16>>,
+    /// The sections with a non-empty `cells` list or a full repack due.
+    dirty: Vec<u32>,
     ids: Box<[BlockStateId; SECTION_VOLUME]>,
 }
 
@@ -89,6 +95,8 @@ impl LightWindow {
             dec: Vec::new(),
             seen: [None; SIDE * SIDE],
             touched: vec![false; SIDE * SIDE * sections],
+            cells: vec![Vec::new(); SIDE * SIDE * sections],
+            dirty: Vec::new(),
             ids: Box::new([BlockStateId::AIR; SECTION_VOLUME]),
         };
         // Above the world: open sky, frozen (as the air above the world in a
@@ -330,7 +338,13 @@ impl LightWindow {
             &mut self.sky
         };
         propagate_decrease::<PW>(channel, &mut self.inc, &mut self.dec);
-        mark(&mut self.touched, self.sections, &self.dec);
+        mark(
+            &mut self.touched,
+            &mut self.cells,
+            &mut self.dirty,
+            self.sections,
+            &self.dec,
+        );
         self.dec.clear();
         self.inc.push(changed as u32);
         for off in neighbors::<PW>() {
@@ -343,40 +357,108 @@ impl LightWindow {
             }
         }
         propagate_increase::<PW>(channel, &self.opacity, &mut self.inc);
-        mark(&mut self.touched, self.sections, &self.inc);
+        mark(
+            &mut self.touched,
+            &mut self.cells,
+            &mut self.dirty,
+            self.sections,
+            &self.inc,
+        );
         self.inc.clear();
     }
 
     /// Stores the light of every section changed since the last export and
     /// takes the new versions of the window's columns as its own.
+    ///
+    /// A section with few changed cells is updated in place, cell by cell
+    /// (T1-35: a torch changes a few hundred cells per section, and packing
+    /// all 4,096 of every touched section was most of the edit's cost); one
+    /// with many, or not stored yet, is packed whole as in
+    /// [`Self::export_full`]. Either way the stored section ends in its most
+    /// compact form, as [`Nibbles::from_levels`] gives.
     pub(crate) fn export(&mut self, light: &mut WorldLight) {
         let s = SECTION_SIZE as usize;
         let min_sy = self.min_y.div_euclid(SECTION_SIZE);
-        let (mut bl, mut sl) = ([0u8; SECTION_VOLUME], [0u8; SECTION_VOLUME]);
+        let mut dirty = std::mem::take(&mut self.dirty);
+        for &t in &dirty {
+            let t = t as usize;
+            self.touched[t] = false;
+            let (k, sy) = (t / self.sections, t % self.sections);
+            let (x0, z0, y0) = ((k % SIDE) * s, (k / SIDE) * s, sy * s);
+            let c = self.column(k);
+            let sp = SectionPos {
+                x: c.x,
+                y: min_sy + sy as i32,
+                z: c.z,
+            };
+            let mut cells = std::mem::take(&mut self.cells[t]);
+            let stored = if cells.len() < FULL_REPACK {
+                light.section_mut(sp)
+            } else {
+                None
+            };
+            if let Some(l) = stored {
+                for &j in cells.iter() {
+                    let j = usize::from(j);
+                    let i = padded(x0 + j % s, y0 + j / (s * s), z0 + j / s % s);
+                    l.block.set(j, self.block.light[i]);
+                    l.sky.set(j, self.sky.light[i]);
+                }
+                l.block.compact();
+                l.sky.compact();
+            } else {
+                light.insert(sp, self.pack(x0, y0, z0));
+            }
+            cells.clear();
+            self.cells[t] = cells;
+        }
+        dirty.clear();
+        self.dirty = dirty;
+        self.take_versions(light);
+    }
+
+    /// The reference for [`Self::export`]: packs all 4,096 cells of every
+    /// changed section.
+    #[cfg(test)]
+    pub(crate) fn export_full(&mut self, light: &mut WorldLight) {
+        let s = SECTION_SIZE as usize;
+        let min_sy = self.min_y.div_euclid(SECTION_SIZE);
+        for &t in &self.dirty {
+            self.cells[t as usize].clear();
+        }
+        self.dirty.clear();
         for t in 0..self.touched.len() {
             if !std::mem::take(&mut self.touched[t]) {
                 continue;
             }
             let (k, sy) = (t / self.sections, t % self.sections);
-            let (x0, z0, y0) = ((k % SIDE) * s, (k / SIDE) * s, sy * s);
-            for (j, (b, k2)) in bl.iter_mut().zip(sl.iter_mut()).enumerate() {
-                let i = padded(x0 + j % s, y0 + j / (s * s), z0 + j / s % s);
-                *b = self.block.light[i];
-                *k2 = self.sky.light[i];
-            }
             let c = self.column(k);
-            light.insert(
-                SectionPos {
-                    x: c.x,
-                    y: min_sy + sy as i32,
-                    z: c.z,
-                },
-                SectionLight {
-                    block: Nibbles::from_levels(&bl),
-                    sky: Nibbles::from_levels(&sl),
-                },
-            );
+            let sp = SectionPos {
+                x: c.x,
+                y: min_sy + sy as i32,
+                z: c.z,
+            };
+            light.insert(sp, self.pack(k % SIDE * s, sy * s, k / SIDE * s));
         }
+        self.take_versions(light);
+    }
+
+    /// Both channels of the section whose minimum cell is `(x0, y0, z0)`.
+    fn pack(&self, x0: usize, y0: usize, z0: usize) -> SectionLight {
+        let s = SECTION_SIZE as usize;
+        let (mut bl, mut sl) = ([0u8; SECTION_VOLUME], [0u8; SECTION_VOLUME]);
+        for (j, (b, k2)) in bl.iter_mut().zip(sl.iter_mut()).enumerate() {
+            let i = padded(x0 + j % s, y0 + j / (s * s), z0 + j / s % s);
+            *b = self.block.light[i];
+            *k2 = self.sky.light[i];
+        }
+        SectionLight {
+            block: Nibbles::from_levels(&bl),
+            sky: Nibbles::from_levels(&sl),
+        }
+    }
+
+    fn take_versions(&mut self, light: &WorldLight) {
         for k in 0..SIDE * SIDE {
             if self.seen[k].is_some() {
                 self.seen[k] = Some(light.column_version(self.column(k)));
@@ -385,8 +467,20 @@ impl LightWindow {
     }
 }
 
-/// Marks the sections of the queued cells (border cells are not exported).
-fn mark(touched: &mut [bool], sections: usize, queue: &[u32]) {
+/// Changed cells in one section beyond which the whole section is packed
+/// instead of written cell by cell (each cell is two nibble writes; a full
+/// pack reads 8,192 levels and packs them).
+const FULL_REPACK: usize = 2048;
+
+/// Marks the sections and cells of the queued entries (border cells are not
+/// exported).
+fn mark(
+    touched: &mut [bool],
+    cells: &mut [Vec<u16>],
+    dirty: &mut Vec<u32>,
+    sections: usize,
+    queue: &[u32],
+) {
     let s = SECTION_SIZE as usize;
     for &e in queue {
         let i = (e & INDEX_MASK) as usize;
@@ -395,7 +489,15 @@ fn mark(touched: &mut [bool], sections: usize, queue: &[u32]) {
         if !(1..=WX).contains(&x) || !(1..=WX).contains(&z) || y == 0 || y > sections * s {
             continue;
         }
-        let (cx, cz, sy) = ((x - 1) / s, (z - 1) / s, (y - 1) / s);
-        touched[(cz * SIDE + cx) * sections + sy] = true;
+        let (x, y, z) = (x - 1, y - 1, z - 1);
+        let t = (z / s * SIDE + x / s) * sections + y / s;
+        if !touched[t] {
+            touched[t] = true;
+            dirty.push(t as u32);
+        }
+        let list = &mut cells[t];
+        if list.len() < FULL_REPACK {
+            list.push((((y % s) * s + z % s) * s + x % s) as u16);
+        }
     }
 }

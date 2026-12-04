@@ -140,6 +140,20 @@ impl WorldLight {
         self.sections.insert(pos, light);
     }
 
+    /// A section's stored light for an in-place update, if lit. Counts as a
+    /// store: the section is recorded as changed and its column's version
+    /// moves (T1-35: the light window writes only the cells it relit).
+    pub(crate) fn section_mut(&mut self, pos: SectionPos) -> Option<&mut SectionLight> {
+        if !self.sections.contains_key(&pos) {
+            return None;
+        }
+        if let Some(c) = &mut self.changed {
+            c.insert(pos);
+        }
+        self.bump(ColumnPos { x: pos.x, z: pos.z });
+        self.sections.get_mut(&pos)
+    }
+
     /// The light version of a column: it changes whenever light of the
     /// column is stored or dropped (0 if never).
     #[must_use]
