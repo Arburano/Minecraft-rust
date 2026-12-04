@@ -27,6 +27,8 @@ pub const SKY: [f32; 3] = [0.55, 0.72, 0.95];
 pub struct WorldView {
     terrain: TerrainRenderer,
     boxes: BoxRenderer,
+    /// The targeted block's outline (T1-38).
+    outline: render::outline::OutlineRenderer,
     box_list: Vec<BoxInstance>,
     visible: HashSet<IVec3>,
     /// The loader's cave-culling visibility, re-keyed for `cave_visible`
@@ -116,6 +118,7 @@ impl WorldView {
         Self {
             terrain,
             boxes: BoxRenderer::new(device, format),
+            outline: render::outline::OutlineRenderer::new(device, format),
             box_list: Vec::new(),
             visible: HashSet::new(),
             visibility: HashMap::new(),
@@ -432,6 +435,15 @@ impl WorldView {
             },
             &self.box_list,
         );
+        // The targeted block's outline (T1-38), a full block for now.
+        let target = session.target().map(|hit| {
+            let b = hit.block;
+            render::outline::outline_box(
+                glam::Vec3::new(b.x as f32, b.y as f32, b.z as f32),
+                glam::Vec3::ONE,
+            )
+        });
+        self.outline.prepare(queue, view_proj, target);
         let t3 = Instant::now();
         cost.boxes = t3 - t2;
         let stats = self.terrain.prepare(queue, &camera, visible);
@@ -450,6 +462,7 @@ impl WorldView {
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.terrain.render(pass);
         self.boxes.render(pass);
+        self.outline.render(pass);
     }
 
     /// Batches or light sections that did not fit (shown in the debug overlay).

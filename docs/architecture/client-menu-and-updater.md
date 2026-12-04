@@ -87,7 +87,8 @@ Menu responsibilities (formerly the launcher's responsibilities):
   - saving: edited columns when they are unloaded, every `autosave_seconds`, and on quit. Unedited columns are regenerated, which is deterministic. Saved columns are relit on load, because the light computed from blocks is exact.
 - **In game:**
   - WASD, Space (jump / swim up / fly up; double-tap toggles flight), Ctrl (sprint), Shift (fly down), mouse look with the cursor grabbed;
-  - left click digs, right click places the selected block;
+  - holding the left button digs: the block breaks after `1.5 s × hardness` (open question 24; no hardness breaks at once, then one block per 0.25 s while held; `client::digging`, T1-38); right click places the selected block;
+  - the targeted block has a thin dark outline (`render::outline`, T1-38);
   - 1–9 and the mouse wheel pick from the hotbar; while flying the wheel sets the fly speed instead, shown above the hotbar; F3 shows the debug overlay;
   - Esc pauses ("Back to game", "Save and quit to title"), and losing focus pauses too.
   

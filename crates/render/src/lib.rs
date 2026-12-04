@@ -3,6 +3,7 @@
 pub mod entities;
 pub mod far;
 pub mod graph;
+pub mod outline;
 pub mod selection;
 pub mod terrain;
 
