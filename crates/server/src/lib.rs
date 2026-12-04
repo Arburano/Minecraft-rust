@@ -510,7 +510,7 @@ impl Server {
             motd: config.motd.clone(),
             block_states: Arc::new(registry.id_table().names),
             capabilities: active.names(),
-            lod: lod::LodService::start(lod_contexts, 2),
+            lod: lod::LodService::start(lod_contexts, lod::worker_threads(config.threads)),
         });
         let accept = endpoint.clone();
         runtime.spawn(async move {

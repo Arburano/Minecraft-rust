@@ -302,8 +302,13 @@ impl GenContext {
     /// state. The far LOD's source (T1-28): no caves, ores or trees.
     #[must_use]
     pub fn top(&self, wx: i32, wz: i32) -> (i32, BlockStateId) {
+        self.top_of(self.surface(wx, wz))
+    }
+
+    /// [`Self::top`] of an already computed surface.
+    #[must_use]
+    pub fn top_of(&self, s: Surface) -> (i32, BlockStateId) {
         let cfg = &self.config;
-        let s = self.surface(wx, wz);
         if s.height < cfg.sea_level {
             return (cfg.sea_level, cfg.terrain.fluid);
         }

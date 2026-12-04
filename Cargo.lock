@@ -4711,6 +4711,7 @@ dependencies = [
  "serde",
  "sim",
  "thiserror 2.0.21",
+ "thread-priority",
  "tokio",
  "toml",
  "world",

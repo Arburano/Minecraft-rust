@@ -112,6 +112,76 @@ pub fn ring_tiles(cx: f64, cz: f64, inner: f64, outer: f64, out: &mut Vec<TileKe
     out.extend(keyed.into_iter().map(|(_, k)| k));
 }
 
+/// A horizontal view cone: tiles inside it are drawn finer while zoomed in
+/// (T1-33), since a zoom of `2^k` makes them look `k` levels closer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewCone {
+    /// Unit view direction on the ground (x, z).
+    pub dir: [f64; 2],
+    /// Half the horizontal opening, radians.
+    pub half_angle: f64,
+    /// How many levels finer tiles in the cone become.
+    pub levels: u8,
+}
+
+impl TileKey {
+    /// Whether the tile's square reaches into `cone` seen from `(cx, cz)`.
+    fn in_cone(self, cx: f64, cz: f64, cone: &ViewCone) -> bool {
+        let (ox, oz) = self.origin();
+        let half = f64::from(tile_blocks(self.level)) / 2.0;
+        let (vx, vz) = (f64::from(ox) + half - cx, f64::from(oz) + half - cz);
+        let d = vx.hypot(vz);
+        let r = half * std::f64::consts::SQRT_2;
+        if d <= r {
+            return true;
+        }
+        let cos = ((vx * cone.dir[0] + vz * cone.dir[1]) / d).clamp(-1.0, 1.0);
+        cos.acos() <= cone.half_angle + (r / d).asin()
+    }
+
+    /// The tiles of `level` (≤ this one's) covering exactly this tile.
+    fn descendants(self, level: u8, out: &mut Vec<TileKey>) {
+        let k = self.level.saturating_sub(level);
+        let n = 1i32 << k;
+        for z in 0..n {
+            for x in 0..n {
+                out.push(TileKey {
+                    level: self.level - k,
+                    x: self.x * n + x,
+                    z: self.z * n + z,
+                });
+            }
+        }
+    }
+}
+
+/// Makes the tiles of `tiles` (from [`ring_tiles`]) that reach into `cone`
+/// finer: each is replaced by its descendants `cone.levels` levels down (to
+/// level 1 at least), which cover exactly its square, so nothing overlaps
+/// that did not already. The result stays nearest first.
+pub fn refine_in_view(cx: f64, cz: f64, cone: &ViewCone, tiles: &mut Vec<TileKey>) {
+    if cone.levels == 0 {
+        return;
+    }
+    let mut out: Vec<TileKey> = Vec::with_capacity(tiles.len());
+    for &t in tiles.iter() {
+        if t.level > 1 && t.in_cone(cx, cz, cone) {
+            t.descendants(t.level.saturating_sub(cone.levels).max(1), &mut out);
+        } else {
+            out.push(t);
+        }
+    }
+    let mut keyed: Vec<(f64, TileKey)> = out
+        .into_iter()
+        .map(|k| (k.distances(cx, cz).0, k))
+        .collect();
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    // A finer ring tile may also be a descendant of a refined one.
+    keyed.dedup_by_key(|e| e.1);
+    tiles.clear();
+    tiles.extend(keyed.into_iter().map(|(_, k)| k));
+}
+
 /// A tile's samples: the height of the topmost block and its state, row by
 /// row (`j * 32 + i`, `i` along x).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,8 +245,8 @@ fn shade(color: u32, f: f32) -> u32 {
 /// so neighboring tiles of any level meet without gaps. The tile sits
 /// `level / 2` blocks lower than its true height, so a finer level drawn
 /// over the same place wins the depth test. `color(block)` gives a block's
-/// RGBA8 color.
-pub fn mesh_tile(tile: &LodTile, color: impl Fn(u16) -> u32, out: &mut Vec<LodVertex>) {
+/// RGBA8 colors: `[top, side]`, the side one for its walls (T1-33).
+pub fn mesh_tile(tile: &LodTile, color: impl Fn(u16) -> [u32; 2], out: &mut Vec<LodVertex>) {
     out.clear();
     if !tile.is_complete() {
         return;
@@ -193,7 +263,7 @@ pub fn mesh_tile(tile: &LodTile, color: impl Fn(u16) -> u32, out: &mut Vec<LodVe
     };
     for j in 0..n {
         for i in 0..n {
-            let col = color(tile.blocks[j * n + i]);
+            let [col, side] = color(tile.blocks[j * n + i]);
             let y = top(i, j);
             let x0 = ox as f32 + i as f32 * s;
             let z0 = oz as f32 + j as f32 * s;
@@ -215,7 +285,7 @@ pub fn mesh_tile(tile: &LodTile, color: impl Fn(u16) -> u32, out: &mut Vec<LodVe
                     [x1, y, z1],
                     [x1, b, z1],
                     [x1, b, z0],
-                    shade(col, 0.8),
+                    shade(side, 0.8),
                 );
             }
             if let Some(b) = wall(ii - 1, jj) {
@@ -224,7 +294,7 @@ pub fn mesh_tile(tile: &LodTile, color: impl Fn(u16) -> u32, out: &mut Vec<LodVe
                     [x0, y, z0],
                     [x0, b, z0],
                     [x0, b, z1],
-                    shade(col, 0.8),
+                    shade(side, 0.8),
                 );
             }
             if let Some(b) = wall(ii, jj + 1) {
@@ -233,7 +303,7 @@ pub fn mesh_tile(tile: &LodTile, color: impl Fn(u16) -> u32, out: &mut Vec<LodVe
                     [x0, y, z1],
                     [x0, b, z1],
                     [x1, b, z1],
-                    shade(col, 0.65),
+                    shade(side, 0.65),
                 );
             }
             if let Some(b) = wall(ii, jj - 1) {
@@ -242,7 +312,7 @@ pub fn mesh_tile(tile: &LodTile, color: impl Fn(u16) -> u32, out: &mut Vec<LodVe
                     [x1, y, z0],
                     [x1, b, z0],
                     [x0, b, z0],
-                    shade(col, 0.65),
+                    shade(side, 0.65),
                 );
             }
         }
@@ -313,6 +383,78 @@ mod tests {
         assert!(near.is_empty());
     }
 
+    /// Zoomed in, tiles ahead get finer and keep covering every point the
+    /// coarse ones did; tiles behind stay as they were.
+    #[test]
+    fn a_zoom_refines_the_tiles_ahead_only() {
+        let (cx, cz) = (300.0, -40.0);
+        let (inner, outer) = (12.0 * 16.0, 128.0 * 16.0);
+        let mut base = Vec::new();
+        ring_tiles(cx, cz, inner, outer, &mut base);
+        let cone = ViewCone {
+            dir: [0.0, -1.0],
+            half_angle: 0.15,
+            levels: 2,
+        };
+        let mut fine = base.clone();
+        refine_in_view(cx, cz, &cone, &mut fine);
+        assert!(fine.len() > base.len());
+        let set: std::collections::HashSet<TileKey> = fine.iter().copied().collect();
+        assert_eq!(set.len(), fine.len(), "no duplicates");
+        // Every coarse tile is either kept or exactly covered by finer ones.
+        let covers = |p: (i32, i32)| {
+            fine.iter().any(|k| {
+                let (ox, oz) = k.origin();
+                let s = tile_blocks(k.level);
+                (ox..ox + s).contains(&p.0) && (oz..oz + s).contains(&p.1)
+            })
+        };
+        for k in &base {
+            let (ox, oz) = k.origin();
+            let s = tile_blocks(k.level);
+            for p in [(ox, oz), (ox + s - 1, oz + s - 1), (ox + s / 2, oz + s / 3)] {
+                assert!(covers(p), "{k:?} lost {p:?}");
+            }
+        }
+        // Ahead (−z), far away: a level-3 tile where level 5 was.
+        let ahead = (cx as i32, cz as i32 - 1500);
+        let level_at = |p: (i32, i32)| {
+            fine.iter()
+                .filter(|k| {
+                    let (ox, oz) = k.origin();
+                    let s = tile_blocks(k.level);
+                    (ox..ox + s).contains(&p.0) && (oz..oz + s).contains(&p.1)
+                })
+                .map(|k| k.level)
+                .min()
+        };
+        let before = base
+            .iter()
+            .filter(|k| {
+                let (ox, oz) = k.origin();
+                let s = tile_blocks(k.level);
+                (ox..ox + s).contains(&ahead.0) && (oz..oz + s).contains(&ahead.1)
+            })
+            .map(|k| k.level)
+            .min()
+            .expect("covered");
+        assert_eq!(level_at(ahead), Some(before - 2));
+        // Behind (+z): untouched.
+        let behind = (cx as i32, cz as i32 + 1500);
+        let back = fine.iter().filter(|k| {
+            let (ox, oz) = k.origin();
+            let s = tile_blocks(k.level);
+            (ox..ox + s).contains(&behind.0) && (oz..oz + s).contains(&behind.1)
+        });
+        for k in back {
+            assert!(base.contains(k), "{k:?} behind changed");
+        }
+        // No zoom, no change.
+        let mut same = base.clone();
+        refine_in_view(cx, cz, &ViewCone { levels: 0, ..cone }, &mut same);
+        assert_eq!(same, base);
+    }
+
     #[test]
     fn a_tile_meshes_tops_walls_and_skirts() {
         let key = TileKey {
@@ -324,7 +466,7 @@ mod tests {
         let tile = LodTile::sample(key, |x, _| (if x < 64 { 70 } else { 60 }, 7));
         assert!(tile.is_complete());
         let mut v = Vec::new();
-        mesh_tile(&tile, |b| u32::from(b) | 0xff00_0000, &mut v);
+        mesh_tile(&tile, |b| [u32::from(b) | 0xff00_0000; 2], &mut v);
         let n = TILE_SAMPLES;
         // Tops, one wall per row at the step, skirts along the 4 edges.
         let quads = n * n + n + 4 * n;
@@ -345,7 +487,7 @@ mod tests {
             heights: vec![0; 3],
             ..tile
         };
-        mesh_tile(&broken, |_| 0, &mut v);
+        mesh_tile(&broken, |_| [0; 2], &mut v);
         assert!(v.is_empty());
     }
 }

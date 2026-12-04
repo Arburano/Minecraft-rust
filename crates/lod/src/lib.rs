@@ -6,6 +6,6 @@
 pub mod tiles;
 
 pub use tiles::{
-    LodTile, LodVertex, MAX_LEVEL, TILE_SAMPLES, TileKey, mesh_tile, ring_tiles, spacing,
-    tile_blocks,
+    LodTile, LodVertex, MAX_LEVEL, TILE_SAMPLES, TileKey, ViewCone, mesh_tile, refine_in_view,
+    ring_tiles, spacing, tile_blocks,
 };

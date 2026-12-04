@@ -87,6 +87,8 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-30](stage-1/T1-30-live-render-distance-and-settings-screen.md) | Live render distance and the new settings screen | T1-29, T1-28 | agent (cloud) | done |
 | [T1-31](stage-1/T1-31-far-view-1024-and-loading.md) | Far view to 1024 chunks, LOD under shader packs, frame cap, faster initial light | T1-30, T1-28, T1-16 | agent (cloud) | done |
 | [T1-32](stage-1/T1-32-lod-under-loading-columns-and-gpu-choice.md) | LOD under loading columns, frame-rate-independent loading, GPU choice | T1-31 | agent (cloud) | done |
+| [T1-33](stage-1/T1-33-lod-trees-zoom-and-vsync.md) | Trees in the far LOD, zoom, LOD colors, vsync at 30 FPS | T1-32 | agent (cloud) | done |
+| [T1-34](stage-1/T1-34-light-window-fast-initial-light-and-loading.md) | Persistent light window, fast initial light, cheaper loading | T1-33 | agent (cloud) | done |
 
 ### Stage 1: order and parallel work
 
@@ -109,7 +111,7 @@ Wave 1 tasks touch different crates (`world`, `mesh`, `render`, `engine-core`, `
 - Modular base game and builds (owner request 2026-11-27) → [ADR-0017](../docs/adr/0017-modular-base-game-and-builds.md) and T1-24 (done): `core`, `movement`, `overworld`, planned `nether`, `end`, `mobs`; later modules (moving structures with collision, space, roles and permissions) are documented in [builds](../docs/modding/builds.md).
 - Planned builds (owner, 2026-11-27): an industrial mod pack (giant flying constructions as in Create: Aeronautics, machines, planets, space, rockets) and an RPG build (giant world, zones, evolving dungeons, bosses, progression, skills) → [builds](../docs/modding/builds.md), [ADR-0018](../docs/adr/0018-engine-capabilities-per-build.md) (capabilities, accepted 2026-11-27), [ADR-0019](../docs/adr/0019-moving-block-structures.md) (moving structures, accepted 2026-11-27), [moving-structures](../docs/architecture/moving-structures.md), [dimensions](../docs/architecture/dimensions.md). Tasks: T4-01 … T4-10 (Stage 4 below).
 - Frame spikes from the stage 1 exit runs (36–189 frames > 33 ms per 30 min, [review](../docs/research/stage-1-exit-2026-11-28.md)) → [T1-25](stage-1/T1-25-frame-spike-attribution.md).
-- T1-16 leftovers (the owner accepted both options, 2026-11-22): an ADR for persistent per-region light grids (≤ 100 µs per edit), and a cheaper pass for sky changes reaching below the snapshot (≈ 10 ms on the VM). Chained slabs are preferred because they are exact and have no visible delay; spreading over frames is the fallback.
+- T1-16 leftovers (the owner accepted both options, 2026-11-22): an ADR for persistent per-region light grids (≤ 100 µs per edit), and a cheaper pass for sky changes reaching below the snapshot (≈ 10 ms on the VM). Chained slabs are preferred because they are exact and have no visible delay; spreading over frames is the fallback. Update 2026-12-04: the light grids are done as a persistent light window around edits ([ADR-0020](../docs/adr/0020-persistent-light-window.md), [T1-34](stage-1/T1-34-light-window-fast-initial-light-and-loading.md)); it also covers the roof over a deep shaft near the player (≈ 0.1–0.2 ms on the VM). The snapshot path, with its deep-run pass, stays as the fallback away from the window.
 
 ## Stage 2: network and server
 

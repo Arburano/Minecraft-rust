@@ -18,9 +18,11 @@
 //! [`relight_add`]: LightNeighborhood::relight_add
 //! [`relight_remove`]: LightNeighborhood::relight_remove
 
+mod column;
 mod neighborhood;
 mod nibbles;
 pub mod reference;
+mod window;
 pub mod world_light;
 
 pub use neighborhood::{COLUMNS, EDGE, LightError, LightNeighborhood, LightProps, VOLUME};

@@ -17,7 +17,7 @@ Always `div_euclid`/`rem_euclid`, never `/` and `%` for coordinates: block −1 
 ## Section
 
 ```text
-struct Section { blocks: SectionBlocks, non_air: u16 }   // 56 bytes total
+struct Section { blocks: Arc<SectionBlocks>, non_air: u16 }   // 16 bytes + 64 shared (T1-34)
 
 enum SectionBlocks {
     Single(BlockStateId),                       // uniform
@@ -29,8 +29,13 @@ enum SectionBlocks {
 }
 ```
 
-The palette, packed words and reverse index are boxed so the whole `Section`
-stays at 56 bytes (the measured `Single` size below). `ReverseIndex` is a compact
+The palette, packed words and reverse index are boxed so the representation
+stays at 48 bytes. Since T1-34 it is shared behind an `Arc` (copy-on-write):
+cloning a section, as the loader does for every light and mesh job, is a
+reference count instead of a copy of its data, and the first `set` on a shared
+section copies it (`set` of the state already there never copies). New all-air
+sections share one representation. The cost is 24 bytes per section (the
+measured `Single` size below went from 56 to 80). `ReverseIndex` is a compact
 open-addressing table (one `u32` per slot: key + palette index + occupancy bit,
 multiply-shift hash), not a std `HashMap`; see the rules below.
 
@@ -44,17 +49,18 @@ Rules:
 - The `non_air` counter and the `all_air` flag are updated on `set` and let the mesher skip empty mesh chunks without unpacking. Opacity is registry/mod data, so `all_opaque` takes the caller's `is_opaque` predicate (the engine does not know block semantics); together with the counter it lets the mesher skip solid mesh chunks.
 
 Measured sizes (test, `docs/research/optimization-tests.md`; reproduced by the
-`storage_sizes_match_spec_table` unit test). Bytes = the 56-byte `Section` plus
+`storage_sizes_match_spec_table` unit test). Bytes = the 80-byte `Section`
+(the section, the `Arc` counts and the representation; 56 before T1-34) plus
 palette (`len * 2`) and packed words (`words * 8`); allocator overhead and the
 optional reverse index are excluded:
 
 | Section | Bytes |
 | --- | --- |
-| Single | 56 (with overhead) |
-| Surface, 3 bit | 1,640 |
-| Dungeon, 4 bit | 2,124 |
-| 8 bit | 4,664 |
-| Worst case, direct (flat u16) | 8,248 (8,192 data + 56) |
+| Single | 80 (with overhead) |
+| Surface, 3 bit | 1,664 |
+| Dungeon, 4 bit | 2,148 |
+| 8 bit | 4,688 |
+| Worst case, direct (flat u16) | 8,272 (8,192 data + 80) |
 
 `Direct` is implemented as the flat `Box<[BlockStateId; 4096]>` from the enum
 above (8,192 B of data). The 6,616 B figure in the research prototype was a 12-bit
@@ -97,6 +103,7 @@ Separate from blocks: `SectionLight { block: Nibbles, sky: Nibbles }`, each is `
   - Column record: u32 format version, u32 ID-table number, x, z, min section y, section count, sections (`Section::encode`: tag + single u16 / bits + palette + packed words / 4,096 u16), then two length-prefixed blobs — light (owned by the `light` crate) and entities — so `world` keeps its dependency direction. Decoding validates every packed index against its palette.
   - ID tables live in `<world>/world.redb` (table `id_tables`: number → newline-joined state names; `meta`: format version) rather than in each region header, and every record names its table: a world saved under several mod sets stays readable, and columns are remapped on load (`Registry::remap`, unknown → `core:missing`). The heightmap is recomputed on load, not stored.
   - Golden file: `crates/world/tests/golden/r.0.0.bin` (16 corpus columns).
+- **Generated columns are saved at once (T1-34).** The server writes every column it generates to the store in the same tick (one `save_all` batch per tick, on the storage thread), not only edited ones. Coming back to a place loads it from disk (≈ 45 µs per column) instead of generating it again (≈ 0.3–0.5 ms plus packing). Test `generated_columns_are_cached_on_disk` (`server` crate).
 
 ## Grid store (capability `moving_grids`, T4-03)
 

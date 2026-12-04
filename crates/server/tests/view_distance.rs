@@ -150,3 +150,53 @@ fn the_streamed_radius_follows_the_requested_view() {
     drop(w);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// T1-34: generated columns are written to the world's region files, so
+/// coming back loads them instead of generating them again; the stored
+/// blocks are the generated ones.
+#[test]
+fn generated_columns_are_cached_on_disk() {
+    let (mut w, dir) = world("cache", 8, 4, 2);
+    let (tx, mut rx) = unbounded_channel();
+    w.insert_player_for_test("p", DVec3::new(8.5, 120.0, 8.5), tx);
+    let (ctl, inbox) = crossbeam_channel::unbounded();
+    ctl.send(ToWorld::ViewDistance {
+        id: "p".into(),
+        columns: 2,
+    })
+    .expect("send");
+    w.tick(&inbox);
+    let mut held = HashSet::new();
+    stream(&mut w, &mut rx, &mut held, 2);
+    assert_eq!(held.len(), 25);
+    drop(w);
+    let mods = data();
+    let registry = mods
+        .registry_builder()
+        .expect("blocks")
+        .build()
+        .expect("registry");
+    let ctx = GenContext::new(
+        7,
+        WorldgenConfig::from_toml(
+            &mods.read("worldgen/overworld.toml").expect("gen"),
+            &registry,
+        )
+        .expect("gen"),
+        WorldBounds::default(),
+    );
+    let mut store = WorldStore::open(&dir, &registry, WorldBounds::default()).expect("store");
+    for c in &held {
+        let record = store.load(*c).expect("readable").expect("cached on disk");
+        let fresh = worldgen::Pipeline::overworld()
+            .generate(&ctx, *c)
+            .into_column(&registry)
+            .expect("column");
+        for (a, b) in record.sections.iter().zip(fresh.sections()) {
+            for i in (0..4096).step_by(97) {
+                assert_eq!(a.get(i), b.get(i), "{c:?}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

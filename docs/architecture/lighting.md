@@ -77,4 +77,27 @@ Same results, bit for bit (every T1-09 equality test unchanged and green, plus n
   - `roof_over_a_shallow_run_darkens_below_the_snapshot`: runs ending 1, 5 and 12 rows above the bottom.
   
   Both fail if the `sky_low` threshold drops to 12, if the box margin drops to 12, or if the slab is thinned (bottom at +6 or top at 21).
-- **Not done yet:** persistent per-region light grids, which are the way to ≤ 100 µs and need an ADR, and a cheaper deep-run pass, which would chain slabs instead of 9 snapshots per level.
+- **Not done yet (at T1-16):** persistent light grids and a cheaper deep-run pass. Both are covered by the persistent light window of T1-34 below for edits near the player; the snapshot path stays as the fallback.
+
+## Tall boxes for initial light (T1-34)
+
+Initial light of a column (`light_column`) used to light every section that needed a BFS as the exact center of its own 3 × 3 × 3 snapshot: 27 sections loaded and 48³ cells relit per section, with neighbors loaded and relit again and again.
+
+- **Open sky without a BFS.** A section at or above the column's own highest block, with no emitter in the 3 × 3 sections around it, is lit as open sky directly. This joins the earlier shortcuts: opaque sections, and sections buried under sky cover with no emitter (T1-31).
+- **One box per run.** The remaining sections are grouped into runs, merging runs whose gap is at most 3 sections. Each run is lit in one box: the 3 × 3 columns around it, from one section below the run to one section above (`column::light_run`). Every section of the run is 16 or more cells from the box's faces, and light travels at most 15 cells, so the result is the same as with per-section snapshots, bit for bit. The work is `(k + 2) · 16 · 48²` cells instead of `k · 48³`.
+- Direct sky in the box: a column whose heightmap is at or below the box top is a source from the top down to its first block with opacity > 0, as in a snapshot. Above the world counts as air and below it as opaque.
+- The grids are thread-local and reused, so after warm-up a box allocates only if it is taller than any before on its thread.
+- **Tests:** every equality test between the shortcuts and the full BFS (`buried_shortcut_matches_full_relight_at_full_height` and the T1-09 tests) is unchanged and green.
+
+## Persistent light window (T1-34, ADR-0020)
+
+A dense grid of **5 × 5 columns at the full world height** stays resident in `LightUpdates` between edits. At the default bounds it is 82 × 82 × 386 cells, about 13 MB, allocated once.
+
+- **Inner 3 × 3 only.** Edits in the inner 3 × 3 columns are relit in the window. A light change reaches at most 15 cells, and every inner cell is 16 or more cells from the window's side faces, so the window never needs a cell from outside it and its BFS reaches the same fixed point as fresh lighting.
+- **Full height.** Above the world is a frozen layer of sky 15 and below it is dark. Direct sky down a shaft of any depth is part of the same BFS; a per-column sky floor (the first cell with opacity > 0 from the top) tells where the source run starts and is updated on each edit.
+- **Export.** After the BFS, only the sections it touched are packed back into `WorldLight`.
+- **Column versions.** `WorldLight` counts a version per column, bumped by every write: insert, remove, unload, decode. The window remembers the version of every column it loaded and refreshes it after its own exports. It is used only while all 25 versions match. Anything else that relights there (initial light, the snapshot path, an unload) makes it reload that column.
+- **Loading.** An edit outside the inner columns recenters the window. Columns are loaded at most 3 per `process` call (`WINDOW_COLUMNS_PER_CALL`), so a recentered window is warm after 9 calls. Until then edits take the snapshot path. Loading a column unpacks its blocks and imports its stored light. Edits recorded but not relit yet are reverted to their old properties, newest first, because the stored light belongs to those.
+- **Reference.** `LightUpdates::without_window()` is the snapshot path alone.
+- **Test.** `window_edits_equal_fresh_lighting_and_the_snapshot_path` covers 3 seeds and 80 steps of random edits with torches, glowstone, glass, water, shafts up to 60 deep and roofs. It compares the window to fresh lighting and to the snapshot path, and checks that the edits went through the window. Mutation check: skipping the sky-floor update or the revert of pending edits makes it fail.
+

@@ -34,19 +34,25 @@ pub const VOLUME: usize = EDGE * EDGE * EDGE;
 /// Columns in the snapshot (`EDGE * EDGE`), indexed `z * EDGE + x`.
 pub const COLUMNS: usize = EDGE * EDGE;
 
-const P: usize = EDGE + 2;
-const P2: usize = P * P;
+pub(crate) const P: usize = EDGE + 2;
+pub(crate) const P2: usize = P * P;
 const P3: usize = P2 * P;
-const NEIGHBORS: [usize; 6] = [
-    1,
-    1usize.wrapping_neg(),
-    P,
-    P.wrapping_neg(),
-    P2,
-    P2.wrapping_neg(),
-];
-const LEVEL_SHIFT: u32 = 24;
-const INDEX_MASK: u32 = (1 << LEVEL_SHIFT) - 1;
+const NEIGHBORS: [usize; 6] = neighbors::<P>();
+
+/// Index offsets of the six face neighbors in a padded grid `w` cells wide
+/// in x and z (y outermost).
+pub(crate) const fn neighbors<const W: usize>() -> [usize; 6] {
+    [
+        1,
+        1usize.wrapping_neg(),
+        W,
+        W.wrapping_neg(),
+        W * W,
+        (W * W).wrapping_neg(),
+    ]
+}
+pub(crate) const LEVEL_SHIFT: u32 = 24;
+pub(crate) const INDEX_MASK: u32 = (1 << LEVEL_SHIFT) - 1;
 
 /// What the engine needs to know about a block for lighting. Supplied by the
 /// caller (registry data from mods); the engine does not know specific blocks.
@@ -114,16 +120,21 @@ impl fmt::Display for LightError {
 
 impl std::error::Error for LightError {}
 
-struct Channel {
-    light: Box<[u8]>,
-    src: Box<[u8]>,
+pub(crate) struct Channel {
+    pub(crate) light: Vec<u8>,
+    pub(crate) src: Vec<u8>,
 }
 
 impl Channel {
     fn new() -> Self {
+        Self::with_len(P3)
+    }
+
+    /// A dark channel of `len` padded cells.
+    pub(crate) fn with_len(len: usize) -> Self {
         Self {
-            light: vec![0; P3].into_boxed_slice(),
-            src: vec![0; P3].into_boxed_slice(),
+            light: vec![0; len],
+            src: vec![0; len],
         }
     }
 }
@@ -287,7 +298,7 @@ impl LightNeighborhood {
     pub fn full_relight(&mut self) {
         engine_core::zone!("light::full_relight");
         for channel in [&mut self.block, &mut self.sky] {
-            relight_channel(channel, &self.opacity, &mut self.inc);
+            relight_channel::<P>(channel, &self.opacity, &mut self.inc);
         }
         self.touched = (1 << 27) - 1;
     }
@@ -295,7 +306,7 @@ impl LightNeighborhood {
     /// Recomputes only the sky channel from scratch (block light untouched).
     pub(crate) fn full_relight_sky(&mut self) {
         engine_core::zone!("light::full_relight_sky");
-        relight_channel(&mut self.sky, &self.opacity, &mut self.inc);
+        relight_channel::<P>(&mut self.sky, &self.opacity, &mut self.inc);
         self.touched = (1 << 27) - 1;
     }
 
@@ -747,7 +758,7 @@ impl LightNeighborhood {
         } else {
             &mut self.sky
         };
-        propagate_decrease(channel, &mut self.inc, &mut self.dec);
+        propagate_decrease::<P>(channel, &mut self.inc, &mut self.dec);
         mark(&mut self.touched, &self.dec);
         self.dec.clear();
         // Light may now flow into the changed cell (lower opacity) or out of it.
@@ -761,7 +772,7 @@ impl LightNeighborhood {
                 channel.light[c] = channel.src[c];
             }
         }
-        propagate_increase(channel, &self.opacity, &mut self.inc);
+        propagate_increase::<P>(channel, &self.opacity, &mut self.inc);
         mark(&mut self.touched, &self.inc);
         self.inc.clear();
     }
@@ -772,14 +783,18 @@ impl LightNeighborhood {
 /// `level − 1 − opacity` from its own source adds nothing (open sky above the
 /// ground is mostly such cells), and if it is raised later the BFS queues it
 /// then. Same result as queueing every source.
-fn relight_channel(channel: &mut Channel, opacity: &[u8], inc: &mut Vec<u32>) {
+pub(crate) fn relight_channel<const W: usize>(
+    channel: &mut Channel,
+    opacity: &[u8],
+    inc: &mut Vec<u32>,
+) {
     channel.light.copy_from_slice(&channel.src);
     inc.clear();
     for (i, &s) in channel.src.iter().enumerate() {
         if s <= 1 {
             continue;
         }
-        let raises = NEIGHBORS.iter().any(|&off| {
+        let raises = neighbors::<W>().iter().any(|&off| {
             let n = i.wrapping_add(off);
             match (opacity.get(n), channel.src.get(n)) {
                 (Some(&op), Some(&ns)) => s.saturating_sub(1 + op) > ns,
@@ -790,12 +805,17 @@ fn relight_channel(channel: &mut Channel, opacity: &[u8], inc: &mut Vec<u32>) {
             inc.push(i as u32);
         }
     }
-    propagate_increase(channel, opacity, inc);
+    propagate_increase::<W>(channel, opacity, inc);
     inc.clear();
 }
 
 /// Clears cell `c` and queues it for the reverse BFS (and for re-seeding).
-fn seed_decrease(channel: &mut Channel, c: usize, inc: &mut Vec<u32>, dec: &mut Vec<u32>) {
+pub(crate) fn seed_decrease(
+    channel: &mut Channel,
+    c: usize,
+    inc: &mut Vec<u32>,
+    dec: &mut Vec<u32>,
+) {
     let level = channel.light[c];
     if level > 0 {
         channel.light[c] = 0;
@@ -806,14 +826,18 @@ fn seed_decrease(channel: &mut Channel, c: usize, inc: &mut Vec<u32>, dec: &mut 
 
 /// Reverse BFS: zero every cell that may have been lit through a cleared
 /// cell; brighter neighbors (independent light) become the refill boundary.
-fn propagate_decrease(channel: &mut Channel, inc: &mut Vec<u32>, dec: &mut Vec<u32>) {
+pub(crate) fn propagate_decrease<const W: usize>(
+    channel: &mut Channel,
+    inc: &mut Vec<u32>,
+    dec: &mut Vec<u32>,
+) {
     let mut head = 0;
     while head < dec.len() {
         let entry = dec[head];
         head += 1;
         let c = (entry & INDEX_MASK) as usize;
         let level = (entry >> LEVEL_SHIFT) as u8;
-        for off in NEIGHBORS {
+        for off in neighbors::<W>() {
             let n = c.wrapping_add(off);
             let Some(&ln) = channel.light.get(n) else {
                 continue;
@@ -835,7 +859,11 @@ fn propagate_decrease(channel: &mut Channel, inc: &mut Vec<u32>, dec: &mut Vec<u
 }
 
 /// Forward BFS from every queued cell; each step costs 1 + the target's opacity.
-fn propagate_increase(channel: &mut Channel, opacity: &[u8], inc: &mut Vec<u32>) {
+pub(crate) fn propagate_increase<const W: usize>(
+    channel: &mut Channel,
+    opacity: &[u8],
+    inc: &mut Vec<u32>,
+) {
     let mut head = 0;
     while head < inc.len() {
         let c = inc[head] as usize;
@@ -844,7 +872,7 @@ fn propagate_increase(channel: &mut Channel, opacity: &[u8], inc: &mut Vec<u32>)
         if level <= 1 {
             continue;
         }
-        for off in NEIGHBORS {
+        for off in neighbors::<W>() {
             let n = c.wrapping_add(off);
             // A frozen border cell (outer padding layer) has neighbors outside
             // the grid; they are skipped. Inside, padding cells are opaque.

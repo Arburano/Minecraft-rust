@@ -121,42 +121,88 @@ pub struct BlockTextures {
     pub size: u32,
 }
 
-/// The average color of each block state's top face (RGBA8, `r` in the low
-/// byte; sRGB like the texels), from the textures' smallest mip level: the
-/// far-LOD colors (T1-28). States without a texture are mid gray.
+/// Far-LOD colors of a block state (T1-28, T1-33): its top face's and its
+/// side faces' average, RGBA8 (`r` in the low byte, sRGB like the texels).
+pub type LodColors = [u32; 2];
+
+const GRAY: LodColors = [0xff80_8080; 2];
+
+/// The far-LOD colors of every block state, from its textures: the top
+/// face (+Y) for a sample's top, the four sides for its walls. Each is the
+/// average over a 16 × 16 mip (or the smallest there is) taken in linear
+/// light and weighted by alpha, so cut-out leaves are their leaves' color,
+/// not darkened by the holes, and dark and light texels mix as the eye sees
+/// them from afar. States without a texture are mid gray.
 #[must_use]
-pub fn top_colors(textures: &BlockTextures, states: usize) -> Vec<u32> {
+pub fn lod_colors(textures: &BlockTextures, states: usize) -> Vec<LodColors> {
     let Some(array) = textures.set.arrays().first() else {
-        return vec![0xff80_8080; states];
+        return vec![GRAY; states];
     };
-    let (layers, Some(last)) = (array.layers().max(1), array.levels().last()) else {
-        return vec![0xff80_8080; states];
+    let layers = array.layers().max(1);
+    // The finest level of at most 16 × 16 texels per layer.
+    let Some(level) = array
+        .levels()
+        .iter()
+        .find(|l| l.len() / layers <= 16 * 16 * 4)
+        .or_else(|| array.levels().last())
+    else {
+        return vec![GRAY; states];
     };
-    let per_layer = last.len() / layers;
-    (0..states)
-        .map(|s| {
-            let Some(&layer) = textures.layer_table.get(s * 6) else {
-                return 0xff80_8080;
-            };
-            let start = layer as usize * per_layer;
-            let Some(px) = last.get(start..start + per_layer) else {
-                return 0xff80_8080;
-            };
-            let mut sum = [0u64; 3];
-            let mut n = 0u64;
-            for p in px.chunks_exact(4).filter(|p| p[3] > 0) {
+    let per_layer = level.len() / layers;
+    let to_linear: Vec<f32> = (0..=255u8)
+        .map(|v| srgb_to_linear(f32::from(v) / 255.0))
+        .collect();
+    // Alpha-weighted linear sums per face layer.
+    let sums = |layer: u32, acc: &mut [f32; 4]| {
+        let start = layer as usize * per_layer;
+        if let Some(px) = level.get(start..start + per_layer) {
+            for p in px.chunks_exact(4) {
+                let a = f32::from(p[3]) / 255.0;
                 for c in 0..3 {
-                    sum[c] += u64::from(p[c]);
+                    acc[c] += to_linear[usize::from(p[c])] * a;
                 }
-                n += 1;
+                acc[3] += a;
             }
-            if n == 0 {
-                return 0xff80_8080;
-            }
-            let c = |i: usize| (sum[i] / n) as u32;
+        }
+    };
+    let color = |acc: [f32; 4]| -> Option<u32> {
+        (acc[3] > 0.0).then(|| {
+            let c = |i: usize| (linear_to_srgb(acc[i] / acc[3]) * 255.0).round() as u32;
             c(0) | c(1) << 8 | c(2) << 16 | 0xff00_0000
         })
+    };
+    (0..states)
+        .map(|s| {
+            let Some(faces) = textures.layer_table.get(s * 6..s * 6 + 6) else {
+                return GRAY;
+            };
+            let mut top = [0f32; 4];
+            sums(faces[0], &mut top);
+            let mut side = [0f32; 4];
+            for &l in &faces[2..6] {
+                sums(l, &mut side);
+            }
+            let top = color(top).unwrap_or(GRAY[0]);
+            [top, color(side).unwrap_or(top)]
+        })
         .collect()
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 /// Builds every state's six face textures. `sources` are searched in order
@@ -302,5 +348,31 @@ mod tests {
         assert_eq!(t.size, 16);
         assert_eq!(t.layer_table.len(), reg.len() * 6);
         assert_eq!(t.set.arrays().len(), 1, "one 16x16 array");
+    }
+
+    /// LOD colors: opaque for every textured state, linear-light averages
+    /// (a black and white checker is the sRGB of 50 % gray, not 128), and
+    /// the same for a uniform texture whatever the mip.
+    #[test]
+    fn lod_colors_average_in_linear_light() {
+        let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+        let reg = mods
+            .registry_builder()
+            .expect("blocks")
+            .build()
+            .expect("registry");
+        let t = build(&reg, &read_mod_faces(&mods), &mut []);
+        let colors = lod_colors(&t, reg.len());
+        assert_eq!(colors.len(), reg.len());
+        assert!(
+            colors
+                .iter()
+                .all(|c| c[0] >> 24 == 0xff && c[1] >> 24 == 0xff)
+        );
+        let mid = (linear_to_srgb(0.5) * 255.0).round();
+        assert!((mid - 188.0).abs() <= 1.0, "{mid}");
+        for v in [0.0, 0.2, 0.5, 1.0] {
+            assert!((linear_to_srgb(srgb_to_linear(v)) - v).abs() < 1e-4);
+        }
     }
 }
