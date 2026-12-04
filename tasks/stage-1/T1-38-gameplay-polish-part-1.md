@@ -21,7 +21,7 @@ Owner queue (autopilot): first check what exists, then add the missing pieces:
 
 ## Plan
 
-1. **Hardness in the registry:** keep it out of `BlockProps`; store it per state in a separate table, `Registry::hardness(id) -> Option<f32>` (`None` = cannot be dug by hand time rules: instant for missing, as now). Test: parsed values from the base game.
+1. **(done)** **Hardness in the registry:** keep it out of `BlockProps`; store it per state in a separate table, `Registry::hardness(id) -> Option<f32>` (`None` = cannot be dug by hand time rules: instant for missing, as now). Test: parsed values from the base game.
 2. **Hold to dig** (`crates/client`): a `Digging` state (target block, progress 0..1). `Session::dig_tick(dt, held)`: break time `= 1.5 · hardness` s (`// OPEN-QUESTION:` for the formula and tools until decided; add a row in `docs/open-questions.md`); the block breaks when progress reaches 1; changing target resets; hardness 0 or none breaks at once. `app.rs` tracks the button held (press and release). Tests on the timing without a window.
 3. **Cracks:** progress in 10 stages handed to the renderer as the target's crack stage; drawn with the outline (step 4).
 4. **Outline:** a line pipeline in `render` drawing the 12 edges of the target's box (collision box) slightly inflated, depth tested. Look check on the laptop → `needs-owner` part.

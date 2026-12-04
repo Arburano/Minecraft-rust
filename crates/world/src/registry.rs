@@ -98,6 +98,10 @@ pub struct BlockDef {
     /// Rigid-body data for grids (ADR-0019): shape defaults, then tags, then
     /// the `[physics]` table.
     pub physics: BlockPhysics,
+    /// How hard the block is to dig (`hardness` in the block file, T1-38);
+    /// `None` when the file gives none. Kept out of [`BlockProps`], which is
+    /// `Eq + Hash` and read in hot loops.
+    pub hardness: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +152,7 @@ impl BlockDef {
             props,
             tags: Vec::new(),
             physics: BlockPhysics::default_for(props.collision),
+            hardness: None,
         }
     }
 
@@ -160,12 +165,20 @@ impl BlockDef {
             &raw.model,
             &raw.textures,
             &raw.tint,
-            &raw.hardness,
             &raw.tool,
             &raw.components,
             &raw.tick,
         );
         check_name(&raw.id)?;
+        let hardness = match raw.hardness {
+            Some(h) if !(h.is_finite() && h >= 0.0) => {
+                return Err(RegistryError::Parse(format!(
+                    "{}: hardness must be a finite number >= 0",
+                    raw.id
+                )));
+            }
+            h => h.map(|h| h as f32),
+        };
         for tag in &raw.tags {
             check_name(tag)?;
         }
@@ -209,6 +222,7 @@ impl BlockDef {
             },
             tags: raw.tags,
             physics,
+            hardness,
         })
     }
 }
@@ -338,6 +352,7 @@ impl RegistryBuilder {
             entries: Vec::new(),
             props: Vec::new(),
             physics: Vec::new(),
+            hardness: Vec::new(),
             by_name: HashMap::new(),
         };
         for def in std::iter::once(air)
@@ -356,6 +371,7 @@ pub struct Registry {
     entries: Vec<String>,
     props: Vec<BlockProps>,
     physics: Vec<BlockPhysics>,
+    hardness: Vec<Option<f32>>,
     by_name: HashMap<String, BlockStateId>,
 }
 
@@ -385,6 +401,7 @@ impl Registry {
             self.entries.push(name);
             self.props.push(def.props);
             self.physics.push(def.physics);
+            self.hardness.push(def.hardness);
         }
         Ok(())
     }
@@ -426,6 +443,13 @@ impl Registry {
             .get(usize::from(id.0))
             .copied()
             .unwrap_or(BlockPhysics::CUBE)
+    }
+
+    /// Dig hardness of a state from its block file (T1-38); `None` when the
+    /// file gives none or the ID is unknown.
+    #[must_use]
+    pub fn hardness(&self, id: BlockStateId) -> Option<f32> {
+        self.hardness.get(usize::from(id.0)).copied().flatten()
     }
 
     /// Canonical string ID of a state, e.g. `mod:pipe[facing=north,waterlogged=false]`.
@@ -493,6 +517,7 @@ mod tests {
             props: BlockProps::AIR,
             tags: Vec::new(),
             physics: BlockPhysics::NONE,
+            hardness: None,
         };
         let mut a = RegistryBuilder::new();
         a.add_mod("pipes", vec![pipe.clone()])
@@ -562,6 +587,7 @@ mod tests {
             props: BlockProps::AIR,
             tags: Vec::new(),
             physics: BlockPhysics::NONE,
+            hardness: None,
         };
         let mut b = RegistryBuilder::new();
         b.add_mod("x", vec![many]);
@@ -589,6 +615,11 @@ mod tests {
         .expect("valid block");
         assert_eq!(def.props.collision, Collision::Model);
         assert_eq!(def.props.light_opacity, 0);
+        assert_eq!(def.hardness, Some(2.5));
+        assert!(
+            BlockDef::from_toml("id = \"x:y\"\nhardness = -1.0").is_err(),
+            "negative hardness"
+        );
         assert_eq!(
             def.states[1],
             ("waterlogged".into(), vec!["false".into(), "true".into()])
@@ -596,6 +627,7 @@ mod tests {
         let stone = BlockDef::from_toml("id = \"core:stone\"\nopaque = true").expect("valid");
         assert_eq!(stone.props.light_opacity, 15);
         assert_eq!(stone.props.mesher, MesherKind::Cubic, "default mesher");
+        assert_eq!(stone.hardness, None);
     }
 
     #[test]
