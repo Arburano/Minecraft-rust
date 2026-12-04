@@ -493,8 +493,55 @@ impl LodRenderer {
     }
 }
 
+/// The view distance (along the view axis) of a far-pass depth value: the
+/// far pass uses reversed depth from `near` (1.0) to `far` (0.0), see
+/// [`LodRenderer::prepare`]. A cleared texel (0.0) is at `far`. Reference for
+/// the depth hand-over to the terrain pass (T1-39).
+#[must_use]
+pub fn lod_view_distance(depth: f32, near: f32, far: f32) -> f32 {
+    near * far / (depth.clamp(0.0, 1.0) * (far - near) + near)
+}
+
+/// The terrain pass's depth (standard 0..1, [`crate::terrain::camera::perspective`])
+/// at view distance `d`, clamped to 0..1: beyond the terrain's far plane it
+/// is 1.0, the cleared value, so terrain is never hidden by far LOD that lies
+/// beyond the terrain's reach anyway (T1-39).
+#[must_use]
+pub fn terrain_depth(d: f32, near: f32, far: f32) -> f32 {
+    (far * (d - near) / ((far - near) * d)).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{lod_view_distance, terrain_depth};
+    use crate::terrain::camera::perspective;
+
+    /// Depth of a point `d` blocks ahead through a projection matrix.
+    fn project(m: glam::Mat4, d: f32) -> f32 {
+        let c = m * glam::Vec4::new(0.0, 0.0, -d, 1.0);
+        c.z / c.w
+    }
+
+    #[test]
+    fn depth_hand_over_matches_the_projections() {
+        let (fov, aspect) = (70f32.to_radians(), 16.0 / 9.0);
+        let lod = perspective(fov, aspect, 4096.0, 1.0); // reversed
+        let terrain = perspective(fov, aspect, 0.05, 512.0);
+        for d in [1.0f32, 3.5, 40.0, 300.0, 511.0] {
+            let back = lod_view_distance(project(lod, d), 1.0, 4096.0);
+            assert!((back - d).abs() / d < 1e-3, "{d} -> {back}");
+            let want = project(terrain, d);
+            let got = terrain_depth(back, 0.05, 512.0);
+            assert!((got - want).abs() < 1e-4, "{d}: {got} vs {want}");
+        }
+        // Cleared far depth and anything past the terrain's reach: 1.0.
+        assert_eq!(
+            terrain_depth(lod_view_distance(0.0, 1.0, 4096.0), 0.05, 512.0),
+            1.0
+        );
+        assert_eq!(terrain_depth(2000.0, 0.05, 512.0), 1.0);
+    }
+
     #[test]
     fn the_far_shader_validates() {
         let module = naga::front::wgsl::parse_str(super::SHADER).expect("parses");

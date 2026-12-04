@@ -92,6 +92,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-35](stage-1/T1-35-light-edits-under-100-us.md) | Light edits ≤ 100 µs p95 (in-place export of relit cells) | T1-34 | agent (cloud autopilot) | done |
 | [T1-37](stage-1/T1-37-main-thread-job-submission.md) | Longest main-thread job submission (light-job map built on the worker) | T1-34 | agent (cloud autopilot) + laptop | needs-owner |
 | [T1-38](stage-1/T1-38-gameplay-polish-part-1.md) | Gameplay polish, part 1: block outline, hold to dig, cracks (biome tints → T1-46) | — | agent (cloud autopilot) + laptop | needs-owner |
+| [T1-39](stage-1/T1-39-lod-depth-under-terrain.md) | LOD drawn over by ready terrain behind it: hand the LOD depth over to the terrain pass | T1-32 | agent (cloud autopilot) + laptop | in-progress |
 
 ### Stage 1: order and parallel work
 
