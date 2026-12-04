@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use lod::{LodTile, LodVertex, TileKey, mesh_tile, ring_tiles};
+use lod::{LodTile, LodVertex, TileKey, ViewCone, mesh_tile, refine_in_view, ring_tiles};
 
 /// Tiles asked for and not yet received, at most.
 const MAX_PENDING: usize = 48;
@@ -15,6 +15,9 @@ const MAX_PENDING: usize = 48;
 const RETRY: Duration = Duration::from_secs(10);
 /// Main-thread time per frame for meshing received tiles.
 const MESH_BUDGET: Duration = Duration::from_micros(1500);
+/// A tile no longer needed is drawn at most this long while the tiles
+/// replacing it arrive.
+const RETIRE_MAX: Duration = Duration::from_secs(3);
 
 /// What the renderer must do with a tile.
 pub enum LodChange<'a> {
@@ -31,13 +34,19 @@ pub struct FarView {
     /// Full-data distance in blocks (where the rings start).
     inner: f64,
     /// Block state → RGBA8 color.
-    colors: Vec<u32>,
+    colors: Vec<crate::textures::LodColors>,
     center: Option<(i32, i32)>,
     needed: Vec<TileKey>,
     needed_set: HashSet<TileKey>,
     pending: HashMap<TileKey, Instant>,
     received: VecDeque<LodTile>,
     shown: HashSet<TileKey>,
+    /// Shown tiles no longer needed, kept (since when) until the needed
+    /// tiles over their square are shown, so a zoom or a ring change never
+    /// opens a hole (T1-33).
+    retiring: HashMap<TileKey, Instant>,
+    /// The zoom cone the rings were last refined for.
+    cone: Option<ViewCone>,
     /// Meshes and removals for the renderer.
     changes: Vec<(TileKey, Option<Vec<LodVertex>>)>,
     scratch: Vec<LodVertex>,
@@ -59,6 +68,8 @@ impl FarView {
             pending: HashMap::new(),
             received: VecDeque::new(),
             shown: HashSet::new(),
+            retiring: HashMap::new(),
+            cone: None,
             changes: Vec::new(),
             scratch: Vec::new(),
             meshed: 0,
@@ -90,15 +101,18 @@ impl FarView {
         self.outer
     }
 
-    /// Block colors (RGBA8 by state id) for the meshes; meshed tiles keep
+    /// Block colors (top and side RGBA8 by state id) for the meshes; meshed tiles keep
     /// their colors until they are meshed again.
-    pub fn set_colors(&mut self, colors: Vec<u32>) {
+    pub fn set_colors(&mut self, colors: Vec<crate::textures::LodColors>) {
         self.colors = colors;
     }
 
     /// Drops every tile (a travel to another dimension).
     pub fn clear(&mut self) {
         for k in self.shown.drain() {
+            self.changes.push((k, None));
+        }
+        for (k, _) in self.retiring.drain() {
             self.changes.push((k, None));
         }
         self.received.clear();
@@ -114,20 +128,39 @@ impl FarView {
         }
     }
 
-    /// One frame: recompute the rings when the player moved, drop tiles no
-    /// longer needed, ask for missing ones (passed to `request`, nearest
-    /// first), mesh received tiles within the budget.
-    pub fn update(&mut self, pos: [f64; 2], mut request: impl FnMut(&[TileKey])) {
+    /// One frame: recompute the rings when the player moved or the zoom
+    /// cone (`cone`, T1-33: finer tiles where a zoomed view looks) changed,
+    /// retire tiles no longer needed, ask for missing ones (passed to
+    /// `request`, nearest first), mesh received tiles within the budget.
+    pub fn update(
+        &mut self,
+        pos: [f64; 2],
+        cone: Option<ViewCone>,
+        mut request: impl FnMut(&[TileKey]),
+    ) {
         let step = lod::tile_blocks(1) / 4;
         let cell = (
             (pos[0] as i32).div_euclid(step),
             (pos[1] as i32).div_euclid(step),
         );
-        if self.center != Some(cell) {
+        let cone_moved = match (&self.cone, &cone) {
+            (None, None) => false,
+            (Some(a), Some(b)) => {
+                let cos = a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1];
+                a.levels != b.levels || cos < (b.half_angle / 3.0).cos()
+            }
+            _ => true,
+        };
+        if self.center != Some(cell) || cone_moved {
             self.center = Some(cell);
+            self.cone = cone;
             ring_tiles(pos[0], pos[1], self.inner, self.outer, &mut self.needed);
+            if let Some(c) = &self.cone {
+                refine_in_view(pos[0], pos[1], c, &mut self.needed);
+            }
             self.needed_set.clear();
             self.needed_set.extend(self.needed.iter().copied());
+            let now = Instant::now();
             let gone: Vec<TileKey> = self
                 .shown
                 .iter()
@@ -136,11 +169,23 @@ impl FarView {
                 .collect();
             for k in gone {
                 self.shown.remove(&k);
-                self.changes.push((k, None));
+                self.retiring.insert(k, now);
+            }
+            // A retiring tile needed again is simply shown again.
+            let back: Vec<TileKey> = self
+                .retiring
+                .keys()
+                .copied()
+                .filter(|k| self.needed_set.contains(k))
+                .collect();
+            for k in back {
+                self.retiring.remove(&k);
+                self.shown.insert(k);
             }
             self.pending.retain(|k, _| self.needed_set.contains(k));
             self.received.retain(|t| self.needed_set.contains(&t.key));
         }
+        self.retire();
         // Requests, nearest first, while there is room.
         let now = Instant::now();
         self.pending.retain(|_, at| now.duration_since(*at) < RETRY);
@@ -171,12 +216,42 @@ impl FarView {
             let colors = &self.colors;
             mesh_tile(
                 &tile,
-                |b| colors.get(usize::from(b)).copied().unwrap_or(0xff80_8080),
+                |b| {
+                    colors
+                        .get(usize::from(b))
+                        .copied()
+                        .unwrap_or([0xff80_8080; 2])
+                },
                 &mut self.scratch,
             );
             self.shown.insert(tile.key);
             self.changes.push((tile.key, Some(self.scratch.clone())));
             self.meshed += 1;
+        }
+    }
+
+    /// Removes the retiring tiles whose square the shown needed tiles cover
+    /// (or that waited too long, or that nothing needed overlaps).
+    fn retire(&mut self) {
+        if self.retiring.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let (needed, shown) = (&self.needed, &self.shown);
+        let done: Vec<TileKey> = self
+            .retiring
+            .iter()
+            .filter(|(k, since)| {
+                now.duration_since(**since) >= RETIRE_MAX
+                    || !needed
+                        .iter()
+                        .any(|n| overlaps(**k, *n) && !shown.contains(n))
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for k in done {
+            self.retiring.remove(&k);
+            self.changes.push((k, None));
         }
     }
 
@@ -197,6 +272,13 @@ impl FarView {
     }
 }
 
+/// Whether two tiles' squares overlap.
+fn overlaps(a: TileKey, b: TileKey) -> bool {
+    let ((ax, az), sa) = (a.origin(), lod::tile_blocks(a.level));
+    let ((bx, bz), sb) = (b.origin(), lod::tile_blocks(b.level));
+    ax < bx + sb && bx < ax + sa && az < bz + sb && bz < az + sa
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,20 +287,20 @@ mod tests {
     fn asks_nearest_first_meshes_arrivals_and_drops_what_falls_out() {
         let mut far = FarView::new(12);
         let mut asked = Vec::new();
-        far.update([0.0, 0.0], |t| asked.extend_from_slice(t));
+        far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
         assert!(asked.is_empty(), "off by default");
         far.set_distance(256);
-        far.update([0.0, 0.0], |t| asked.extend_from_slice(t));
+        far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
         assert_eq!(asked.len(), MAX_PENDING, "as many as fit in flight");
         assert_eq!(asked[0].level, 1, "nearest first");
         // Nothing more while all are pending.
         let before = asked.len();
-        far.update([0.0, 0.0], |t| asked.extend_from_slice(t));
+        far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
         assert_eq!(asked.len(), before);
         // An answer is meshed and handed over; room for one more request.
         let key = asked[0];
         far.receive(LodTile::sample(key, |_, _| (64, 1)));
-        far.update([0.0, 0.0], |t| asked.extend_from_slice(t));
+        far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
         assert_eq!(asked.len(), before + 1);
         let mut meshes = 0;
         far.take_changes(|c| {
@@ -226,15 +308,58 @@ mod tests {
         });
         assert_eq!(meshes, 1);
         // Far away, the tile is no longer needed: removed.
-        far.update([100_000.0, 0.0], |_| {});
+        far.update([100_000.0, 0.0], None, |_| {});
         let mut removed = false;
         far.take_changes(|c| removed |= matches!(c, LodChange::Remove(k) if k == key));
         assert!(removed);
         // A tile nobody needs is ignored.
         far.receive(LodTile::sample(key, |_, _| (64, 1)));
-        far.update([100_000.0, 0.0], |_| {});
+        far.update([100_000.0, 0.0], None, |_| {});
         let mut any = false;
         far.take_changes(|c| any |= matches!(c, LodChange::Mesh(..)));
         assert!(!any);
+    }
+
+    /// Zooming in swaps the tiles ahead for finer ones, but each coarse tile
+    /// stays drawn until the finer ones over it arrive.
+    #[test]
+    fn a_zoom_keeps_coarse_tiles_until_the_fine_ones_arrive() {
+        let mut far = FarView::new(4);
+        far.set_distance(64);
+        let mut asked = Vec::new();
+        // Answer everything: all rings shown.
+        for _ in 0..20 {
+            asked.clear();
+            far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
+            for k in &asked {
+                far.receive(LodTile::sample(*k, |_, _| (64, 1)));
+            }
+        }
+        far.update([0.0, 0.0], None, |_| {});
+        far.take_changes(|_| {});
+        let coarse: Vec<TileKey> = far.shown.iter().copied().filter(|k| k.level > 1).collect();
+        assert!(!coarse.is_empty());
+        let cone = ViewCone {
+            dir: [0.0, -1.0],
+            half_angle: 0.2,
+            levels: 2,
+        };
+        asked.clear();
+        far.update([0.0, 0.0], Some(cone), |t| asked.extend_from_slice(t));
+        assert!(!asked.is_empty(), "finer tiles ahead are asked for");
+        let mut removed = 0;
+        far.take_changes(|c| removed += usize::from(matches!(c, LodChange::Remove(_))));
+        assert_eq!(removed, 0, "nothing removed before the fine tiles arrive");
+        assert!(!far.retiring.is_empty());
+        for _ in 0..40 {
+            for k in &asked {
+                far.receive(LodTile::sample(*k, |_, _| (64, 1)));
+            }
+            asked.clear();
+            far.update([0.0, 0.0], Some(cone), |t| asked.extend_from_slice(t));
+        }
+        far.take_changes(|c| removed += usize::from(matches!(c, LodChange::Remove(_))));
+        assert!(removed > 0, "the coarse tiles go once covered");
+        assert!(far.retiring.is_empty());
     }
 }

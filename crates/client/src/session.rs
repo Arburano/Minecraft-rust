@@ -254,6 +254,10 @@ pub struct Session {
     tick_cost: TickCost,
     /// Far LOD height tiles (T1-28).
     far: crate::far::FarView,
+    /// Zoom (T1-33): how many levels finer far tiles ahead are, and the
+    /// cone's half angle.
+    zoom_levels: u8,
+    zoom_half_angle: f64,
 }
 
 impl Session {
@@ -455,6 +459,8 @@ impl Session {
             cost: UpdateCost::default(),
             tick_cost: TickCost::default(),
             far: crate::far::FarView::new(radius),
+            zoom_levels: 0,
+            zoom_half_angle: 0.0,
         };
         session.request_view();
         Ok(session)
@@ -937,8 +943,16 @@ impl Session {
         });
         if self.far.distance() > 0.0 && self.spawned {
             let (remote, dim) = (&self.link.remote, self.dimension);
+            let cone = (self.zoom_levels > 0).then(|| {
+                let (sy, cy) = self.yaw.sin_cos();
+                lod::ViewCone {
+                    dir: [-sy, -cy],
+                    half_angle: self.zoom_half_angle,
+                    levels: self.zoom_levels,
+                }
+            });
             self.far
-                .update([self.body.pos.x, self.body.pos.z], |tiles| {
+                .update([self.body.pos.x, self.body.pos.z], cone, |tiles| {
                     remote.send_event(protocol::ClientEvent::LodRequest {
                         dimension: dim,
                         tiles: tiles
@@ -965,6 +979,14 @@ impl Session {
         }
     }
 
+    /// A zoomed view (T1-33): far tiles within `half_angle` (radians, on
+    /// the ground) of where the player looks become `levels` levels finer;
+    /// 0 levels is no zoom.
+    pub fn set_lod_zoom(&mut self, levels: u8, half_angle: f64) {
+        self.zoom_levels = levels;
+        self.zoom_half_angle = half_angle;
+    }
+
     /// The far view distance in blocks (0: off).
     #[must_use]
     pub fn far_view(&self) -> f64 {
@@ -972,7 +994,7 @@ impl Session {
     }
 
     /// Block colors (RGBA8 by state id) for far-LOD meshes.
-    pub fn set_lod_colors(&mut self, colors: Vec<u32>) {
+    pub fn set_lod_colors(&mut self, colors: Vec<crate::textures::LodColors>) {
         self.far.set_colors(colors);
     }
 

@@ -29,7 +29,7 @@ fn main() {
     let ctx = GenContext::new(seed, cfg, WorldBounds::default());
     let faces = client::textures::read_mod_faces(&mods);
     let textures = client::textures::build(&reg, &faces, &mut []);
-    let colors = client::textures::top_colors(&textures, reg.len());
+    let colors = client::textures::lod_colors(&textures, reg.len());
 
     let ground = ctx.top(x as i32, z as i32).0 as f32;
     let eye = Vec3::new(x, ground + height, z);
@@ -69,7 +69,12 @@ fn main() {
     for tile in &tiles {
         mesh_tile(
             tile,
-            |b| colors.get(usize::from(b)).copied().unwrap_or(0xff80_8080),
+            |b| {
+                colors
+                    .get(usize::from(b))
+                    .copied()
+                    .unwrap_or([0xff80_8080; 2])
+            },
             &mut verts,
         );
         total += verts.len();

@@ -66,6 +66,8 @@ struct Gpu {
     scene: Option<wgpu::TextureView>,
     path: TerrainPath,
     egui: egui_wgpu::Renderer,
+    /// Present modes the surface supports (T1-33: vsync picks among them).
+    present_modes: Vec<wgpu::PresentMode>,
 }
 
 fn scene_view(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
@@ -120,6 +122,42 @@ struct Keys {
     last_jump: Option<Instant>,
     /// A double tap waiting for the next tick.
     toggle_fly: bool,
+    /// Alt held: the zoom (T1-33).
+    zoom: bool,
+}
+
+/// The magnification Alt zooms to by default, and its range (T1-33).
+const ZOOM_DEFAULT: f32 = 4.0;
+const ZOOM_MIN: f32 = 2.0;
+const ZOOM_MAX: f32 = 16.0;
+/// How fast the zoom eases (1/s): about 90 % of the way in 0.15 s.
+const ZOOM_RATE: f32 = 15.0;
+
+/// The zoom `dt` seconds later, eased exponentially (in log space, so in
+/// and out feel the same) towards `target`.
+fn ease_zoom(zoom: f32, target: f32, dt: f32) -> f32 {
+    let k = 1.0 - (-ZOOM_RATE * dt.max(0.0)).exp();
+    let z = (zoom.ln() + (target.ln() - zoom.ln()) * k).exp();
+    if (z - target).abs() < 1e-3 { target } else { z }
+}
+
+/// The vertical field of view (degrees) magnified `zoom` times.
+fn zoomed_fov(fov_degrees: f32, zoom: f32) -> f32 {
+    let half = (fov_degrees.to_radians() / 2.0).tan() / zoom.max(1.0);
+    (2.0 * half.atan()).to_degrees()
+}
+
+/// What the far LOD refines for a zoom: `log2(zoom)` levels (a tile looks
+/// as near as one `zoom` times closer), within the horizontal half angle of
+/// the zoomed view plus a margin for turning.
+fn zoom_lod(fov_degrees: f32, aspect: f32, zoom: f32) -> (u8, f64) {
+    if zoom <= 1.0 {
+        return (0, 0.0);
+    }
+    let levels = zoom.log2().round().clamp(0.0, f32::from(lod::MAX_LEVEL)) as u8;
+    let v = zoomed_fov(fov_degrees, zoom).to_radians() / 2.0;
+    let h = (v.tan() * aspect).atan();
+    (levels, f64::from(h) * 1.5)
 }
 
 /// Two jump presses closer than this toggle flight.
@@ -150,6 +188,10 @@ struct Game {
     hotbar: Vec<(world::BlockStateId, &'static str)>,
     selected: usize,
     debug: bool,
+    /// The view's magnification now, eased towards the target (T1-33).
+    zoom: f32,
+    /// The magnification Alt zooms to (the wheel changes it while held).
+    zoom_power: f32,
     frame_ms: f32,
     /// The shader pack's post pass, if it has one.
     post: Option<render::terrain::post::PostPass>,
@@ -249,7 +291,8 @@ impl App {
         if old.vsync != self.settings.vsync
             && let Some(gpu) = &mut self.gpu
         {
-            gpu.config.present_mode = present_mode(self.opts.no_vsync, self.settings.vsync);
+            gpu.config.present_mode =
+                present_mode(self.opts.no_vsync, self.settings.vsync, &gpu.present_modes);
             gpu.surface.configure(&gpu.device, &gpu.config);
         }
         if let Some(game) = &mut self.game {
@@ -315,7 +358,9 @@ impl App {
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
-        config.present_mode = present_mode(self.opts.no_vsync, self.settings.vsync);
+        config.present_mode =
+            present_mode(self.opts.no_vsync, self.settings.vsync, &caps.present_modes);
+        let present_modes = caps.present_modes.clone();
         surface.configure(&selected.device, &config);
         self.menu.gpu_line = format!(
             "GPU: {} ({:?}), path {:?}",
@@ -351,6 +396,7 @@ impl App {
             egui_wgpu::RendererOptions::default(),
         );
         Ok(Gpu {
+            present_modes,
             depth: depth_view(&selected.device, config.width, config.height),
             scene: None,
             path: TerrainPath::default_for(selected.adapter.get_downlevel_capabilities().flags),
@@ -437,7 +483,7 @@ impl App {
                     session.registry(),
                 );
                 // Far LOD (T1-28): block colors from the textures.
-                session.set_lod_colors(client::textures::top_colors(
+                session.set_lod_colors(client::textures::lod_colors(
                     &textures,
                     session.registry().len(),
                 ));
@@ -468,6 +514,8 @@ impl App {
                     hotbar,
                     selected: 0,
                     debug: false,
+                    zoom: 1.0,
+                    zoom_power: ZOOM_DEFAULT,
                     frame_ms: 16.7,
                     post: None,
                     graph: None,
@@ -618,7 +666,7 @@ impl App {
             game.session.registry(),
         );
         game.view.set_textures(&gpu.device, &gpu.queue, &textures);
-        game.session.set_lod_colors(client::textures::top_colors(
+        game.session.set_lod_colors(client::textures::lod_colors(
             &textures,
             game.session.registry().len(),
         ));
@@ -689,6 +737,7 @@ impl App {
             KeyCode::ControlLeft => game.keys.sprint = down,
             KeyCode::ShiftLeft => game.keys.descend = down,
             KeyCode::F3 if down => game.debug = !game.debug,
+            KeyCode::AltLeft | KeyCode::AltRight => game.keys.zoom = down,
             KeyCode::Escape if down => {
                 game.paused = !game.paused;
                 game.keys = Keys::default();
@@ -733,6 +782,19 @@ impl App {
         let mut failed = None;
         if let Some(game) = &mut self.game {
             game.frame_ms = game.frame_ms * 0.95 + dt.as_secs_f32() * 1000.0 * 0.05;
+            let target = if game.keys.zoom && !game.paused {
+                game.zoom_power
+            } else {
+                1.0
+            };
+            game.zoom = ease_zoom(game.zoom, target, dt.as_secs_f32());
+            // Far tiles ahead get finer as soon as Alt is down, so they are
+            // on their way while the view narrows.
+            let aspect = self.gpu.as_ref().map_or(16.0 / 9.0, |g| {
+                g.config.width as f32 / g.config.height.max(1) as f32
+            });
+            let (levels, half) = zoom_lod(self.settings.fov_degrees, aspect, target);
+            game.session.set_lod_zoom(levels, half);
             if let Err(e) = game.session.update() {
                 failed = Some(e.to_string());
             }
@@ -866,7 +928,7 @@ impl App {
                 &gpu.queue,
                 &game.session,
                 &rs,
-                self.settings.fov_degrees,
+                zoomed_fov(self.settings.fov_degrees, game.zoom),
                 aspect,
                 alpha,
             );
@@ -1082,9 +1144,27 @@ fn wait_until(due: Instant) {
 }
 
 /// Vsync on unless `--no-vsync` (measurements) or the setting turns it off.
-fn present_mode(no_vsync_flag: bool, vsync: bool) -> wgpu::PresentMode {
+/// The frame cap under vsync through mailbox: the display's refresh rate
+/// (60 Hz when unknown), or the user's cap if lower.
+fn vsync_cap(cap: u32, refresh_millihertz: Option<u32>) -> u32 {
+    let refresh = refresh_millihertz.map_or(60, |m| m.div_ceil(1000)).max(30);
+    if cap == 0 { refresh } else { cap.min(refresh) }
+}
+
+/// With vsync, mailbox comes first where the surface has it (T1-33): no
+/// tearing, and no waiting for the display's refresh. On laptops where the
+/// discrete GPU presents through the integrated one, FIFO missed every
+/// other refresh and held the game at 30 FPS on a 60 Hz panel (seen on
+/// the owner's GTX 1660 Ti, T1-25 and T1-33).
+fn present_mode(
+    no_vsync_flag: bool,
+    vsync: bool,
+    supported: &[wgpu::PresentMode],
+) -> wgpu::PresentMode {
     if no_vsync_flag || !vsync {
         wgpu::PresentMode::AutoNoVsync
+    } else if supported.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
     } else {
         wgpu::PresentMode::AutoVsync
     }
@@ -1421,6 +1501,12 @@ impl ApplicationHandler for App {
                         MouseScrollDelta::LineDelta(_, y) => y > 0.0,
                         MouseScrollDelta::PixelDelta(p) => p.y > 0.0,
                     };
+                    // Zooming: the wheel sets the magnification.
+                    if g.keys.zoom {
+                        let f = if up { 2f32.sqrt() } else { 0.5f32.sqrt() };
+                        g.zoom_power = (g.zoom_power * f).clamp(ZOOM_MIN, ZOOM_MAX);
+                        return;
+                    }
                     // Flying: the wheel sets the fly speed; walking: the hotbar.
                     if g.session.is_flying() {
                         g.session.adjust_fly_speed(if up { 1 } else { -1 });
@@ -1446,6 +1532,8 @@ impl ApplicationHandler for App {
         {
             let s = f64::from(self.settings.mouse_sensitivity) / 1000.0;
             if let Some(g) = &mut self.game {
+                // Zoomed in, the view turns slower in proportion.
+                let s = s / f64::from(g.zoom);
                 g.session.look(-delta.0 * s, -delta.1 * s);
             }
         }
@@ -1470,6 +1558,20 @@ impl ApplicationHandler for App {
         } else {
             self.settings.max_fps
         };
+        // Vsync through mailbox does not wait for the display, so the cap
+        // keeps the display's rate (T1-33).
+        let mailbox = self
+            .gpu
+            .as_ref()
+            .is_some_and(|g| g.config.present_mode == wgpu::PresentMode::Mailbox);
+        let cap = match (
+            mailbox,
+            self.window.as_ref().and_then(|w| w.current_monitor()),
+        ) {
+            (true, Some(m)) => vsync_cap(cap, m.refresh_rate_millihertz()),
+            (true, None) => vsync_cap(cap, None),
+            _ => cap,
+        };
         if cap > 0 {
             let due = self.last_frame + Duration::from_secs_f64(1.0 / f64::from(cap));
             wait_until(due);
@@ -1486,5 +1588,51 @@ impl ApplicationHandler for App {
         {
             eprintln!("error: saving the world failed: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ease_zoom, present_mode, vsync_cap, zoom_lod, zoomed_fov};
+    use wgpu::PresentMode;
+
+    #[test]
+    fn the_zoom_narrows_the_view_eases_and_refines_the_lod() {
+        assert!((zoomed_fov(70.0, 1.0) - 70.0).abs() < 1e-4);
+        let z4 = zoomed_fov(70.0, 4.0);
+        let ratio = (70f32.to_radians() / 2.0).tan() / (z4.to_radians() / 2.0).tan();
+        assert!((ratio - 4.0).abs() < 1e-3, "4x magnification: {ratio}");
+        // Eases monotonically and arrives.
+        let mut z = 1.0;
+        let mut last = z;
+        for _ in 0..60 {
+            z = ease_zoom(z, 4.0, 1.0 / 60.0);
+            assert!(z >= last);
+            last = z;
+        }
+        assert_eq!(z, 4.0);
+        assert_eq!(zoom_lod(70.0, 1.6, 1.0).0, 0);
+        assert_eq!(zoom_lod(70.0, 1.6, 4.0).0, 2);
+        assert_eq!(zoom_lod(70.0, 1.6, 16.0).0, 4);
+        let (_, wide) = zoom_lod(70.0, 1.6, 2.0);
+        let (_, narrow) = zoom_lod(70.0, 1.6, 8.0);
+        assert!(narrow < wide && narrow > 0.0);
+    }
+
+    #[test]
+    fn vsync_prefers_mailbox_and_caps_at_the_refresh_rate() {
+        let both = [PresentMode::Fifo, PresentMode::Mailbox];
+        assert_eq!(present_mode(false, true, &both), PresentMode::Mailbox);
+        assert_eq!(
+            present_mode(false, true, &[PresentMode::Fifo]),
+            PresentMode::AutoVsync
+        );
+        assert_eq!(present_mode(false, false, &both), PresentMode::AutoNoVsync);
+        assert_eq!(present_mode(true, true, &both), PresentMode::AutoNoVsync);
+        assert_eq!(vsync_cap(0, Some(59_940)), 60);
+        assert_eq!(vsync_cap(0, Some(144_000)), 144);
+        assert_eq!(vsync_cap(0, None), 60);
+        assert_eq!(vsync_cap(40, Some(144_000)), 40, "a lower user cap stays");
+        assert_eq!(vsync_cap(250, Some(60_000)), 60);
     }
 }

@@ -38,11 +38,11 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 
 - A tile is 32 × 32 samples of the land's **surface height and top block**. Level `n` (1–5) samples every `2^(n+1)` blocks: 4, 8, 16, 32, 64, so a tile covers 128, 256, 512, 1,024 or 2,048 blocks.
 - **Rings:** level 1 covers from the player to `2·D0` (`D0`: the full-data distance; under the full-data area too since T1-32), and level `n` covers from `2^(n-1)·D0` to `2^n·D0`, up to the LOD distance. A tile belongs to a level if its square reaches into that level's ring. Every ring has about `3π·(D0/4)²` samples, so going from 64 to 256 chunks adds two cheap rings.
-- **Source (ADR-0011):** the server samples the generator's 2D pass (`GenContext::surface` plus the beach and sea rules), so LOD matches the full terrain (rivers, mountains, biomes). The client never has the seed. Not yet: edits and structures (trees) are not in the tiles.
+- **Source (ADR-0011):** the server samples the generator's 2D pass (`GenContext::surface` plus the beach and sea rules), so LOD matches the full terrain (rivers, mountains, biomes). The client never has the seed. Trees are drawn as canopy since T1-33 (below). Not yet: edits and other structures are not in the tiles.
 - **Protocol:** the client asks for tiles (`LodRequest`, nearest first, a few dozen in flight), and the server sends each as a `ChunkStream::Lod` stream (heights and top blocks, zstd).
 - **Client:**
   - tiles are meshed on workers: a flat top per sample, walls down to lower neighbors, skirts down at tile edges so rings never show gaps;
-  - colors are each block's average top-texture color.
+  - colors are each block's average top-texture color for tops and average side-texture color for walls (T1-33).
 - **Drawing:** a pass before the terrain, with its own projection to the LOD distance and its own depth buffer. The terrain pass then draws over it (painter's order: full data is always nearer), and fog ends at the LOD distance.
 
 ### Implementation (T1-28 part 1, 2026-12-01)
@@ -59,7 +59,7 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
   - LOD streams get the lowest QUIC priority, after every column.
 - **Client:**
   - `client::far::FarView`: rings around the player, at most 48 requests in flight, retries after 10 s, meshing within 1.5 ms per frame, removals when tiles fall out;
-  - `textures::top_colors`: each block's top face from its 1 × 1 mip;
+  - `textures::lod_colors` (T1-33; was `top_colors`): each block's top face and its four sides, averaged over the 16 × 16 mip in linear light and weighted by alpha;
   - the setting "Far view": off or 32–1024 chunks in steps of 32 (default 128; T1-31). It is off while it does not reach past the render distance, and the slider says so;
   - the debug overlay counts tiles.
 - **Render (`render::far::LodRenderer`):**
@@ -71,7 +71,7 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 
   With the far view on, the fog ends at the far view distance, so the terrain edge meets the LOD instead of fading into the sky.
 - **Not yet:**
-  - edits and trees in tiles;
+  - edits in tiles;
   - a disk cache;
   - checking requests against the player's position;
   - tiles meshed on workers instead of the main thread.
@@ -81,6 +81,17 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 - one level-2 tile is 1,079 bytes on the wire and encodes in 0.62 ms (`server` test);
 - far view 64 with 8 chunks of full data: 72 tiles, 0.82 M vertices, all shown 0.52 s after joining (`client` test `far_lod`, release);
 - far view 256 around a mountain (`client` example `far_preview`): 192 tiles sampled in 116 ms on one thread, 2.55 M vertices (39 MiB).
+
+### Trees, zoom and colors (T1-33, owner request 2026-12-04)
+
+- **Canopy.** `worldgen::stages::trees_in_column` makes the generator's tree decisions without writing blocks (`TreePlacer` uses it too, so both always agree). `server::lod::encode_tile` draws crowns over the samples:
+  - levels 1–3 from the real trees: for each sample cell, the area that 5 × 5 crown squares cover; a cell covered enough takes the tallest crown's top and its leaves. Enough is 50 % at level 1, 35 % at level 2, 20 % from level 3 (seen from afar at a low angle, crowns hide the ground between them);
+  - levels 4–5 from the biome's tree density: the expected covered share `1 − e^(−density · 25/256)` against 20 %, leaves at the average crown top. Forests (3 trees per column: 25 %) are canopy, plains (0.2: 2 %) are not.
+  - Cost (cloud VM, 4 vCPU, 1 run): 0.9 ms (level 1), 1.0 ms (2), 2.0 ms (3), 0.8 ms (4), 1.0 ms (5) per tile, sampling included (`forests_show_their_canopy_at_every_level`).
+- **Zoom.** Holding Alt magnifies the view 4× (the mouse wheel sets 2–16× while held; eased over ≈ 0.15 s; mouse sensitivity divided by the zoom). A tile looks as near as one `zoom` times closer, so tiles that reach into the zoomed view's horizontal cone (half angle × 1.5 for turning) are replaced by their descendants `round(log2 zoom)` levels finer (`lod::refine_in_view`: the descendants cover exactly the parent's square, so nothing new overlaps). Finer tiles are asked for as soon as Alt is down.
+- **No holes on a swap.** `FarView` keeps a tile that is no longer needed (zoom, ring change) drawn until every needed tile over its square is shown, for at most 3 s; a tile no needed tile overlaps goes at once.
+- **Colors.** Linear-light, alpha-weighted averages (a cut-out leaves texture is the leaves' color, not darkened by its holes), with separate side colors for walls: a grass block's walls are its side texture, not its green top.
+- **Not yet:** sampling the block textures in the LOD shader (their mip chain is the multi-level form of each texture; the GPU would pick the level by distance). Per-sample colors are enough at 4+ blocks per sample, and this needs the texture array bound to the far pass and a check on a real GPU.
 
 ## Budget
 

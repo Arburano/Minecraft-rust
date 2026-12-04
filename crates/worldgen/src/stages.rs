@@ -214,38 +214,83 @@ impl Stage for TreePlacer {
     }
 
     fn run(&self, ctx: &GenContext, col: &mut ProtoColumn) {
-        let cfg = &ctx.config;
         for ncz in col.pos.z - 1..=col.pos.z + 1 {
             for ncx in col.pos.x - 1..=col.pos.x + 1 {
-                let mut rng = ctx.rng(&[0x7e, i64::from(ncx), i64::from(ncz)]);
-                // Density from the biome at the neighbor column's center.
-                let center = ctx.surface(ncx * 16 + 8, ncz * 16 + 8);
-                let density = cfg.biomes[usize::from(center.biome)].trees_per_column;
-                let mut count = density.floor() as u32;
-                if rng.unit() < density.fract() {
-                    count += 1;
-                }
-                for _ in 0..count {
-                    let (ox, oz) = (ncx * 16 + rng.range(0, 16), ncz * 16 + rng.range(0, 16));
-                    let s = ctx.surface(ox, oz);
-                    let biome = &cfg.biomes[usize::from(s.biome)];
-                    // The kind growing at the origin; no random draw when a
-                    // biome has one kind, so single-kind data keeps its trees.
-                    let kind = match biome.trees.len() {
-                        0 => 0,
-                        1 => usize::from(biome.trees[0]),
-                        n => usize::from(biome.trees[rng.range(0, n as i32) as usize]),
-                    };
-                    let t = &cfg.tree_kinds[kind];
-                    let trunk = rng.range(t.min_trunk, t.max_trunk + 1);
-                    let beach = s.height <= cfg.sea_level + cfg.beach_max_above_sea;
-                    if beach || biome.trees_per_column <= 0.0 {
-                        continue;
-                    }
-                    place_tree(col, ctx, t, ox, s.height + 1, oz, trunk);
-                }
+                trees_in_column(ctx, ncx, ncz, |t| {
+                    let kind = &ctx.config.tree_kinds[t.kind];
+                    place_tree(col, ctx, kind, t.x, t.base, t.z, t.trunk);
+                });
             }
         }
+    }
+}
+
+/// One tree whose origin lies in a column (see [`trees_in_column`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeSpot {
+    /// Trunk position (world x, z).
+    pub x: i32,
+    /// Trunk position (world z).
+    pub z: i32,
+    /// The lowest trunk block (one above the ground).
+    pub base: i32,
+    /// Trunk height in blocks.
+    pub trunk: i32,
+    /// Index into the config's tree kinds.
+    pub kind: usize,
+}
+
+impl TreeSpot {
+    /// Highest leaf block of the crown.
+    #[must_use]
+    pub fn crown_top(&self, shape: crate::TreeShape) -> i32 {
+        match shape {
+            crate::TreeShape::Round => self.base + self.trunk + 1,
+            crate::TreeShape::Cone => self.base + self.trunk,
+        }
+    }
+}
+
+/// Half the width of every crown (a crown spans `2 · CROWN_RADIUS + 1`).
+pub const CROWN_RADIUS: i32 = 2;
+
+/// The trees whose origins lie in column `(cx, cz)`, in placement order:
+/// the same decisions as [`TreePlacer`], which writes them, and the far LOD,
+/// which draws them as canopy (T1-33). Deterministic for the seed.
+pub fn trees_in_column(ctx: &GenContext, cx: i32, cz: i32, mut f: impl FnMut(TreeSpot)) {
+    let cfg = &ctx.config;
+    let mut rng = ctx.rng(&[0x7e, i64::from(cx), i64::from(cz)]);
+    // Density from the biome at the column's center.
+    let center = ctx.surface(cx * 16 + 8, cz * 16 + 8);
+    let density = cfg.biomes[usize::from(center.biome)].trees_per_column;
+    let mut count = density.floor() as u32;
+    if rng.unit() < density.fract() {
+        count += 1;
+    }
+    for _ in 0..count {
+        let (ox, oz) = (cx * 16 + rng.range(0, 16), cz * 16 + rng.range(0, 16));
+        let s = ctx.surface(ox, oz);
+        let biome = &cfg.biomes[usize::from(s.biome)];
+        // The kind growing at the origin; no random draw when a biome has
+        // one kind, so single-kind data keeps its trees.
+        let kind = match biome.trees.len() {
+            0 => 0,
+            1 => usize::from(biome.trees[0]),
+            n => usize::from(biome.trees[rng.range(0, n as i32) as usize]),
+        };
+        let t = &cfg.tree_kinds[kind];
+        let trunk = rng.range(t.min_trunk, t.max_trunk + 1);
+        let beach = s.height <= cfg.sea_level + cfg.beach_max_above_sea;
+        if beach || biome.trees_per_column <= 0.0 {
+            continue;
+        }
+        f(TreeSpot {
+            x: ox,
+            z: oz,
+            base: s.height + 1,
+            trunk,
+            kind,
+        });
     }
 }
 
