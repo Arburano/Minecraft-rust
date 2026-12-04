@@ -384,6 +384,7 @@ impl App {
                 c.name, c.backend
             );
         }
+        self.menu.languages = client::i18n::languages(&self.play_mods);
         self.menu.gpu_names.clear();
         for c in selected.candidates.iter().chain(&selected.no_surface) {
             if c.device != render::selection::DeviceKind::Cpu

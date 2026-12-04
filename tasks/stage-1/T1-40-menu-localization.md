@@ -21,7 +21,7 @@ String tables in the `core` mod data: an English and a Ukrainian table, plus a l
    - `get(key)` falls back to English, then to the key;
    - tables `mods/core/data/lang/{en,uk}.toml` (flat `"key" = "text"`);
    - tests: the fallback order, non-string values rejected, `en` and `uk` have the same keys.
-2. **(setting done; UI pending)** `Settings::language` (default `"en"`, serde default, so old files load), and a "Language" choice in the settings menu. The list of languages = the `lang/*.toml` files present in the build's mods.
+2. **(done)** `Settings::language` (default `"en"`, serde default, so old files load), and a "Language" choice in the settings menu. The list of languages = the `lang/*.toml` files present in the build's mods.
 3. Replace the menu's literals with `strings.get("…")` keys. Fill `en.toml` and `uk.toml` with every key. The same-keys test keeps them in step.
 4. Docs: `client-menu-and-updater.md` (settings, strings), `docs/modding/` (how a mod adds a language).
 5. Later (not this task): merging tables across mods instead of last-mod-wins.

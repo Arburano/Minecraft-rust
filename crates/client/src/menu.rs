@@ -67,6 +67,8 @@ pub struct Menu {
     pub gpu_line: String,
     /// GPUs found at startup, for the settings' GPU list (T1-32).
     pub gpu_names: Vec<String>,
+    /// Menu languages the build's mods have tables for (T1-40).
+    pub languages: Vec<String>,
     packs_root: PathBuf,
     shader_cache: Option<(String, Result<ShaderPack, String>)>,
     /// The settings screen was opened from the pause screen.
@@ -189,6 +191,7 @@ impl Menu {
             message: None,
             gpu_line: String::new(),
             gpu_names: Vec::new(),
+            languages: vec![client::i18n::FALLBACK.to_owned()],
             direct: String::new(),
             add_name: String::new(),
             add_address: String::new(),
@@ -742,6 +745,17 @@ impl Menu {
 
     fn other_tab(&mut self, ui: &mut Ui) {
         let d = &mut self.draft;
+        ui.horizontal(|ui| {
+            ui.label("Language");
+            egui::ComboBox::from_id_salt("language")
+                .selected_text(d.language.clone())
+                .show_ui(ui, |ui| {
+                    for code in &self.languages {
+                        ui.selectable_value(&mut d.language, code.clone(), code.as_str());
+                    }
+                });
+        });
+        ui.add_space(8.0);
         let every = d.autosave_seconds;
         labeled_slider(
             ui,
