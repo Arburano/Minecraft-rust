@@ -501,3 +501,96 @@ fn mark(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use world::coords::BlockPos;
+    use world::{BlockStateId, ColumnPos, WorldBounds, WorldMap};
+    use worldgen::{GenContext, Pipeline, WorldgenConfig};
+
+    use super::LightWindow;
+    use crate::world_light::{WorldLight, light_column, props_from_registry};
+
+    const BOUNDS: WorldBounds = WorldBounds {
+        min_section_y: 0,
+        section_count: 8,
+    };
+
+    /// T1-35: the in-place export (changed cells only) stores exactly what
+    /// the full repack stores, Single/Packed form included, for small edits
+    /// (torches) and large ones (a shaft opened to the sky).
+    #[test]
+    fn cell_export_equals_full_repack() {
+        let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+        let reg = Arc::new(
+            mods.registry_builder()
+                .expect("blocks")
+                .build()
+                .expect("reg"),
+        );
+        let props = props_from_registry(&reg);
+        let src = mods.read("worldgen/overworld.toml").expect("config");
+        let ctx = GenContext::new(
+            5,
+            WorldgenConfig::from_toml(&src, &reg).expect("config"),
+            BOUNDS,
+        );
+        let mut map = WorldMap::new(Arc::clone(&reg), BOUNDS);
+        for x in -3..=3 {
+            for z in -3..=3 {
+                let col = Pipeline::overworld()
+                    .generate(&ctx, ColumnPos { x, z })
+                    .into_column(&reg)
+                    .expect("bounds");
+                map.insert_column(col).expect("bounds");
+            }
+        }
+        let lit = || {
+            let mut light = WorldLight::new();
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    light_column(&map, &mut light, ColumnPos { x, z }, &props).expect("lit");
+                }
+            }
+            light
+        };
+        let (mut fast, mut full) = (lit(), lit());
+        let (mut a, mut b) = (LightWindow::new(BOUNDS), LightWindow::new(BOUNDS));
+        for (w, light) in [(&mut a, &fast), (&mut b, &full)] {
+            w.recenter(ColumnPos::default());
+            assert!(w.warm(&map, light, &[], &props, 25));
+        }
+        let torch = props(reg.state_id("core:torch").expect("torch"));
+        let stone = props(reg.state_id("core:stone").expect("stone"));
+        let air = props(BlockStateId::AIR);
+        let mut edits = Vec::new();
+        for i in 0..12 {
+            let (x, z) = ((i * 7) % 48 - 16, (i * 13) % 48 - 16);
+            let h = map.height(x, z).expect("loaded");
+            edits.push(vec![(BlockPos::new(x, h, z), torch)]);
+            edits.push(vec![(BlockPos::new(x, h, z), air)]);
+            edits.push(vec![(BlockPos::new(x, h + 1, z), stone)]);
+        }
+        let h = map.height(3, 5).expect("loaded");
+        edits.push((2..h).map(|y| (BlockPos::new(3, y, 5), air)).collect());
+        edits.push(vec![(BlockPos::new(3, h + 3, 5), stone)]);
+        for step in edits {
+            for &(pos, p) in &step {
+                a.set_block(pos, p);
+                b.set_block(pos, p);
+            }
+            a.export(&mut fast);
+            b.export_full(&mut full);
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    for y in 0..8 {
+                        let sp = world::coords::SectionPos { x, y, z };
+                        assert_eq!(fast.get(sp), full.get(sp), "{sp:?}");
+                    }
+                }
+            }
+        }
+    }
+}
