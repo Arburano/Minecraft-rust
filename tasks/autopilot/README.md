@@ -1,0 +1,80 @@
+# Autopilot: hourly agent sessions
+
+An agent session starts every hour, takes one task from [`queue.md`](queue.md), and works on it. Every session works on **one branch, `autopilot`**. The owner merges it into `main` through one standing pull request. These rules keep sessions from overwriting each other.
+
+## The branch
+
+- All work goes to `autopilot`. Never push to `main` or to any other branch, and never force-push.
+- At the start of a session:
+  ```bash
+  git fetch origin autopilot main
+  git checkout -B autopilot origin/autopilot
+  git merge --no-edit origin/main
+  ```
+  If the merge conflicts outside `tasks/autopilot/queue.md`, abort it (`git merge --abort`). Work without it, and add a line under "Notes for the owner" in `queue.md`.
+- **Before every push:** `git pull --rebase origin autopilot`, then `git push origin autopilot`. Your own commits are not yet shared, so rebasing them is fine.
+- If the rebase conflicts in `queue.md`, keep both sides' rows. Each session only changes the rows of its own task.
+- If one open pull request from `autopilot` to `main` does not exist, open it: title "Autopilot: hourly tasks", body listing the tasks done. Never merge it; the owner does.
+
+## Claiming a task (the lock)
+
+Only one session works at a time. `queue.md` is the lock.
+
+1. If a row has status `in-progress` and its "Updated (UTC)" is **less than 75 minutes ago**, another session is running. Stop and change nothing.
+2. If a row is `in-progress` but older than 75 minutes, its session died or ran out of time. Take it over: read its "Next step" and its commits, and continue.
+3. Otherwise take the first `todo` row, top to bottom, whose "Depends on" rows are all `done`.
+4. **Claim before any other work.** In the row, set:
+   - Status: `in-progress`;
+   - Session: the session link;
+   - Updated (UTC): the current time.
+
+   Then commit `autopilot: claim <id>` and push.
+5. If the push is rejected, pull with rebase and read the queue again. If someone else claimed meanwhile, go back to step 1.
+
+## Working
+
+- Follow `AGENTS.md`:
+  - read the docs the task needs;
+  - create the task file `tasks/stage-N/<id>-<slug>.md` and add its row in `tasks/README.md`;
+  - write code with tests;
+  - add a benchmark wherever numbers are involved;
+  - update the docs;
+  - write the report in `task-reports/`;
+  - give honest numbers, marked as VM numbers.
+- Commit messages use the format `<id>: <what>`, in English, one logical step per commit.
+- Push after every logical step. Each push also refreshes "Updated (UTC)" and "Next step" in your row, so the lock stays fresh and someone can continue the task.
+- **Time budget: 50 minutes.** If the task is not finished by then:
+  - commit what builds;
+  - write a precise "Next step";
+  - keep the status `in-progress`;
+  - push and stop.
+
+  The next session continues from there.
+- **Before `done`:**
+  - `cargo fmt --all`;
+  - `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets`;
+  - the tests of the touched crates in release.
+
+  Run long test runs in the background; a single tool call times out after 10 minutes.
+- **Finishing:**
+  - set the status to `done`;
+  - set "Next step" to the report's path;
+  - push.
+
+  If time remains, claim the next task.
+
+## When to stop and hand over to the owner
+
+Set the status to `needs-owner`, write the question or the needed check in "Next step", push, and take the next task in these cases:
+
+- the task needs the laptop, a GPU, a playtest or a decision;
+- the task would break an `AGENTS.md` rule;
+- it needs an ADR change.
+
+A new ADR goes in as "Proposed"; mark the task `needs-owner` until the owner accepts it.
+
+## Statuses
+
+`todo` · `in-progress` · `needs-owner` · `done` · `dropped` (only by the owner)
+
+Only the owner adds, reorders or drops rows. A session may add rows only at the end, as follow-ups it found, with status `todo` and its own id under "Notes for the owner".

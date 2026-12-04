@@ -1,0 +1,35 @@
+# Autopilot queue
+
+Rules: [README.md](README.md). Take the first `todo` row whose dependencies are `done`. Change only the row of your own task.
+
+| Id | Task | Depends on | Status | Session | Updated (UTC) | Next step |
+| --- | --- | --- | --- | --- | --- | --- |
+| T1-35 | **Light edits ≤ 100 µs p95.** The window's torch edit costs 108–168 µs p50 on the VM (T1-34). Pack only the touched cells lazily, or keep the window's sections as the source and pack on read. Measure with the `light` bench `world_light`, both modes. | — | todo | | | |
+| T1-36 | **Smooth light and ambient occlusion in the mesher.** Per-vertex light averaged over the 4 cells around each corner, plus vertex AO as in classic voxel games. Same result for the greedy mesh (quads merge only with equal corners). Option in the settings; test, plus a benchmark of `fast_mesh` before and after. | — | todo | | | |
+| T1-37 | **Longest main-thread job submission ≈ 5 ms** (`load_rate 16 3`, T1-34). Find which job it is (Tracy zones or timing per job kind), then fix it or split it, so no single submission exceeds 1 ms. | — | todo | | | |
+| T1-38 | **Gameplay polish, part 1.** First check what exists. Then add the missing pieces: block highlight (outline of the targeted block), hold to dig (with break time and cracks once hardness exists; otherwise repeat with a delay), biome tints for grass and leaves. | — | todo | | | |
+| T1-39 | **LOD drawn over by ready terrain behind it.** A column that is not ready, but whose LOD is nearer than ready terrain behind it, is drawn over by that terrain. The terrain pass does not test the LOD's depth (T1-32 follow-up). Fix it with a depth test or an ordering, and add a test. | — | todo | | | |
+| T1-40 | **Menu localization.** String tables in the `core` mod data, an English and a Ukrainian table, and a language choice in the settings. Check `docs/open-questions.md` first. | — | todo | | | |
+| T1-41 | **T1-22 part 2b: translucent pass, setup hooks, GPU timestamps** (see the T1-22 task file). Cloud part only; the GPU check becomes `needs-owner`. | — | todo | | | |
+| T1-42 | **Faster world-map `get_block` / `set_block`** (2.8× / 2.4× the section access; target 2×). Add a per-caller column cache or a batch API. Benchmark before and after. | — | todo | | | |
+| T1-43 | **Edits in the far LOD.** A server-side LOD pyramid of the real world. Edited columns update their tiles, so buildings and edits show in the LOD (`lod.md`, voxel rings). Write the design in `lod.md` first. If it needs an ADR, write it as "Proposed" and mark the task `needs-owner`. | — | todo | | | |
+| T1-44 | **Block textures in the LOD shader** instead of one color per sample: the texture array in the far pass, with a mip chosen by distance. Cloud part only; the look check becomes `needs-owner`. | T1-39 | todo | | | |
+| T1-45 | **RGB block light.** Proposal only: an ADR ("Proposed") with the memory cost per section, the BFS cost per channel, and the mesh vertex format. Implementation waits for the owner. | T1-36 | todo | | | |
+
+## Waiting for the owner (not for sessions)
+
+Laptop checks and decisions from earlier tasks:
+
+- **Laptop checks:**
+  - T1-33: vsync 60 FPS, LOD trees, Alt zoom;
+  - T1-32: GPU choice;
+  - T1-34: light and loading numbers on bare metal;
+  - T1-19, T1-21, T1-23, T1-26: laptop look and frame checks;
+  - T1-28: the far LOD at 256.
+- **Stage 1 exit decision:** T1-15 / T1-20.
+- **Stage 2 checks:** T2-02, T2-03, T2-06 and T2-08; the stage 2 exit (T2-09) on the owner's machine.
+- **Start of stage 3:** the mod hook ≤ 1 µs task comes first.
+
+## Notes for the owner
+
+(Sessions add lines here: merge conflicts, questions, follow-ups found.)
