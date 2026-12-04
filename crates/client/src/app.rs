@@ -986,6 +986,11 @@ impl App {
                 ),
                 None => false,
             };
+            // The LOD's depth into the terrain's (T1-39): ready terrain behind
+            // nearer LOD then fails its depth test.
+            if far_drawn && let Some(game) = &self.game {
+                game.view.write_far_depth(&mut encoder, &gpu.depth);
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1004,7 +1009,11 @@ impl App {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &gpu.depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if far_drawn {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(1.0)
+                        },
                         store: if has_post {
                             wgpu::StoreOp::Store
                         } else {

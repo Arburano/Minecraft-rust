@@ -314,6 +314,12 @@ impl WorldView {
         self.far_on
     }
 
+    /// After [`Self::render_far`] drew: writes the LOD's depth into the
+    /// terrain's depth buffer, which the world pass then loads (T1-39).
+    pub fn write_far_depth(&self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView) {
+        self.far.write_terrain_depth(encoder, depth);
+    }
+
     /// Tells the far renderer which columns the terrain draws (all their
     /// mesh chunks are ready), when the meshes or the player's column
     /// changed (T1-32).
@@ -370,6 +376,8 @@ impl WorldView {
             let lod_proj = perspective(fov_degrees.to_radians(), aspect, lod_far + 256.0, 1.0)
                 * look_to(eye, dir, Vec3::Y);
             self.update_ready_mask(queue, session);
+            self.far
+                .set_planes((1.0, lod_far + 256.0), (0.1, far + 32.0));
             self.far.prepare(queue, lod_proj, eye, fog, SKY);
             fog
         } else {
