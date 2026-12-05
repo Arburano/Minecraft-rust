@@ -167,6 +167,9 @@ struct GpuBatch {
     quads: Range<u32>,
     /// Absolute quad ranges per direction inside `quads`.
     dirs: [Range<u32>; 6],
+    /// Absolute translucent quad ranges per direction inside `quads`, after
+    /// the opaque ones (T1-41).
+    tdirs: [Range<u32>; 6],
     /// [`mesh::RenderBucket::ModelInstances`]: range in the model arena.
     models: Range<u32>,
 }
@@ -207,6 +210,10 @@ pub struct TerrainRenderer {
     cull_margin: f32,
     /// (slot, quad range) per draw, rebuilt by `prepare`.
     draws: Vec<(u32, Range<u32>)>,
+    /// Translucent draws, batches back to front, rebuilt by `prepare`.
+    translucent_draws: Vec<(u32, Range<u32>)>,
+    /// Scratch for the back-to-front sort: (distance², slot, range).
+    translucent_sort: Vec<(f32, u32, Range<u32>)>,
     stats: FrameStats,
     /// Block texture views (shadow cascades bind them too).
     block_view: wgpu::TextureView,
@@ -719,6 +726,8 @@ impl TerrainRenderer {
             index_dirty: 0,
             cull_margin: 0.0,
             draws: Vec::new(),
+            translucent_draws: Vec::new(),
+            translucent_sort: Vec::new(),
             stats: FrameStats::default(),
             block_view,
             layers_view,
@@ -1063,6 +1072,13 @@ impl TerrainRenderer {
                 .extend(list.iter().map(|q| q.0 | ((dir as u64) << 61)));
             dirs[dir] = start..range.start + self.staging.len() as u32;
         }
+        let mut tdirs: [Range<u32>; 6] = Default::default();
+        for (dir, list) in packed.translucent.iter().enumerate() {
+            let start = range.start + self.staging.len() as u32;
+            self.staging
+                .extend(list.iter().map(|q| q.0 | ((dir as u64) << 61)));
+            tdirs[dir] = start..range.start + self.staging.len() as u32;
+        }
         queue.write_buffer(
             &self.quad_buf,
             u64::from(range.start) * QUAD_BYTES,
@@ -1080,6 +1096,7 @@ impl TerrainRenderer {
                 slot,
                 quads: range,
                 dirs,
+                tdirs,
                 models,
             },
         );
@@ -1228,6 +1245,7 @@ impl TerrainRenderer {
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(camera.view_proj);
         self.draws.clear();
+        self.translucent_sort.clear();
         let mut stats = FrameStats {
             batches_resident: self.batches.len() as u32,
             ..FrameStats::default()
@@ -1264,7 +1282,16 @@ impl TerrainRenderer {
             if let Some(o) = open {
                 self.draws.push((b.slot, o));
             }
+            // Translucent ranges are contiguous per batch; one draw each,
+            // sorted below (blending needs back to front).
+            let t = b.tdirs[0].start..b.tdirs[5].end;
+            if !t.is_empty() {
+                let center = pos.as_vec3() * size + Vec3::splat(size * 0.5);
+                let d2 = center.distance_squared(camera.position);
+                self.translucent_sort.push((d2, b.slot, t));
+            }
         }
+        back_to_front(&mut self.translucent_sort, &mut self.translucent_draws);
         for (_, r) in &self.draws {
             stats.quads_drawn += r.end - r.start;
         }
@@ -1331,11 +1358,42 @@ impl TerrainRenderer {
     pub fn stats(&self) -> FrameStats {
         self.stats
     }
+
+    /// The translucent draws of the last `prepare`: (batch slot, quad
+    /// range), batches back to front. The blended pass (T1-41 step 3)
+    /// records them after the opaque pass.
+    #[must_use]
+    pub fn translucent_draws(&self) -> &[(u32, Range<u32>)] {
+        &self.translucent_draws
+    }
+}
+
+/// Orders translucent batch draws back to front: `sorted` holds
+/// (distance² from the camera, slot, range); `out` receives the draws,
+/// farthest first. Ties keep slot order so the order is stable per frame.
+/// No allocation after warm-up.
+fn back_to_front(sorted: &mut [(f32, u32, Range<u32>)], out: &mut Vec<(u32, Range<u32>)>) {
+    sorted.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    out.clear();
+    out.extend(sorted.iter().map(|(_, slot, r)| (*slot, r.clone())));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_batches_draw_back_to_front() {
+        let mut items = vec![
+            (4.0, 2, 0..3),
+            (100.0, 0, 3..5),
+            (4.0, 1, 5..9),
+            (25.0, 3, 9..10),
+        ];
+        let mut out = Vec::new();
+        back_to_front(&mut items, &mut out);
+        assert_eq!(out, [(0, 3..5), (3, 9..10), (1, 5..9), (2, 0..3)]);
+    }
 
     #[test]
     fn default_path_follows_open_question_13() {
