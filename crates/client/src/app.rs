@@ -261,7 +261,11 @@ impl App {
             opts.mods.build(),
         );
         let play_mods = opts.mods.clone();
-        menu.message = error.map(|e| format!("Settings were damaged and reset: {e}"));
+        menu.languages = client::i18n::languages(&opts.mods);
+        let strings_error = load_strings(&mut menu, &opts.mods, &settings.language);
+        menu.message = error
+            .map(|e| menu.strings().fmt("settings.damaged", &[&e]))
+            .or(strings_error);
         Self {
             opts,
             settings,
@@ -301,6 +305,11 @@ impl App {
             game.session.set_far_view(self.settings.far_view);
             game.session
                 .set_render_distance(self.settings.render().render_distance as i32);
+        }
+        if old.language != self.settings.language
+            && let Some(e) = load_strings(&mut self.menu, &self.opts.mods, &self.settings.language)
+        {
+            self.menu.message = Some(e);
         }
         if old.resource_packs != self.settings.resource_packs {
             self.apply_resource_packs();
@@ -384,7 +393,6 @@ impl App {
                 c.name, c.backend
             );
         }
-        self.menu.languages = client::i18n::languages(&self.play_mods);
         self.menu.gpu_names.clear();
         for c in selected.candidates.iter().chain(&selected.no_surface) {
             if c.device != render::selection::DeviceKind::Cpu
@@ -866,11 +874,12 @@ impl App {
                     .or_else(|| {
                         g.session
                             .terrain_loading()
-                            .then(|| "Loading terrain…".to_owned())
+                            .then(|| menu.strings().get("hud.loading_terrain").to_owned())
                     })
                     .or_else(|| {
                         g.session.is_flying().then(|| {
-                            format!("Flying — speed ×{:.2} (mouse wheel)", g.session.fly_speed())
+                            let speed = format!("{:.2}", g.session.fly_speed());
+                            menu.strings().fmt("hud.flying", &[&speed])
                         })
                     });
                 let fps = settings.show_fps.then(|| 1000.0 / g.frame_ms.max(0.1));
@@ -881,13 +890,13 @@ impl App {
                     g.selected,
                     debug.as_deref(),
                     status.as_deref(),
-                    !g.session.is_playing(),
+                    (!g.session.is_playing()).then(|| menu.strings().get("hud.loading_world")),
                 );
                 if g.paused {
                     if menu.in_game_screen() {
                         menu_action = menu.show(&mut menu::layer(ui), settings);
                     } else {
-                        pause_action = menu::pause(&mut menu::layer(ui));
+                        pause_action = menu::pause(&mut menu::layer(ui), menu.strings());
                     }
                 }
             }
@@ -1659,5 +1668,17 @@ mod tests {
         assert_eq!(vsync_cap(0, None), 60);
         assert_eq!(vsync_cap(40, Some(144_000)), 40, "a lower user cap stays");
         assert_eq!(vsync_cap(250, Some(60_000)), 60);
+    }
+}
+
+/// Loads the menu strings for `lang` from `mods` into `menu` (T1-40); on an
+/// error the menu keeps its strings and the error is returned.
+fn load_strings(menu: &mut Menu, mods: &world::ModSet, lang: &str) -> Option<String> {
+    match client::i18n::Strings::load(mods, lang) {
+        Ok(s) => {
+            menu.set_strings(s);
+            None
+        }
+        Err(e) => Some(e),
     }
 }

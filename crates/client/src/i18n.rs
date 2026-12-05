@@ -109,6 +109,17 @@ impl Strings {
             .or_else(|| self.fallback.get(key))
             .map_or(key, String::as_str)
     }
+
+    /// The text for `key` with `{0}`, `{1}`, … replaced by `args` in order
+    /// (word order differs between languages, so the table places them).
+    #[must_use]
+    pub fn fmt(&self, key: &str, args: &[&dyn std::fmt::Display]) -> String {
+        let mut out = self.get(key).to_owned();
+        for (i, a) in args.iter().enumerate() {
+            out = out.replace(&format!("{{{i}}}"), &a.to_string());
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +138,15 @@ mod tests {
         assert_eq!(s.get("a"), "А");
         assert_eq!(s.get("b"), "B");
         assert_eq!(s.get("c"), "c");
+    }
+
+    #[test]
+    fn arguments_go_where_the_table_puts_them() {
+        let en = parse("\"a\" = \"{0} of {1}\"").expect("en");
+        let uk = parse("\"a\" = \"{1}: {0}\"").expect("uk");
+        let s = Strings::from_tables("uk", uk, en);
+        assert_eq!(s.fmt("a", &[&3, &"x"]), "x: 3");
+        assert_eq!(s.fmt("missing", &[&3]), "missing");
     }
 
     #[test]
