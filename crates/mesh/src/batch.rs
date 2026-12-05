@@ -101,6 +101,10 @@ impl RenderBatch {
             dst.clear();
             dst.extend(src.iter().map(|q| Quad(q.0 ^ xor)));
         }
+        for (dst, src) in chunk.translucent.iter_mut().zip(&quads.translucent) {
+            dst.clear();
+            dst.extend(src.iter().map(|q| Quad(q.0 ^ xor)));
+        }
         chunk.models.clear();
         chunk
             .models
@@ -140,6 +144,11 @@ impl RenderBatch {
             for chunk in self.chunks.iter() {
                 dst.extend_from_slice(&chunk.quads[dir]);
             }
+            let dst = &mut out.translucent[dir];
+            dst.clear();
+            for chunk in self.chunks.iter() {
+                dst.extend_from_slice(&chunk.translucent[dir]);
+            }
         }
         out.models.clear();
         for chunk in self.chunks.iter() {
@@ -157,21 +166,32 @@ impl RenderBatch {
 pub struct PackedBatch {
     /// One contiguous quad range per face direction.
     pub quads: [Vec<Quad>; 6],
+    /// One contiguous translucent quad range per face direction (drawn in
+    /// the blended pass).
+    pub translucent: [Vec<Quad>; 6],
     /// Block-model instances of all slots.
     pub models: Vec<ModelInstance>,
 }
 
 impl PackedBatch {
-    /// Total number of quads over all directions (the quad bucket only).
+    /// Total number of quads over all directions, opaque and translucent (the quad bucket only).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.quads.iter().map(Vec::len).sum()
+        self.quads
+            .iter()
+            .chain(&self.translucent)
+            .map(Vec::len)
+            .sum()
     }
 
     /// True when no bucket holds geometry.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.quads.iter().all(Vec::is_empty) && self.models.is_empty()
+        self.quads
+            .iter()
+            .chain(&self.translucent)
+            .all(Vec::is_empty)
+            && self.models.is_empty()
     }
 
     /// Number of entries in `bucket` (0 for buckets that are not

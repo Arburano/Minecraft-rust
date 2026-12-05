@@ -236,27 +236,65 @@ fn copy_box(
 ///   packed format with chunk-local coordinates;
 /// - [`RenderBucket::ModelInstances`]: one instance per block-model block.
 ///
+/// Quads of `translucent` blocks (`world::RenderLayer::Translucent`,
+/// water) move to [`Self::translucent`] after [`Self::split_translucent`]:
+/// the same 6 directions and quad format, drawn in the blended pass.
+///
 /// The batch copy ([`batch`]) adds the 0/32 offsets.
 #[derive(Clone, Debug, Default)]
 pub struct MeshChunkQuads {
     /// One quad list per face direction.
     pub quads: [Vec<Quad>; 6],
+    /// Translucent quads per face direction (empty until
+    /// [`Self::split_translucent`]).
+    pub translucent: [Vec<Quad>; 6],
     /// Block-model instances (empty until block models exist).
     pub models: Vec<ModelInstance>,
 }
 
 impl MeshChunkQuads {
-    /// Total number of quads over all directions (the
+    /// Total number of quads over all directions, opaque and translucent (the
     /// [`RenderBucket::PackedVoxelQuads`] bucket only).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.quads.iter().map(Vec::len).sum()
+        self.quads.iter().map(Vec::len).sum::<usize>() + self.translucent_len()
+    }
+
+    /// Number of translucent quads over all directions.
+    #[must_use]
+    pub fn translucent_len(&self) -> usize {
+        self.translucent.iter().map(Vec::len).sum()
     }
 
     /// True when no bucket holds geometry.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.quads.iter().all(Vec::is_empty) && self.models.is_empty()
+        self.quads.iter().all(Vec::is_empty)
+            && self.translucent.iter().all(Vec::is_empty)
+            && self.models.is_empty()
+    }
+
+    /// Moves the quads whose block state is translucent (`is_translucent`,
+    /// usually `render_layer == Translucent`) from [`Self::quads`] to
+    /// [`Self::translucent`], per direction, keeping the order of both
+    /// lists. Greedy quads never mix block states, so the split is exact.
+    /// Reuses capacity (no allocation after warm-up).
+    pub fn split_translucent(&mut self, is_translucent: impl Fn(BlockStateId) -> bool) {
+        for (src, dst) in self.quads.iter_mut().zip(&mut self.translucent) {
+            let mut last = u16::MAX;
+            let mut last_t = false;
+            src.retain(|q| {
+                let id = q.voxel_id() as u16;
+                if id != last {
+                    last = id;
+                    last_t = is_translucent(BlockStateId(id));
+                }
+                if last_t {
+                    dst.push(*q);
+                }
+                !last_t
+            });
+        }
     }
 
     /// Number of entries in `bucket` (0 for buckets that are not
@@ -272,7 +310,7 @@ impl MeshChunkQuads {
 
     /// Clears all buckets, keeping their capacity for the next re-mesh.
     pub fn clear(&mut self) {
-        for q in &mut self.quads {
+        for q in self.quads.iter_mut().chain(&mut self.translucent) {
             q.clear();
         }
         self.models.clear();

@@ -78,7 +78,8 @@ pub fn naive_faces(
 #[must_use]
 pub fn covered_faces(quads: &MeshChunkQuads) -> Vec<UnitFace> {
     let mut out = Vec::new();
-    for (dir, list) in quads.quads.iter().enumerate() {
+    let lists = quads.quads.iter().enumerate();
+    for (dir, list) in lists.chain(quads.translucent.iter().enumerate()) {
         let face = Face::from(dir as u8);
         let n = face.n();
         let axis = if n[0] != 0 {

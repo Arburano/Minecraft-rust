@@ -181,7 +181,7 @@ enum JobOutput {
     Failed(Target),
     Generated(Column),
     Lit(ColumnPos, Vec<(SectionPos, SectionLight)>),
-    Meshed(MeshChunkPos, MeshChunkQuads, ChunkVisibility),
+    Meshed(MeshChunkPos, Box<MeshChunkQuads>, ChunkVisibility),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -582,7 +582,7 @@ impl Loader {
                             keep + 1,
                         )
                     {
-                        self.store_mesh(m, quads, vis);
+                        self.store_mesh(m, *quads, vis);
                     }
                 }
             }
@@ -796,7 +796,7 @@ impl Loader {
                     let vis = ChunkVisibility::from_voxels(builder.voxels(), |v| {
                         registry.props(BlockStateId(v)).opaque
                     });
-                    JobOutput::Meshed(m, quads, vis)
+                    JobOutput::Meshed(m, Box::new(quads), vis)
                 });
             }
         }
