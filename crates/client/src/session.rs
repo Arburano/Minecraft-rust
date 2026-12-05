@@ -1182,6 +1182,30 @@ impl Session {
         DVec3::new(-sy * cp, sp, -cy * cp)
     }
 
+    /// Block and sky light (0–15) at `pos`, if its section is lit (T1-49,
+    /// the debug screen).
+    #[must_use]
+    pub fn light_at(&self, pos: BlockPos) -> Option<(u8, u8)> {
+        let l = self.light.get(SectionPos {
+            x: pos.x.div_euclid(16),
+            y: pos.y.div_euclid(16),
+            z: pos.z.div_euclid(16),
+        })?;
+        let (x, y, z) = (
+            pos.x.rem_euclid(16) as usize,
+            pos.y.rem_euclid(16) as usize,
+            pos.z.rem_euclid(16) as usize,
+        );
+        let i = (y * 16 + z) * 16 + x;
+        Some((l.block.get(i), l.sky.get(i)))
+    }
+
+    /// View yaw and pitch in radians (yaw 0 looks towards −Z).
+    #[must_use]
+    pub fn yaw_pitch(&self) -> (f64, f64) {
+        (self.yaw, self.pitch)
+    }
+
     /// The block under the crosshair.
     #[must_use]
     pub fn target(&self) -> Option<RayHit> {

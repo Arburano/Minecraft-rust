@@ -188,8 +188,14 @@ struct Game {
     paused: bool,
     acc: Duration,
     hotbar: Vec<(world::BlockStateId, &'static str)>,
+    /// Hotbar icons, in hotbar order (T1-49).
+    icons: Vec<Option<egui::TextureHandle>>,
     selected: usize,
+    /// The slot whose name shows over the hotbar, and since when.
+    name_shown: (usize, Instant),
     debug: bool,
+    /// F1: the HUD is hidden.
+    hud_hidden: bool,
     /// The view's magnification now, eased towards the target (T1-33).
     zoom: f32,
     /// The magnification Alt zooms to (the wheel changes it while held).
@@ -507,7 +513,7 @@ impl App {
                     gpu.config.format,
                     &textures,
                 );
-                let hotbar = HOTBAR
+                let hotbar: Vec<_> = HOTBAR
                     .iter()
                     .filter_map(|n| {
                         session
@@ -516,6 +522,7 @@ impl App {
                             .map(|id| (id, *n))
                     })
                     .collect();
+                let icons = hotbar_icons(&self.egui_ctx, &textures, session.registry(), &hotbar);
                 self.game = Some(Game {
                     session,
                     view,
@@ -523,8 +530,11 @@ impl App {
                     paused: false,
                     acc: Duration::ZERO,
                     hotbar,
+                    icons,
                     selected: 0,
+                    name_shown: (0, Instant::now()),
                     debug: false,
+                    hud_hidden: false,
                     zoom: 1.0,
                     zoom_power: ZOOM_DEFAULT,
                     frame_ms: 16.7,
@@ -682,6 +692,12 @@ impl App {
             game.session.registry(),
         );
         game.view.set_textures(&gpu.device, &gpu.queue, &textures);
+        game.icons = hotbar_icons(
+            &self.egui_ctx,
+            &textures,
+            game.session.registry(),
+            &game.hotbar,
+        );
         game.session.set_lod_colors(client::textures::lod_colors(
             &textures,
             game.session.registry().len(),
@@ -753,6 +769,7 @@ impl App {
             KeyCode::ControlLeft => game.keys.sprint = down,
             KeyCode::ShiftLeft => game.keys.descend = down,
             KeyCode::F3 if down => game.debug = !game.debug,
+            KeyCode::F1 if down => game.hud_hidden = !game.hud_hidden,
             KeyCode::AltLeft | KeyCode::AltRight => game.keys.zoom = down,
             KeyCode::Escape if down => {
                 game.paused = !game.paused;
@@ -866,16 +883,33 @@ impl App {
             _ => None,
         }
         .unwrap_or_default();
+        if let Some(g) = &mut self.game
+            && g.name_shown.0 != g.selected
+        {
+            g.name_shown = (g.selected, Instant::now());
+        }
         let (menu, settings, game) = (&mut self.menu, &self.settings, &self.game);
         let textures_line = &self.textures_line;
         let full = self.egui_ctx.run_ui(raw, |ui| match game {
             None => menu_action = menu.show(ui, settings),
             Some(g) => {
-                let names: Vec<&str> = g.hotbar.iter().map(|h| h.1).collect();
+                let names: Vec<String> = g
+                    .hotbar
+                    .iter()
+                    .map(|h| block_name(menu.strings(), h.1))
+                    .collect();
+                let slots: Vec<menu::HudSlot<'_>> = names
+                    .iter()
+                    .zip(&g.icons)
+                    .map(|(name, icon)| menu::HudSlot {
+                        name,
+                        icon: icon.as_ref().map(egui::TextureHandle::id),
+                    })
+                    .collect();
                 let debug = g.debug.then(|| {
-                    format!(
-                        "{}\n{textures_line}{stages_line}",
-                        debug_text(g, &menu.gpu_line)
+                    (
+                        debug_text(g),
+                        format!("{}\n{textures_line}{stages_line}", menu.gpu_line),
                     )
                 });
                 let notice = g
@@ -896,14 +930,25 @@ impl App {
                         })
                     });
                 let fps = settings.show_fps.then(|| 1000.0 / g.frame_ms.max(0.1));
+                // The name shows for 2 s after a switch, then fades in 0.5 s.
+                let since = if g.name_shown.0 == g.selected {
+                    g.name_shown.1.elapsed().as_secs_f32()
+                } else {
+                    0.0
+                };
                 menu::hud(
                     &mut menu::layer(ui),
-                    fps,
-                    &names,
-                    g.selected,
-                    debug.as_deref(),
-                    status.as_deref(),
-                    (!g.session.is_playing()).then(|| menu.strings().get("hud.loading_world")),
+                    &menu::HudView {
+                        fps,
+                        slots: &slots,
+                        selected: g.selected,
+                        name_alpha: (1.0 - (since - 2.0) / 0.5).clamp(0.0, 1.0),
+                        debug: debug.as_ref().map(|(l, r)| (l.as_str(), r.as_str())),
+                        status: status.as_deref(),
+                        loading: (!g.session.is_playing())
+                            .then(|| menu.strings().get("hud.loading_world")),
+                        hidden: g.hud_hidden,
+                    },
                 );
                 if g.paused {
                     if menu.in_game_screen() {
@@ -1284,37 +1329,117 @@ fn block_textures(
     (built, status)
 }
 
-fn debug_text(g: &Game, gpu_line: &str) -> String {
+/// The debug screen's left column (F3, T1-49): frame, position, facing,
+/// light, the targeted block, then loading and network numbers.
+fn debug_text(g: &Game) -> String {
     let p = g.session.player().pos;
     let l = g.session.loader().stats();
-    format!(
-        "{:.1} ms/frame ({:.0} FPS)\nx {:.2}  y {:.2}  z {:.2}\nloaded columns {}  meshes {}  jobs {}\nupload errors {}\n{gpu_line}",
-        g.frame_ms,
+    let b =
+        world::coords::BlockPos::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+    let (yaw, pitch) = g.session.yaw_pitch();
+    let light = g
+        .session
+        .light_at(b)
+        .map_or("not lit".to_owned(), |(bl, sky)| {
+            format!("{bl} block, {sky} sky")
+        });
+    let target = g.session.target().map_or("—".to_owned(), |hit| {
+        let name = g
+            .session
+            .map()
+            .get_block(hit.block)
+            .and_then(|id| g.session.registry().name(id))
+            .unwrap_or("?");
+        format!("{name} at {} {} {}", hit.block.x, hit.block.y, hit.block.z)
+    });
+    let mut out = format!(
+        "{:.0} FPS ({:.1} ms/frame)\n\nXYZ: {:.3} / {:.3} / {:.3}\nBlock: {} {} {}\nChunk: {} {} {} in column {} {}\nFacing: {} (yaw {:.1}°, pitch {:.1}°)\nLight: {light}\nLooking at: {target}\n\nloaded columns {}  meshes {}  jobs {}\nupload errors {}",
         1000.0 / g.frame_ms.max(0.1),
+        g.frame_ms,
         p.x,
         p.y,
         p.z,
+        b.x,
+        b.y,
+        b.z,
+        b.x.rem_euclid(16),
+        b.y.rem_euclid(16),
+        b.z.rem_euclid(16),
+        b.x.div_euclid(16),
+        b.z.div_euclid(16),
+        facing(yaw),
+        yaw.to_degrees(),
+        pitch.to_degrees(),
         g.session.map().len(),
         g.session.loader().meshes().len(),
         l.submitted,
         g.view.upload_errors(),
-    ) + &{
-        let (shown, needed, pending) = g.session.lod_counts();
-        if g.session.far_view() > 0.0 {
-            format!(
-                "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
-                g.session.far_view() / 16.0,
-                g.view.far_tiles()
-            )
-        } else {
-            String::new()
-        }
-    } + &g.session.net_stats().map_or(String::new(), |n| {
-        format!(
+    );
+    let (shown, needed, pending) = g.session.lod_counts();
+    if g.session.far_view() > 0.0 {
+        out += &format!(
+            "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
+            g.session.far_view() / 16.0,
+            g.view.far_tiles()
+        );
+    }
+    if let Some(n) = g.session.net_stats() {
+        out += &format!(
             "\nserver: {} players in view, {} corrections (max {:.2} blocks)",
             n.others, n.corrections, n.max_correction
-        )
-    })
+        );
+    }
+    out
+}
+
+/// Compass direction of a view yaw (0 looks towards −Z, north; positive
+/// turns towards −X, west).
+fn facing(yaw: f64) -> &'static str {
+    let q = (yaw.to_degrees().rem_euclid(360.0) / 90.0).round() as i32 % 4;
+    ["north (−Z)", "west (−X)", "south (+Z)", "east (+X)"][q as usize]
+}
+
+/// A block's display name: `block.core.<name>` from the string tables, or
+/// the id with underscores as spaces and capitals (T1-49).
+fn block_name(strings: &client::i18n::Strings, name: &str) -> String {
+    let key = format!("block.core.{name}");
+    let text = strings.get(&key);
+    if text != key {
+        return text.to_owned();
+    }
+    name.split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The hotbar's icons as egui textures (nearest filtering, so pixel art
+/// stays sharp).
+fn hotbar_icons(
+    ctx: &egui::Context,
+    textures: &client::textures::BlockTextures,
+    registry: &world::Registry,
+    hotbar: &[(world::BlockStateId, &'static str)],
+) -> Vec<Option<egui::TextureHandle>> {
+    let n = client::textures::ICON_SIZE;
+    hotbar
+        .iter()
+        .map(|(id, name)| {
+            let flat = registry.props(*id).collision == world::registry::Collision::None;
+            client::textures::block_icon(textures, usize::from(id.0), flat).map(|rgba| {
+                ctx.load_texture(
+                    format!("icon:{name}"),
+                    egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba),
+                    egui::TextureOptions::NEAREST,
+                )
+            })
+        })
+        .collect()
 }
 
 /// Copies the frame for a screenshot (the surface allows `COPY_SRC`).

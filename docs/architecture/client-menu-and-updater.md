@@ -89,7 +89,7 @@ Menu responsibilities (formerly the launcher's responsibilities):
   - WASD, Space (jump / swim up / fly up; double-tap toggles flight), Ctrl (sprint), Shift (fly down), mouse look with the cursor grabbed;
   - holding the left button digs: the block breaks after `1.5 s × hardness` (open question 24; no hardness breaks at once, then one block per 0.25 s while held; `client::digging`, T1-38); right click places the selected block;
   - the targeted block has a thin dark outline (`render::outline`, T1-38);
-  - 1–9 and the mouse wheel pick from the hotbar; while flying the wheel sets the fly speed instead, shown above the hotbar; F3 shows the debug overlay;
+  - 1–9 and the mouse wheel pick from the hotbar; while flying the wheel sets the fly speed instead, shown above the hotbar; F3 shows the debug screen; F1 hides the HUD;
   - Esc pauses ("Back to game", "Save and quit to title"), and losing focus pauses too.
   
   Rendering is the T1-11 terrain renderer with cave culling and the profile's distance and fog.
@@ -113,5 +113,24 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **String tables** are mod data: `data/lang/<code>.toml`, a flat TOML table of `"key" = "text"` (`client::i18n`). The `core` mod ships `en` and `uk`. Keys are dotted ids (`menu.settings`, `settings.render_distance`); `{0}`, `{1}`, … are arguments, and a table may place them in any order (`Strings::fmt`).
 - **Lookup:** the chosen language, then English, then the key itself, so a missing string shows its key instead of failing. A test keeps `en.toml` and `uk.toml` on the same keys.
 - **Choice:** `settings.toml` → `language` (default `"en"`; older files load as English). Settings → "World and textures" → Language lists the codes that have a `lang/*.toml` next to the English table; the menu switches when the settings are saved (Back).
-- **What is translated:** every menu screen, the pause screen, the settings, the HUD's loading and flying notices. Not translated: the legal notice (`docs/legal.md` rule 4 fixes its text), the build's title, the F3 debug overlay (for developers), and error texts from lower crates.
+- **What is translated:** every menu screen, the pause screen, the settings, the HUD's loading and flying notices, block names (`block.<mod>.<block>`; a missing key shows the id with spaces and capitals). Not translated: the legal notice (`docs/legal.md` rule 4 fixes its text), the build's title, the F3 debug overlay (for developers), and error texts from lower crates.
 - For now the last mod in load order that has a language's file provides the whole table (`ModSet::find`); merging tables across mods is a follow-up.
+
+## HUD (T1-49)
+
+- **Hotbar:** 9 slots of 40 points at the bottom center, dark translucent backgrounds, slot numbers, a white frame on the selected slot.
+- **Block icons** (`textures::block_icon`): made from the block textures in use, so packs and the player's own installation show their own look.
+  - A full block is an isometric cube: top, south and east faces, shaded 1.0 / 0.8 / 0.6 like the terrain.
+  - A block without collision (a torch) is its side texture, drawn flat.
+  - The icons are rebuilt when the textures change and drawn with nearest filtering.
+- **Selected block's name:** shown over the hotbar for 2 s after a switch, then faded out in 0.5 s. Names come from the string tables.
+- **Text:** the status line (notices, flying, loading terrain) is above the name. All HUD text has a one-pixel shadow.
+- **Crosshair:** white over a dark outline, readable on snow and sky.
+- **Debug screen (F3):**
+  - Left column: FPS, position, block, chunk and column, facing with yaw and pitch, block and sky light at the feet, the targeted block, then loading, far-view and network numbers.
+  - Right column: GPU, textures and graph stage times.
+  - Each line has a translucent dark background. The FPS counter moves into it.
+- **F1** hides everything but the loading message.
+- **Preview:** the `menu_preview` test draws the scenes `hud` and `hud-debug` with real icons.
+- **Not done yet:** HUD scale (with the graphics settings, T1-48); health, hunger and an inventory (stage 4 gameplay).
+

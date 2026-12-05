@@ -96,6 +96,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-40](stage-1/T1-40-menu-localization.md) | Menu localization: string tables in `core`, English and Ukrainian, language setting | — | agent (cloud autopilot) + laptop | needs-owner |
 | [T1-41](stage-1/T1-41-translucent-pass.md) | T1-22 part 2b: translucent pass, setup hooks, GPU timestamps | T1-22 | agent (cloud autopilot) + laptop | needs-owner |
 | [T1-47](stage-1/T1-47-terrain-from-high-above.md) | Terrain disappears when flying high | T1-39 | agent (cloud) | done (owner: look check) |
+| [T1-49](stage-1/T1-49-hud.md) | HUD: hotbar with block icons, block names, debug screen, F1 | T1-38, T1-40 | agent (cloud) | done (owner: look check) |
 
 ### Stage 1: order and parallel work
 

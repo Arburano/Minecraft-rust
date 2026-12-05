@@ -1169,83 +1169,236 @@ pub fn pause(ui: &mut Ui, t: &client::i18n::Strings) -> PauseAction {
     action
 }
 
-/// Crosshair, hotbar and the optional debug text.
-pub fn hud(
-    ui: &mut Ui,
-    fps: Option<f32>,
-    hotbar: &[&str],
-    selected: usize,
-    debug: Option<&str>,
-    status: Option<&str>,
-    loading: Option<&str>,
-) {
+/// One hotbar slot (T1-49).
+#[derive(Clone, Copy, Debug)]
+pub struct HudSlot<'a> {
+    /// The block's display name.
+    pub name: &'a str,
+    /// Its icon, if built (`textures::block_icon`).
+    pub icon: Option<egui::TextureId>,
+}
+
+/// What the HUD shows in a frame (T1-49).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HudView<'a> {
+    /// Frames per second, when the counter is on.
+    pub fps: Option<f32>,
+    /// The hotbar.
+    pub slots: &'a [HudSlot<'a>],
+    /// The selected slot.
+    pub selected: usize,
+    /// Opacity of the selected block's name over the hotbar (0 hides it).
+    pub name_alpha: f32,
+    /// The debug screen (F3): left and right columns.
+    pub debug: Option<(&'a str, &'a str)>,
+    /// A line over the hotbar (notices, flying).
+    pub status: Option<&'a str>,
+    /// A message in the middle while the world loads.
+    pub loading: Option<&'a str>,
+    /// F1: only the loading message is drawn.
+    pub hidden: bool,
+}
+
+/// Edge of a hotbar slot in points.
+const SLOT: f32 = 40.0;
+
+/// Crosshair, hotbar with block icons, the selected block's name, status
+/// lines and the debug screen (T1-49).
+pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
     egui::CentralPanel::no_frame().show(ui, |ui| {
         let rect = ui.max_rect();
         let c = rect.center();
         let p = ui.painter();
-        let stroke = egui::Stroke::new(2.0, Color32::WHITE);
-        p.line_segment([c - egui::vec2(8.0, 0.0), c + egui::vec2(8.0, 0.0)], stroke);
-        p.line_segment([c - egui::vec2(0.0, 8.0), c + egui::vec2(0.0, 8.0)], stroke);
-        let text: Vec<String> = hotbar
-            .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                if i == selected {
-                    format!("[{} {n}]", i + 1)
-                } else {
-                    format!("{} {n}", i + 1)
-                }
-            })
-            .collect();
-        p.text(
-            rect.center_bottom() - egui::vec2(0.0, 16.0),
-            egui::Align2::CENTER_BOTTOM,
-            text.join("   "),
-            egui::FontId::proportional(15.0),
-            Color32::WHITE,
-        );
-        if let Some(s) = status {
-            p.text(
-                rect.center_bottom() - egui::vec2(0.0, 40.0),
-                egui::Align2::CENTER_BOTTOM,
-                s,
-                egui::FontId::proportional(15.0),
-                Color32::from_rgb(255, 240, 160),
-            );
-        }
-        if let Some(loading) = loading {
-            p.text(
+        if let Some(loading) = v.loading {
+            shadowed(
+                p,
                 c + egui::vec2(0.0, 40.0),
                 egui::Align2::CENTER_CENTER,
                 loading,
-                egui::FontId::proportional(22.0),
+                22.0,
                 Color32::WHITE,
             );
         }
-        if let Some(f) = fps {
+        if v.hidden {
+            return;
+        }
+        // Crosshair: white over a dark outline, readable on snow and sky.
+        for (w, color) in [(4.0, Color32::from_black_alpha(160)), (2.0, Color32::WHITE)] {
+            let stroke = egui::Stroke::new(w, color);
+            let e = 9.0 + (w - 2.0) / 2.0;
+            p.line_segment([c - egui::vec2(e, 0.0), c + egui::vec2(e, 0.0)], stroke);
+            p.line_segment([c - egui::vec2(0.0, e), c + egui::vec2(0.0, e)], stroke);
+        }
+        // Hotbar.
+        let n = v.slots.len();
+        let width = SLOT * n as f32;
+        let left = rect.center().x - width / 2.0;
+        let top = rect.bottom() - SLOT - 6.0;
+        for (i, slot) in v.slots.iter().enumerate() {
+            let r = egui::Rect::from_min_size(
+                egui::pos2(left + SLOT * i as f32, top),
+                egui::vec2(SLOT, SLOT),
+            );
+            p.rect_filled(r, 0.0, Color32::from_black_alpha(140));
+            p.rect_stroke(
+                r.shrink(0.5),
+                0.0,
+                egui::Stroke::new(1.0, Color32::from_gray(110)),
+                egui::StrokeKind::Inside,
+            );
+            let inner = r.shrink(4.0);
+            match slot.icon {
+                Some(id) => {
+                    p.image(
+                        id,
+                        inner,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                None => {
+                    let short: String = slot.name.chars().take(3).collect();
+                    p.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        short,
+                        egui::FontId::proportional(13.0),
+                        Color32::WHITE,
+                    );
+                }
+            }
             p.text(
+                r.left_top() + egui::vec2(3.0, 1.0),
+                egui::Align2::LEFT_TOP,
+                format!("{}", i + 1),
+                egui::FontId::monospace(10.0),
+                Color32::from_gray(190),
+            );
+        }
+        if v.selected < n {
+            let r = egui::Rect::from_min_size(
+                egui::pos2(left + SLOT * v.selected as f32, top),
+                egui::vec2(SLOT, SLOT),
+            )
+            .expand(2.0);
+            p.rect_stroke(
+                r,
+                1.0,
+                egui::Stroke::new(3.0, Color32::WHITE),
+                egui::StrokeKind::Inside,
+            );
+        }
+        // The selected block's name, then the status line above it.
+        let mut y = top - 8.0;
+        if let Some(slot) = v.slots.get(v.selected).filter(|_| v.name_alpha > 0.0) {
+            let a = (v.name_alpha.clamp(0.0, 1.0) * 255.0) as u8;
+            shadowed(
+                p,
+                egui::pos2(rect.center().x, y),
+                egui::Align2::CENTER_BOTTOM,
+                slot.name,
+                16.0,
+                Color32::from_rgba_unmultiplied(255, 255, 255, a),
+            );
+            y -= 22.0;
+        }
+        if let Some(s) = v.status {
+            shadowed(
+                p,
+                egui::pos2(rect.center().x, y),
+                egui::Align2::CENTER_BOTTOM,
+                s,
+                15.0,
+                Color32::from_rgb(255, 240, 160),
+            );
+        }
+        if let Some(f) = v.fps.filter(|_| v.debug.is_none()) {
+            shadowed(
+                p,
                 rect.right_top() + egui::vec2(-8.0, 8.0),
                 egui::Align2::RIGHT_TOP,
-                format!("{f:.0} FPS"),
-                egui::FontId::monospace(14.0),
+                &format!("{f:.0} FPS"),
+                14.0,
                 Color32::WHITE,
             );
         }
-        if let Some(d) = debug {
-            p.text(
-                rect.left_top() + egui::vec2(8.0, 8.0),
+        if let Some((l, r)) = v.debug {
+            debug_column(
+                p,
+                rect.left_top() + egui::vec2(6.0, 6.0),
                 egui::Align2::LEFT_TOP,
-                d,
-                egui::FontId::monospace(13.0),
-                Color32::WHITE,
+                l,
+            );
+            debug_column(
+                p,
+                rect.right_top() + egui::vec2(-6.0, 6.0),
+                egui::Align2::RIGHT_TOP,
+                r,
             );
         }
     });
 }
 
+/// Text with a one-pixel dark shadow.
+fn shadowed(
+    p: &egui::Painter,
+    pos: egui::Pos2,
+    align: egui::Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
+    let font = egui::FontId::proportional(size);
+    let shadow = Color32::from_black_alpha(color.a().min(200));
+    p.text(
+        pos + egui::vec2(1.0, 1.0),
+        align,
+        text,
+        font.clone(),
+        shadow,
+    );
+    p.text(pos, align, text, font, color);
+}
+
+/// Debug lines, each on its own translucent dark background.
+fn debug_column(p: &egui::Painter, at: egui::Pos2, align: egui::Align2, text: &str) {
+    let font = egui::FontId::monospace(13.0);
+    let mut y = at.y;
+    for line in text.lines() {
+        if line.is_empty() {
+            y += 6.0;
+            continue;
+        }
+        let galley = p.layout_no_wrap(line.to_owned(), font.clone(), Color32::WHITE);
+        let size = galley.size();
+        let x = if align == egui::Align2::RIGHT_TOP {
+            at.x - size.x
+        } else {
+            at.x
+        };
+        let r = egui::Rect::from_min_size(egui::pos2(x, y), size).expand2(egui::vec2(2.0, 0.5));
+        p.rect_filled(r, 0.0, Color32::from_black_alpha(130));
+        p.galley(egui::pos2(x, y), galley, Color32::WHITE);
+        y += size.y + 1.0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A HUD with one stone slot whose name is showing.
+    fn stone_hud() -> HudView<'static> {
+        const SLOTS: [HudSlot<'static>; 1] = [HudSlot {
+            name: "Stone",
+            icon: None,
+        }];
+        HudView {
+            slots: &SLOTS,
+            name_alpha: 1.0,
+            ..HudView::default()
+        }
+    }
 
     fn english() -> client::i18n::Strings {
         let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
@@ -1289,7 +1442,7 @@ mod tests {
         let mut texts = Vec::new();
         for _ in 0..2 {
             let full = frame(&ctx, |ui| {
-                hud(&mut layer(ui), None, &["stone"], 0, None, None, None);
+                hud(&mut layer(ui), &stone_hud());
                 let _ = pause(&mut layer(ui), &english());
             });
             texts = visible_texts(&full);
@@ -1305,10 +1458,7 @@ mod tests {
                 "{want} not visible in {texts:?}"
             );
         }
-        assert!(
-            texts.iter().any(|t| t.contains("stone")),
-            "the HUD is still drawn"
-        );
+        assert!(texts.iter().any(|t| t == "Stone"), "the HUD is still drawn");
     }
 
     #[test]
@@ -1318,7 +1468,7 @@ mod tests {
         let mut texts = Vec::new();
         for _ in 0..2 {
             let full = frame(&ctx, |ui| {
-                hud(ui, None, &["stone"], 0, None, None, None);
+                hud(ui, &stone_hud());
                 let _ = pause(ui, &english());
             });
             texts = visible_texts(&full);
@@ -1340,7 +1490,7 @@ mod tests {
         let mut texts = Vec::new();
         for _ in 0..2 {
             let full = frame(&ctx, |ui| {
-                hud(&mut layer(ui), None, &["stone"], 0, None, None, None);
+                hud(&mut layer(ui), &stone_hud());
                 let a = menu.show(&mut layer(ui), &settings);
                 assert!(matches!(a, MenuAction::None), "nothing changed yet");
             });
@@ -1410,7 +1560,47 @@ mod tests {
         let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
         menu.set_strings(client::i18n::Strings::load(&mods, &lang).expect("strings"));
         let ctx = egui::Context::default();
-        let scenes: [(&str, Option<SettingsTab>); 5] = [
+        // The in-game HUD with real block icons (T1-49).
+        let reg = mods
+            .registry_builder()
+            .expect("blocks")
+            .build()
+            .expect("registry");
+        let textures =
+            client::textures::build(&reg, &client::textures::read_mod_faces(&mods), &mut []);
+        let n = client::textures::ICON_SIZE;
+        let hotbar = [
+            "stone",
+            "dirt",
+            "grass_block",
+            "cobblestone",
+            "oak_planks",
+            "oak_log",
+            "glass",
+            "torch",
+            "glowstone",
+        ];
+        let icons: Vec<egui::TextureHandle> = hotbar
+            .iter()
+            .map(|b| {
+                let id = reg.state_id(&format!("core:{b}")).expect("block");
+                let flat = reg.props(id).collision == world::registry::Collision::None;
+                let rgba =
+                    client::textures::block_icon(&textures, usize::from(id.0), flat).expect("icon");
+                ctx.load_texture(
+                    *b,
+                    egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba),
+                    egui::TextureOptions::NEAREST,
+                )
+            })
+            .collect();
+        let names: Vec<String> = hotbar
+            .iter()
+            .map(|b| menu.strings().get(&format!("block.core.{b}")).to_owned())
+            .collect();
+        let scenes: [(&str, Option<SettingsTab>); 7] = [
+            ("hud", None),
+            ("hud-debug", None),
             ("pause", None),
             ("settings-graphics", Some(SettingsTab::Graphics)),
             ("settings-display", Some(SettingsTab::Display)),
@@ -1431,14 +1621,42 @@ mod tests {
                     ..Default::default()
                 };
                 let f = ctx.run_ui(raw, |ui| {
+                    if name.starts_with("hud") {
+                        let slots: Vec<HudSlot<'_>> = names
+                            .iter()
+                            .zip(&icons)
+                            .map(|(name, i)| HudSlot {
+                                name,
+                                icon: Some(i.id()),
+                            })
+                            .collect();
+                        let left = "60 FPS (16.7 ms/frame)\n\nXYZ: 12.500 / 71.000 / -40.250\nBlock: 12 71 -41\nChunk: 12 7 7 in column 0 -3\nFacing: north (−Z) (yaw 3.0°, pitch -20.0°)\nLight: 0 block, 15 sky\nLooking at: core:grass_block at 12 70 -44";
+                        let right = "GPU: preview\ntextures: fallback 90, 16 px";
+                        hud(
+                            &mut layer(ui),
+                            &HudView {
+                                fps: Some(60.0),
+                                slots: &slots,
+                                selected: 2,
+                                name_alpha: 1.0,
+                                debug: (name == "hud-debug").then_some((left, right)),
+                                status: None,
+                                loading: None,
+                                hidden: false,
+                            },
+                        );
+                        return;
+                    }
+                    let slots =
+                        ["Stone", "Dirt", "Planks"].map(|name| HudSlot { name, icon: None });
                     hud(
                         &mut layer(ui),
-                        Some(144.0),
-                        &["stone", "dirt", "planks"],
-                        1,
-                        None,
-                        None,
-                        None,
+                        &HudView {
+                            fps: Some(144.0),
+                            slots: &slots,
+                            selected: 1,
+                            ..HudView::default()
+                        },
                     );
                     if tab.is_some() {
                         let _ = menu.show(&mut layer(ui), &settings);
