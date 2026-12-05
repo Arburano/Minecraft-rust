@@ -1,6 +1,6 @@
 # Render graph and shader packs, hook version 2
 
-**Status: accepted; parts 1 and 2a implemented** (part 2a: shadows and TAA jitter) — [ADR-0015](../adr/0015-programmable-render-graph.md) (accepted 2026-11-27), task T1-22. See "Implementation (T1-22 part 1)" at the end for what runs today. Hook version 1 ([`../modding/packs.md`](../modding/packs.md), ADR-0014) keeps working. Crate: `render`. Related: [meshing-and-rendering.md](meshing-and-rendering.md), [ADR-0016](../adr/0016-geometry-agnostic-meshing.md) (render buckets).
+**Status: accepted; parts 1, 2a and the translucent stage of 2b implemented** (part 2a: shadows and TAA jitter; T1-41: `gbuffer_translucent`, `depth1`) — [ADR-0015](../adr/0015-programmable-render-graph.md) (accepted 2026-11-27), task T1-22. See "Implementation (T1-22 part 1)" at the end for what runs today. Hook version 1 ([`../modding/packs.md`](../modding/packs.md), ADR-0014) keeps working. Crate: `render`. Related: [meshing-and-rendering.md](meshing-and-rendering.md), [ADR-0016](../adr/0016-geometry-agnostic-meshing.md) (render buckets).
 
 ## Frame
 
@@ -222,9 +222,34 @@ Not supported. A possible later adapter (open question 17) would read the public
 - the hook version 1 and part 1 golden images are unchanged;
 - unit tests for validation, cascade fitting, the jitter sequence and shader composition.
 
-**Not yet (part 2b and later):**
+**Not yet (part 2b and later):** see the T1-41 section below for what part 2b has added.
 
-- `gbuffer_translucent` and `depth1`, which need translucent geometry from the mesher first: water and glass are drawn with the opaque blocks today;
+## Implementation (T1-41, part 2b: the translucent stage)
+
+**Geometry:** blocks with `render_layer = "translucent"` (water) are split from the opaque quads after meshing (`MeshChunkQuads::split_translucent`) into 6 translucent ranges per batch. The renderer draws them in a second list, batches back to front. Glass and leaves stay `cutout`, drawn with the opaque blocks.
+
+**Without a `gbuffer_translucent` pass:**
+
+- the built-in opaque pass (and the built-in Default graph) draws the translucent layer right after the opaque one, alpha-blended, depth-tested, without depth writes;
+- a pack with its own `gbuffer_opaque` pass draws it through that opaque pipeline, as before the split.
+
+**`gbuffer_translucent` passes:**
+
+- They run after the deferred passes and before the composite ones, and draw only the translucent layer (`buckets = ["voxel_quads"]`), with the pack's `pack_vertex` / `pack_fragment`.
+- They *blend* onto their targets: the colors are loaded, not cleared, and mixed with alpha blending (`src_alpha`, `1 - src_alpha`). So every target a translucent pass writes must already have been written earlier in the frame (by the pack, or `colortex0` by the built-in opaque pass). A target with `history = true` cannot be blended onto.
+- The pass keeps drawing into the same version of the target: the allocation gives it the same texture as the pass that wrote it before.
+- The depth test uses the opaque depth (`depth0`); depth writes are off. A translucent pass samples no targets (`reads` must be empty).
+- When a pack has a translucent pass, the opaque pass (built-in or the pack's) no longer draws the translucent layer.
+
+**`depth1`:** readable by passes after the translucent stage (composite and final). Since translucent passes do not write depth, it is the same texture as `depth0` in this engine version. Reading `depth1` earlier is refused.
+
+**Tests:**
+
+- unit tests: the translucent pass draws into the slot the deferred pass wrote, a post-only pack blends onto the built-in `colortex0`, `depth1` is refused before the translucent stage, blending onto an unwritten or history target is refused;
+- `a_translucent_pass_draws_the_water` (software Vulkan, reference scene, 320×180, `overview`): an opaque red translucent pass covers 884 of 57,600 pixels; an invisible one removes the built-in water (1.53% of pixels change); away from the water both pictures are equal.
+
+**Still not yet:**
+
 - `setup`;
 - colored shadows;
 - more than 4 varyings, block ids and tags in `PackVertex`;

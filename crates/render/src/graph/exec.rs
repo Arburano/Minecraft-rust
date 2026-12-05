@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use glam::{Mat4, Vec3};
 
+use super::timing::{StageTime, StageTimer, writes};
 use super::{GraphError, GraphLimits, GraphManifest, ShadowDecl, Stage, ValidGraph};
 use crate::terrain::camera::{look_to, orthographic};
 use crate::terrain::hooks::{ReadKind, compose_fullscreen, shadow_sampler_binding, validate};
@@ -213,6 +214,8 @@ pub struct GraphRenderer {
     deferred_count: usize,
     builtin: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     fullscreen: Vec<FullscreenPass>,
+    /// The stage of each of `fullscreen`.
+    fullscreen_stages: Vec<Stage>,
     blit: Option<FullscreenPass>,
     sampler: wgpu::Sampler,
     output_format: wgpu::TextureFormat,
@@ -223,6 +226,8 @@ pub struct GraphRenderer {
     shadow: Option<ShadowMaps>,
     /// The last frame's jitter in NDC.
     prev_jitter: [f32; 2],
+    /// GPU timestamps per stage, when enabled and supported.
+    timer: Option<StageTimer>,
 }
 
 const BLIT: &str = "
@@ -265,6 +270,7 @@ impl GraphRenderer {
         let mut geometry = Vec::new();
         let mut translucent = Vec::new();
         let mut fullscreen = Vec::new();
+        let mut fullscreen_stages = Vec::new();
         let deferred_count = graph
             .passes
             .iter()
@@ -344,6 +350,7 @@ impl GraphRenderer {
                         final_pass = Some(pass);
                     } else {
                         fullscreen.push(pass);
+                        fullscreen_stages.push(p.stage);
                     }
                 }
                 Stage::Shadow => {
@@ -416,6 +423,7 @@ impl GraphRenderer {
             deferred_count,
             builtin,
             fullscreen,
+            fullscreen_stages,
             blit,
             sampler,
             output_format,
@@ -424,7 +432,39 @@ impl GraphRenderer {
             flipped: false,
             shadow,
             prev_jitter: [0.0; 2],
+            timer: None,
         })
+    }
+
+    /// Turns GPU timestamps per stage on (`true`) when the device was
+    /// created with `wgpu::Features::TIMESTAMP_QUERY`; otherwise returns
+    /// `false` and nothing is measured. After each frame's submission call
+    /// [`Self::after_submit`]; [`Self::stage_times`] gives the last
+    /// measured frame.
+    pub fn enable_timestamps(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if self.timer.is_none() {
+            self.timer = StageTimer::new(device, queue);
+        }
+        self.timer.is_some()
+    }
+
+    /// Starts reading back this frame's timestamps; call after submitting
+    /// the encoder passed to [`Self::render`]. Does nothing without
+    /// timestamps.
+    pub fn after_submit(&mut self) {
+        if let Some(t) = &mut self.timer {
+            t.after_submit();
+        }
+    }
+
+    /// GPU milliseconds per stage of the last measured frame (empty without
+    /// timestamps or before the first readback finishes; the device must be
+    /// polled for readbacks to finish).
+    pub fn stage_times(&mut self) -> &[StageTime] {
+        match &mut self.timer {
+            Some(t) => t.last(),
+            None => &[],
+        }
     }
 
     /// The validated graph (passes, slots, memory).
@@ -488,6 +528,9 @@ impl GraphRenderer {
         frame: &FrameParams,
         output: &wgpu::TextureView,
     ) {
+        if let Some(t) = &mut self.timer {
+            t.begin_frame();
+        }
         let cam = &frame.camera;
         let (prev_vp, prev_pos) = self.prev.unwrap_or((cam.view_proj, cam.position));
         let sun = frame.sun.normalize_or_zero();
@@ -499,6 +542,7 @@ impl GraphRenderer {
             terrain.prepare_shadows(device, queue, &c.view_projs, sun);
             for (i, vp) in c.view_projs.iter().enumerate() {
                 shadow_mats[i] = vp.to_cols_array_2d();
+                let timed = self.timer.as_mut().and_then(|t| t.pass(Stage::Shadow));
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadow cascade"),
                     color_attachments: &[],
@@ -510,6 +554,7 @@ impl GraphRenderer {
                         }),
                         stencil_ops: None,
                     }),
+                    timestamp_writes: writes(timed.as_ref()),
                     ..Default::default()
                 });
                 terrain.render_shadow(&mut pass, &sm.pipeline, i);
@@ -541,6 +586,7 @@ impl GraphRenderer {
         for (i, v) in frame.options.iter().enumerate() {
             options[i / 4][i % 4] = *v;
         }
+        let frame_index = self.frame_index;
         let uniform = |w: u32, h: u32| PackFrameUniform {
             view_proj: cam.view_proj.to_cols_array_2d(),
             inv_view_proj: cam.view_proj.inverse().to_cols_array_2d(),
@@ -548,7 +594,7 @@ impl GraphRenderer {
             camera: [cam.position.x, cam.position.y, cam.position.z, cam.daylight],
             prev_camera: [prev_pos.x, prev_pos.y, prev_pos.z, 0.0],
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
-            frame: [self.frame_index as f32, frame.time, 0.0, 0.0],
+            frame: [frame_index as f32, frame.time, 0.0, 0.0],
             fog: [cam.fog.0, cam.fog.1, 0.0, 0.0],
             sky: [cam.sky[0], cam.sky[1], cam.sky[2], 1.0],
             sun: [sun.x, sun.y, sun.z, 0.0],
@@ -578,8 +624,12 @@ impl GraphRenderer {
         };
 
         if self.graph.custom_gbuffer {
-            for (pipeline, writes) in &self.geometry {
-                let attachments: Vec<_> = writes
+            for (pipeline, targets) in &self.geometry {
+                let timed = self
+                    .timer
+                    .as_mut()
+                    .and_then(|t| t.pass(Stage::GbufferOpaque));
+                let attachments: Vec<_> = targets
                     .iter()
                     .map(|&s| {
                         color(
@@ -592,6 +642,7 @@ impl GraphRenderer {
                     label: Some("pack gbuffer_opaque"),
                     color_attachments: &attachments,
                     depth_stencil_attachment: depth_attachment(),
+                    timestamp_writes: writes(timed.as_ref()),
                     ..Default::default()
                 });
                 terrain.render_with(&mut pass, pipeline);
@@ -607,10 +658,15 @@ impl GraphRenderer {
                 (Some(slot), Some(_)) => &self.targets.slots[self.phys(slot)].1,
                 _ => output,
             };
+            let timed = self
+                .timer
+                .as_mut()
+                .and_then(|t| t.pass(Stage::GbufferOpaque));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("built-in opaque"),
                 color_attachments: &[color(view, clear_sky)],
                 depth_stencil_attachment: depth_attachment(),
+                timestamp_writes: writes(timed.as_ref()),
                 ..Default::default()
             });
             let own_translucent = self.graph.custom_translucent;
@@ -632,12 +688,21 @@ impl GraphRenderer {
         // Full-screen passes, then the final one; the translucent passes
         // come after the deferred ones.
         let mut translucent_done = false;
-        for (k, p) in self.fullscreen.iter().chain(&self.blit).enumerate() {
+        let count = self.fullscreen.len() + usize::from(self.blit.is_some());
+        for k in 0..count {
             if k == self.deferred_count {
                 self.draw_translucent(encoder, terrain);
                 translucent_done = true;
             }
             let is_final = k == self.fullscreen.len();
+            let Some(p) = self.fullscreen.get(k).or(self.blit.as_ref()) else {
+                break;
+            };
+            let stage = match self.fullscreen_stages.get(k) {
+                Some(&s) => s,
+                None => Stage::Final,
+            };
+            let timed = self.timer.as_mut().and_then(|t| t.pass(stage));
             let (pw, ph) = (scaled(w, p.scale), scaled(h, p.scale));
             let (pw, ph) = if is_final { (w, h) } else { (pw, ph) };
             queue.write_buffer(&p.frame_buf, 0, bytemuck::bytes_of(&uniform(pw, ph)));
@@ -689,6 +754,7 @@ impl GraphRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pack full-screen"),
                 color_attachments: &attachments,
+                timestamp_writes: writes(timed.as_ref()),
                 ..Default::default()
             });
             pass.set_pipeline(&p.pipeline);
@@ -697,6 +763,9 @@ impl GraphRenderer {
         }
         if !translucent_done {
             self.draw_translucent(encoder, terrain);
+        }
+        if let Some(t) = &mut self.timer {
+            t.end_frame(encoder);
         }
         self.prev = Some((cam.view_proj, cam.position));
         self.prev_jitter = jitter;
@@ -710,9 +779,13 @@ impl GraphRenderer {
     /// blended onto their targets (loaded, not cleared), depth-tested
     /// against the opaque depth without writing it, so `depth1` equals
     /// `depth0` in this engine version.
-    fn draw_translucent(&self, encoder: &mut wgpu::CommandEncoder, terrain: &TerrainRenderer) {
-        for (pipeline, writes) in &self.translucent {
-            let attachments: Vec<_> = writes
+    fn draw_translucent(&mut self, encoder: &mut wgpu::CommandEncoder, terrain: &TerrainRenderer) {
+        for (pipeline, targets) in &self.translucent {
+            let timed = self
+                .timer
+                .as_mut()
+                .and_then(|t| t.pass(Stage::GbufferTranslucent));
+            let attachments: Vec<_> = targets
                 .iter()
                 .map(|&s| {
                     Some(wgpu::RenderPassColorAttachment {
@@ -737,6 +810,7 @@ impl GraphRenderer {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: writes(timed.as_ref()),
                 ..Default::default()
             });
             terrain.render_translucent_with(&mut pass, pipeline);

@@ -18,6 +18,7 @@
 //! [`exec::GraphRenderer`] runs a validated graph on the GPU.
 
 pub mod exec;
+pub mod timing;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

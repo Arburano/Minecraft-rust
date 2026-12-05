@@ -1,0 +1,233 @@
+//! GPU timestamps per frame stage (T1-22 part 2b, T1-41).
+//!
+//! Optional: only when the device was created with
+//! `wgpu::Features::TIMESTAMP_QUERY`. Every render pass of a frame gets a
+//! begin and an end timestamp; the pairs are summed per [`Stage`]. The
+//! results are read back without blocking: a frame's timestamps are written
+//! only while no earlier readback is pending, so on a slow readback some
+//! frames are simply not measured.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use super::Stage;
+
+/// Render passes measured per frame at most (shadow cascades, geometry
+/// passes and full-screen passes; extra passes are not measured).
+pub const MAX_TIMED_PASSES: u32 = 48;
+
+const IDLE: u8 = 0;
+const PENDING: u8 = 1;
+const READY: u8 = 2;
+const FAILED: u8 = 3;
+
+/// GPU time of one stage in the last measured frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageTime {
+    /// The stage.
+    pub stage: Stage,
+    /// Milliseconds of GPU time, summed over the stage's passes.
+    pub ms: f32,
+}
+
+/// Sums `(begin, end)` timestamp pairs per stage, in frame order of first
+/// appearance. `period_ns` is the queue's timestamp period. Pairs whose end
+/// is before their begin (counter reset) count as zero.
+#[must_use]
+pub fn stage_times(raw: &[u64], stages: &[Stage], period_ns: f32) -> Vec<StageTime> {
+    let mut out: Vec<StageTime> = Vec::new();
+    for (pair, &stage) in raw.chunks_exact(2).zip(stages) {
+        let ticks = pair[1].saturating_sub(pair[0]);
+        let ms = (ticks as f64 * f64::from(period_ns) / 1.0e6) as f32;
+        match out.iter_mut().find(|t| t.stage == stage) {
+            Some(t) => t.ms += ms,
+            None => out.push(StageTime { stage, ms }),
+        }
+    }
+    out
+}
+
+/// One measured pass: the query set and its first query index.
+pub(crate) struct TimedPass(wgpu::QuerySet, u32);
+
+/// The timestamp writes of a measured pass.
+pub(crate) fn writes(t: Option<&TimedPass>) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    t.map(|TimedPass(q, i)| wgpu::RenderPassTimestampWrites {
+        query_set: q,
+        beginning_of_pass_write_index: Some(*i),
+        end_of_pass_write_index: Some(i + 1),
+    })
+}
+
+/// The query set and buffers of the stage timer.
+pub(crate) struct StageTimer {
+    queries: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    period_ns: f32,
+    /// Stages of the passes recorded this frame (one per query pair).
+    recording: Vec<Stage>,
+    /// Stages of the frame being read back.
+    in_flight: Vec<Stage>,
+    /// Whether this frame writes timestamps.
+    active: bool,
+    state: Arc<AtomicU8>,
+    last: Vec<StageTime>,
+}
+
+impl StageTimer {
+    /// A timer, or `None` when the device has no timestamp queries.
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            return None;
+        }
+        let count = MAX_TIMED_PASSES * 2;
+        let bytes = u64::from(count) * 8;
+        Some(Self {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("graph stage timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count,
+            }),
+            resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("graph timestamp resolve"),
+                size: bytes,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            readback: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("graph timestamp readback"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            period_ns: queue.get_timestamp_period(),
+            recording: Vec::with_capacity(MAX_TIMED_PASSES as usize),
+            in_flight: Vec::with_capacity(MAX_TIMED_PASSES as usize),
+            active: false,
+            state: Arc::new(AtomicU8::new(IDLE)),
+            last: Vec::new(),
+        })
+    }
+
+    /// Starts a frame: it is measured when no readback is pending.
+    pub(crate) fn begin_frame(&mut self) {
+        self.collect();
+        self.recording.clear();
+        self.active = self.state.load(Ordering::Acquire) == IDLE;
+    }
+
+    /// The query slot of the next render pass of `stage`, if this frame is
+    /// measured and the pass fits; [`writes`] turns it into the pass's
+    /// timestamp writes. (The query set handle is shared, not copied.)
+    pub(crate) fn pass(&mut self, stage: Stage) -> Option<TimedPass> {
+        if !self.active || self.recording.len() >= MAX_TIMED_PASSES as usize {
+            return None;
+        }
+        let i = self.recording.len() as u32 * 2;
+        self.recording.push(stage);
+        Some(TimedPass(self.queries.clone(), i))
+    }
+
+    /// Resolves this frame's queries into the readback buffer.
+    pub(crate) fn end_frame(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.active || self.recording.is_empty() {
+            self.active = false;
+            return;
+        }
+        let n = self.recording.len() as u32 * 2;
+        encoder.resolve_query_set(&self.queries, 0..n, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, u64::from(n) * 8);
+        std::mem::swap(&mut self.recording, &mut self.in_flight);
+    }
+
+    /// Starts reading back the frame ended last, after its commands were
+    /// submitted.
+    pub(crate) fn after_submit(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        self.state.store(PENDING, Ordering::Release);
+        let state = Arc::clone(&self.state);
+        let bytes = self.in_flight.len() as u64 * 16;
+        self.readback
+            .slice(..bytes)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                state.store(if r.is_ok() { READY } else { FAILED }, Ordering::Release);
+            });
+    }
+
+    /// Takes a finished readback, if any.
+    fn collect(&mut self) {
+        match self.state.load(Ordering::Acquire) {
+            READY => {
+                let bytes = self.in_flight.len() as u64 * 16;
+                let raw: Option<Vec<u64>> = self
+                    .readback
+                    .slice(..bytes)
+                    .get_mapped_range()
+                    .ok()
+                    .map(|data| {
+                        data.chunks_exact(8)
+                            .map(|b| {
+                                let mut a = [0u8; 8];
+                                a.copy_from_slice(b);
+                                u64::from_le_bytes(a)
+                            })
+                            .collect()
+                    });
+                self.readback.unmap();
+                if let Some(raw) = raw {
+                    self.last = stage_times(&raw, &self.in_flight, self.period_ns);
+                }
+                self.state.store(IDLE, Ordering::Release);
+            }
+            FAILED => self.state.store(IDLE, Ordering::Release),
+            _ => {}
+        }
+    }
+
+    /// GPU time per stage of the last measured frame.
+    pub(crate) fn last(&mut self) -> &[StageTime] {
+        self.collect();
+        &self.last
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairs_are_summed_per_stage_in_frame_order() {
+        // Shadow ×2 (cascades), opaque, composite ×2; period 2 ns.
+        let raw = [
+            0, 500_000, 500_000, 1_000_000, 1_000_000, 4_000_000, 4_000_000, 4_250_000, 4_250_000,
+            4_500_000,
+        ];
+        let stages = [
+            Stage::Shadow,
+            Stage::Shadow,
+            Stage::GbufferOpaque,
+            Stage::Composite,
+            Stage::Composite,
+        ];
+        let t = stage_times(&raw, &stages, 2.0);
+        let got: Vec<(Stage, f32)> = t.iter().map(|t| (t.stage, t.ms)).collect();
+        assert_eq!(
+            got,
+            [
+                (Stage::Shadow, 2.0),
+                (Stage::GbufferOpaque, 6.0),
+                (Stage::Composite, 1.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_counter_reset_counts_as_zero() {
+        let t = stage_times(&[10, 5], &[Stage::Final], 1.0);
+        assert_eq!(t[0].ms, 0.0);
+    }
+}
