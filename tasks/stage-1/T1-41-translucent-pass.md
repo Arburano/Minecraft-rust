@@ -12,7 +12,7 @@ The cloud part of T1-22 part 2b: blended translucent geometry (water) drawn afte
 
 1. **Done:** `render_layer = "opaque" | "cutout" | "translucent"` in block data (`world::RenderLayer`, `BlockProps::render_layer`); water is translucent.
 2. **Done:** `MeshChunkQuads::split_translucent` moves the quads of translucent states into 6 translucent ranges; `RenderBatch` / `PackedBatch` carry them. Proptest against the naive reference split by layer; `mesh_chunk/build_split` bench (numbers in the T1-22 file).
-3. **In progress:** the renderer uploads the translucent ranges after the opaque ones and builds a back-to-front draw list (`TerrainRenderer::translucent_draws`). Left: the blended pipeline, its draw call after the opaque pass, and the client calling `split_translucent`.
+3. **Done:** the renderer uploads the translucent ranges after the opaque ones and builds a back-to-front draw list (`TerrainRenderer::translucent_draws`); a blended pipeline (`fs_translucent`, alpha blending, depth write off) draws them with `render_translucent` after the opaque terrain and the entity boxes (client) or after the opaque terrain in the built-in pass of the render graph; packs with their own G-buffer draw them through their opaque pipeline as before. The client splits water out in mesh jobs and edits.
 4. **Todo:** graph validation accepts `gbuffer_translucent`, `depth1`; `setup`; GPU timestamps.
 5. **Owner:** GPU look and numbers.
 

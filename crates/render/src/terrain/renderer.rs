@@ -147,11 +147,11 @@ pub struct FrameStats {
     pub batches_resident: u32,
     /// Batches that passed culling.
     pub batches_drawn: u32,
-    /// Draw calls.
+    /// Draw calls (opaque and translucent).
     pub draws: u32,
     /// Quads resident.
     pub quads_resident: u32,
-    /// Quads submitted.
+    /// Quads submitted (opaque and translucent).
     pub quads_drawn: u32,
     /// Block-model instances resident (not drawn yet, see the module docs).
     pub models_resident: u32,
@@ -178,6 +178,8 @@ struct GpuBatch {
 pub struct TerrainRenderer {
     path: TerrainPath,
     pipeline: wgpu::RenderPipeline,
+    /// Blended pipeline of the translucent layer (T1-41).
+    translucent_pipeline: wgpu::RenderPipeline,
     pipeline_layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
     layout0: wgpu::BindGroupLayout,
@@ -405,6 +407,31 @@ fn create_pipeline(
         })],
         source,
         "fs_main",
+        true,
+    )
+}
+
+/// The blended pipeline of the translucent layer (T1-41): alpha blending,
+/// depth test on, depth write off, drawn after the opaque terrain.
+fn create_translucent_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    path: TerrainPath,
+    color_format: wgpu::TextureFormat,
+    source: &str,
+) -> wgpu::RenderPipeline {
+    create_pipeline_with(
+        device,
+        pipeline_layout,
+        path,
+        &[Some(wgpu::ColorTargetState {
+            format: color_format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })],
+        source,
+        "fs_translucent",
+        false,
     )
 }
 
@@ -417,6 +444,7 @@ fn create_pipeline_with(
     targets: &[Option<wgpu::ColorTargetState>],
     source: &str,
     fs_entry: &str,
+    depth_write: bool,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("terrain"),
@@ -452,7 +480,7 @@ fn create_pipeline_with(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(depth_write),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: Default::default(),
             bias: Default::default(),
@@ -676,13 +704,10 @@ impl TerrainRenderer {
             bind_group_layouts: &layout_refs,
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(
-            device,
-            &pipeline_layout,
-            path,
-            color_format,
-            &shader_source(path),
-        );
+        let source = shader_source(path);
+        let pipeline = create_pipeline(device, &pipeline_layout, path, color_format, &source);
+        let translucent_pipeline =
+            create_translucent_pipeline(device, &pipeline_layout, path, color_format, &source);
 
         let index_buf = (path == TerrainPath::PullingIndexed).then(|| {
             let indices: Vec<u32> = (0..INDEX_QUADS)
@@ -700,6 +725,7 @@ impl TerrainRenderer {
         Self {
             path,
             pipeline,
+            translucent_pipeline,
             pipeline_layout,
             color_format,
             layout0,
@@ -790,6 +816,13 @@ impl TerrainRenderer {
             self.color_format,
             &source,
         );
+        self.translucent_pipeline = create_translucent_pipeline(
+            device,
+            &self.pipeline_layout,
+            self.path,
+            self.color_format,
+            &source,
+        );
         Ok(())
     }
 
@@ -833,6 +866,23 @@ impl TerrainRenderer {
         )
     }
 
+    /// The built-in translucent layer into a target of `format` (drawn by
+    /// the render graph's built-in opaque pass after the opaque terrain).
+    #[must_use]
+    pub fn builtin_translucent_pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        create_translucent_pipeline(
+            device,
+            &self.pipeline_layout,
+            self.path,
+            format,
+            &super::hooks::compose(self.path, None),
+        )
+    }
+
     /// A version 2 geometry pass: the pack's `pack_vertex` / `pack_fragment`
     /// writing `targets` (name, format) in order. The composed shader is
     /// validated first; the error names the line.
@@ -862,6 +912,7 @@ impl TerrainRenderer {
             &states,
             &source,
             "fs_pack",
+            true,
         ))
     }
 
@@ -1295,7 +1346,10 @@ impl TerrainRenderer {
         for (_, r) in &self.draws {
             stats.quads_drawn += r.end - r.start;
         }
-        stats.draws = self.draws.len() as u32;
+        for (_, r) in &self.translucent_draws {
+            stats.quads_drawn += r.end - r.start;
+        }
+        stats.draws = (self.draws.len() + self.translucent_draws.len()) as u32;
         self.stats = stats;
         stats
     }
@@ -1304,6 +1358,28 @@ impl TerrainRenderer {
     /// [`DEPTH_FORMAT`].
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.draw(pass, &self.pipeline);
+    }
+
+    /// Records the translucent draws of the last `prepare` (back to front)
+    /// with the blended pipeline. Call after [`Self::render`] in the same
+    /// pass or a later one that loads its color and depth.
+    pub fn render_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_list(
+            pass,
+            &self.translucent_pipeline,
+            &self.bind0,
+            &self.translucent_draws,
+        );
+    }
+
+    /// Records the translucent draws of the last `prepare` with another
+    /// pipeline (render graph passes).
+    pub fn render_translucent_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
+        self.draw_list(pass, pipeline, &self.bind0, &self.translucent_draws);
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
@@ -1360,8 +1436,8 @@ impl TerrainRenderer {
     }
 
     /// The translucent draws of the last `prepare`: (batch slot, quad
-    /// range), batches back to front. The blended pass (T1-41 step 3)
-    /// records them after the opaque pass.
+    /// range), batches back to front, recorded by
+    /// [`Self::render_translucent`].
     #[must_use]
     pub fn translucent_draws(&self) -> &[(u32, Range<u32>)] {
         &self.translucent_draws

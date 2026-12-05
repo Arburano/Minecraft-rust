@@ -206,7 +206,7 @@ pub struct GraphRenderer {
     max_displacement: f32,
     targets: Targets,
     geometry: Vec<(wgpu::RenderPipeline, Vec<usize>)>,
-    builtin: Option<wgpu::RenderPipeline>,
+    builtin: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     fullscreen: Vec<FullscreenPass>,
     blit: Option<FullscreenPass>,
     sampler: wgpu::Sampler,
@@ -360,9 +360,13 @@ impl GraphRenderer {
             }
         };
         // The built-in opaque pass draws into colortex0's first version.
-        let builtin = graph
-            .builtin_color
-            .map(|slot| terrain.builtin_pipeline(device, graph.slots[slot].format.wgpu()));
+        let builtin = graph.builtin_color.map(|slot| {
+            let format = graph.slots[slot].format.wgpu();
+            (
+                terrain.builtin_pipeline(device, format),
+                terrain.builtin_translucent_pipeline(device, format),
+            )
+        });
         // The built-in final pass copies colortex0 to the output.
         let blit = match (final_pass, graph.output) {
             (Some(p), _) => Some(p),
@@ -573,6 +577,10 @@ impl GraphRenderer {
                     ..Default::default()
                 });
                 terrain.render_with(&mut pass, pipeline);
+                // Until packs get `gbuffer_translucent`, the translucent
+                // layer goes through the pack's opaque pipeline, as before
+                // the split (T1-41).
+                terrain.render_translucent_with(&mut pass, pipeline);
             }
         } else {
             let view = match (self.graph.builtin_color, &self.builtin) {
@@ -586,8 +594,14 @@ impl GraphRenderer {
                 ..Default::default()
             });
             match &self.builtin {
-                Some(p) => terrain.render_with(&mut pass, p),
-                None => terrain.render(&mut pass),
+                Some((p, t)) => {
+                    terrain.render_with(&mut pass, p);
+                    terrain.render_translucent_with(&mut pass, t);
+                }
+                None => {
+                    terrain.render(&mut pass);
+                    terrain.render_translucent(&mut pass);
+                }
             }
         }
         // Full-screen passes, then the final one.

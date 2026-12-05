@@ -18,7 +18,9 @@ use engine_core::jobs::{CancelToken, JobPool, Priority};
 use light::{SectionLight, WorldLight, light_column, props_from_registry};
 use mesh::{ChunkVisibility, MeshChunkBuilder, MeshChunkQuads, SectionNeighborhood};
 use world::coords::{BlockPos, MeshChunkPos, SectionPos};
-use world::{BlockStateId, Column, ColumnPos, ColumnState, Registry, Section, WorldMap};
+use world::{
+    BlockStateId, Column, ColumnPos, ColumnState, Registry, RenderLayer, Section, WorldMap,
+};
 use worldgen::{GenContext, Pipeline};
 
 /// Work closer than this priority score (blocks) runs in the `Visible` pool
@@ -792,7 +794,12 @@ impl Loader {
                 });
                 pool.submit(class, token.clone(), move |_| {
                     let mut builder = MeshChunkBuilder::new();
-                    let quads = builder.build(&neighborhood, |b| registry.props(b).transparent);
+                    let mut quads = builder.build(&neighborhood, |b| registry.props(b).transparent);
+                    // Water and other blended blocks go to the translucent
+                    // pass (T1-41).
+                    quads.split_translucent(|b| {
+                        registry.props(b).render_layer == RenderLayer::Translucent
+                    });
                     let vis = ChunkVisibility::from_voxels(builder.voxels(), |v| {
                         registry.props(BlockStateId(v)).opaque
                     });

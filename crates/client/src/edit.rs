@@ -21,6 +21,7 @@ use mesh::batch::{RenderBatch, slot};
 use mesh::{ChunkVisibility, MeshChunkBuilder, MeshChunkQuads, PackedBatch, SectionNeighborhood};
 use sim::physics::{PhysicsConfig, PlayerBody};
 use sim::raycast::{RayHit, raycast};
+use world::RenderLayer;
 use world::coords::{BlockPos, MeshChunkPos, SectionPos};
 use world::map::DirtyKind;
 use world::registry::Collision;
@@ -98,6 +99,8 @@ impl Editor {
                 |b| registry.props(b).transparent,
                 &mut self.quads,
             );
+            self.quads
+                .split_translucent(|b| registry.props(b).render_layer == RenderLayer::Translucent);
             let vis = ChunkVisibility::from_voxels(self.builder.voxels(), |v| {
                 registry.props(BlockStateId(v)).opaque
             });

@@ -476,6 +476,8 @@ impl WorldView {
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.terrain.render(pass);
         self.boxes.render(pass);
+        // Blended water over everything opaque, back to front (T1-41).
+        self.terrain.render_translucent(pass);
         self.outline.render(pass);
     }
 

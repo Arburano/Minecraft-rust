@@ -132,21 +132,19 @@ struct Surface {
     daylight: f32,
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let n = in.normal;
-    var uv: vec2<f32>;
+/// Texture coordinates of a face fragment (world-aligned, one tile per block).
+fn terrain_uv(n: vec3<f32>, world: vec3<f32>) -> vec2<f32> {
     if (n.y != 0.0) {
-        uv = in.world.xz;
+        return world.xz;
     } else if (n.x != 0.0) {
-        uv = vec2<f32>(in.world.z, -in.world.y);
-    } else {
-        uv = vec2<f32>(in.world.x, -in.world.y);
+        return vec2<f32>(world.z, -world.y);
     }
-    let color = textureSample(block_textures, block_sampler, uv, in.layer);
-    if (color.a < 0.5) {
-        discard;
-    }
+    return vec2<f32>(world.x, -world.y);
+}
+
+/// Lit and fogged color of a face fragment with albedo `color`.
+fn terrain_shade(in: VertexOutput, color: vec4<f32>) -> vec3<f32> {
+    let n = in.normal;
     // The cell in front of the face holds the light that reaches it.
     let cell = vec3<i32>(floor(in.world + n * 0.5));
     let light = light_at(cell);
@@ -157,7 +155,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     s.block_light = light.x;
     s.sky_light = light.y;
     s.daylight = camera.position.w;
-    var rgb = pack_surface(s);
-    rgb = pack_fog(rgb, in.world, camera.position.xyz, camera.sky.rgb, camera.fog.x, camera.fog.y);
-    return vec4<f32>(rgb, 1.0);
+    let rgb = pack_surface(s);
+    return pack_fog(rgb, in.world, camera.position.xyz, camera.sky.rgb, camera.fog.x, camera.fog.y);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let color = textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer);
+    if (color.a < 0.5) {
+        discard;
+    }
+    return vec4<f32>(terrain_shade(in, color), 1.0);
+}
+
+/// The translucent layer (water, T1-41): blended over the opaque terrain
+/// with the texture's alpha.
+@fragment
+fn fs_translucent(in: VertexOutput) -> @location(0) vec4<f32> {
+    let color = textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer);
+    if (color.a < 1.0 / 255.0) {
+        discard;
+    }
+    return vec4<f32>(terrain_shade(in, color), color.a);
 }
