@@ -39,7 +39,9 @@ use render::terrain::renderer::{
     CameraParams, DEPTH_FORMAT, TerrainPath, TerrainRenderer, TerrainTextures,
 };
 use world::coords::{BlockPos, MeshChunkPos, SectionPos};
-use world::{BlockStateId, Column, ColumnPos, Registry, Section, WorldBounds, WorldMap};
+use world::{
+    BlockStateId, Column, ColumnPos, Registry, RenderLayer, Section, WorldBounds, WorldMap,
+};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;
@@ -278,7 +280,9 @@ fn prepare_scene() -> Prepared {
                         .cloned()
                         .unwrap_or_else(Section::new)
                 });
-                let quads = MeshChunkBuilder::new().build(&n, |b| reg.props(b).transparent);
+                let mut quads = MeshChunkBuilder::new().build(&n, |b| reg.props(b).transparent);
+                // Water is blended in the translucent pass, as in the game (T1-41).
+                quads.split_translucent(|b| reg.props(b).render_layer == RenderLayer::Translucent);
                 let p = IVec3::new(mx, my, mz);
                 let bpos = p.div_euclid(IVec3::splat(2));
                 let l = (p - bpos * 2).as_uvec3();
@@ -562,6 +566,7 @@ fn shoot(
             ..Default::default()
         });
         r.render(&mut pass);
+        r.render_translucent(&mut pass);
     }
     if let Some(p) = post {
         p.render(
