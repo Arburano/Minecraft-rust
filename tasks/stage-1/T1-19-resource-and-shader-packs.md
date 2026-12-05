@@ -1,6 +1,6 @@
 # T1-19. Resource, texture and shader packs
 
-- **Status:** in progress (cloud part done; owner: try packs on the laptop, GPU cost of a shader pack)
+- **Status:** done (cloud part earlier; owner checked on the laptop 2026-12-05)
 - **Depends on:** T1-11, T1-13; shares the texture path with T1-14
 - **Owner:** agent (cloud) + owner's laptop for a visual check
 

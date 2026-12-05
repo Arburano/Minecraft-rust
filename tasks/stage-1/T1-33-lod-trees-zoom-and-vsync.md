@@ -1,6 +1,6 @@
 # T1-33. Trees in the far LOD, zoom, LOD colors, vsync at 30 FPS
 
-- **Status:** done (2026-12-04, cloud; owner: a play on the laptop)
+- **Status:** done (2026-12-04, cloud; owner checked on the laptop 2026-12-05)
 - **Depends on:** T1-32
 - **Owner:** agent (cloud)
 

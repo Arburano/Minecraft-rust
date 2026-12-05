@@ -72,15 +72,15 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-16](stage-1/T1-16-light-fast-world-path.md) | Faster world-path lighting (same look) | T1-09 | agent + laptop | done (follow-ups: deep-shaft pass, persistent-grids ADR — see Stage 1 follow-ups) |
 | [T1-17](stage-1/T1-17-worldgen-modes.md) | World generation modes: normal and extended (Tectonic as reference) | T1-03, T1-13 | agent + owner review | in-progress (parts 1 and 2 done: engines, `climate`, rivers, tunnels, frayed borders, build choice; owner: look review) |
 | [T1-18](stage-1/T1-18-gameplay-slots.md) | Gameplay slots: replaceable movement profile and generator (ADR-0013) | T1-12, T1-13 | agent (cloud) | done (owner: feel review of `classic_agile`) |
-| [T1-19](stage-1/T1-19-resource-and-shader-packs.md) | Resource, texture and shader packs (ADR-0014) | T1-11, T1-13 | agent (cloud) + laptop | in-progress (owner: try packs, shader-pack GPU cost) |
+| [T1-19](stage-1/T1-19-resource-and-shader-packs.md) | Resource, texture and shader packs (ADR-0014) | T1-11, T1-13 | agent (cloud) + laptop | done (owner checked on the laptop 2026-12-05) |
 | [T1-15](stage-1/T1-15-stage-1-exit-harness.md) | Stage 1 exit measurement | T1-01 … T1-14 | agent + owner's laptop | in-progress (laptop runs done 2026-11-27; owner: exit decision) |
 | [T1-20](stage-1/T1-20-stage-1-exit-review.md) | Stage 1 exit review and stage 2 backlog | T1-15 | agent + owner | in-progress (review written; owner: exit decision) |
-| [T1-21](stage-1/T1-21-render-reference-scene.md) | Render reference scene and screenshot tests | T1-11, T1-19 | agent (cloud) + laptop | in-progress (cloud part done; owner: laptop look) |
+| [T1-21](stage-1/T1-21-render-reference-scene.md) | Render reference scene and screenshot tests | T1-11, T1-19 | agent (cloud) + laptop | done (owner checked on the laptop 2026-12-05) |
 | [T1-22](stage-1/T1-22-render-graph-hook-v2.md) | Programmable render graph and shader-pack hook version 2 (ADR-0015) | ADR-0015 (accepted 2026-11-27), T1-19, T1-21 | agent (cloud) + laptop | in-progress (part 1 done; part 2: shadows, translucent, TAA, timestamps) |
-| [T1-23](stage-1/T1-23-mesher-trait-and-render-buckets.md) | Mesher trait and render buckets (ADR-0016) | ADR-0016 (accepted 2026-11-27), T1-11 | agent (cloud) | in-progress (cloud part done; owner: laptop frame check) |
+| [T1-23](stage-1/T1-23-mesher-trait-and-render-buckets.md) | Mesher trait and render buckets (ADR-0016) | ADR-0016 (accepted 2026-11-27), T1-11 | agent (cloud) | done (owner checked on the laptop 2026-12-05) |
 | [T1-24](stage-1/T1-24-modular-base-game.md) | Modular base game: split `core` into modules and add builds (ADR-0017) | T1-13, T2-08 | agent (cloud) | done |
 | [T1-25](stage-1/T1-25-frame-spike-attribution.md) | Frame spike attribution and fix | T1-15 | agent (cloud) + laptop | done |
-| [T1-26](stage-1/T1-26-single-engine-spikes.md) | Single engine spikes left after T1-25 | T1-25 | agent (cloud) + laptop | in-progress (cloud part done; owner: laptop re-run) |
+| [T1-26](stage-1/T1-26-single-engine-spikes.md) | Single engine spikes left after T1-25 | T1-25 | agent (cloud) + laptop | done (owner checked on the laptop 2026-12-05) |
 | [T1-27](stage-1/T1-27-build-presentation-and-merged-data.md) | Build presentation and merged data lists (VoxelCore review) | T1-24, T1-17; part 2: open question 23 | agent (cloud) | done |
 | [T1-28](stage-1/T1-28-far-lod-256.md) | Far LOD to 256 chunks (height tiles) | T1-11, T2-02, T1-17 | agent (cloud) + laptop | in-progress |
 | [T1-29](stage-1/T1-29-pause-menu-and-render-distance-slider.md) | Pause menu and render distance slider | T1-13, T1-28 | agent (cloud) | done |

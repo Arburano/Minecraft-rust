@@ -1,6 +1,6 @@
 # T1-21. Render reference scene and screenshot tests
 
-- **Status:** in-progress (cloud part done 2026-11-27; owner: look at the scene on the laptop)
+- **Status:** done (cloud part earlier; owner checked on the laptop 2026-12-05)
 - **Depends on:** T1-11, T1-19
 - **Owner:** agent (cloud) + owner's laptop for the visual check
 

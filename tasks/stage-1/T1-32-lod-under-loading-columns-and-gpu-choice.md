@@ -1,6 +1,6 @@
 # T1-32. LOD under loading columns, frame-rate-independent loading, GPU choice
 
-- **Status:** done (2026-12-04, cloud; owner: a play on the laptop)
+- **Status:** done (2026-12-04, cloud; owner checked on the laptop 2026-12-05)
 - **Depends on:** T1-31
 - **Owner:** agent (cloud)
 
