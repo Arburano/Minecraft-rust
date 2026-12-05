@@ -1,0 +1,24 @@
+# T1-41. T1-22 part 2b: translucent pass, setup hooks, GPU timestamps
+
+- **Status:** in-progress
+- **Depends on:** — (continues [T1-22](T1-22-render-graph-hook-v2.md))
+- **Owner:** agent (cloud autopilot); the GPU look and numbers go to the owner
+
+## Goal
+
+The cloud part of T1-22 part 2b: blended translucent geometry (water) drawn after the opaque terrain, back to front; the render graph accepts `gbuffer_translucent` and `depth1`; `setup` hooks; optional GPU timestamps per stage. The detailed plan lives in the T1-22 task file ("Part 2b plan").
+
+## Progress
+
+1. **Done:** `render_layer = "opaque" | "cutout" | "translucent"` in block data (`world::RenderLayer`, `BlockProps::render_layer`); water is translucent.
+2. **Done:** `MeshChunkQuads::split_translucent` moves the quads of translucent states into 6 translucent ranges; `RenderBatch` / `PackedBatch` carry them. Proptest against the naive reference split by layer; `mesh_chunk/build_split` bench (numbers in the T1-22 file).
+3. **In progress:** the renderer uploads the translucent ranges after the opaque ones and builds a back-to-front draw list (`TerrainRenderer::translucent_draws`). Left: the blended pipeline, its draw call after the opaque pass, and the client calling `split_translucent`.
+4. **Todo:** graph validation accepts `gbuffer_translucent`, `depth1`; `setup`; GPU timestamps.
+5. **Owner:** GPU look and numbers.
+
+## Acceptance criteria
+
+- [x] Translucent quads are split exactly by layer (proptest vs the reference).
+- [ ] Water is blended over the terrain behind it, batches back to front, without depth writes.
+- [ ] The Default graph draws the translucent pass; packs may declare `gbuffer_translucent`.
+- [ ] Laptop look check and frame numbers (owner).
