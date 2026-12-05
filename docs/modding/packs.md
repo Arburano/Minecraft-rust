@@ -62,7 +62,7 @@ fn pack_fog(rgb: vec3<f32>, world: vec3<f32>, eye: vec3<f32>,
 
 Available to pack code:
 
-- `struct Surface { albedo: vec4<f32>, normal: vec3<f32>, world: vec3<f32>, block_light: f32, sky_light: f32, daylight: f32 }`. Light levels are 0–15; `daylight` is 0–1.
+- `struct Surface { albedo: vec4<f32>, normal: vec3<f32>, world: vec3<f32>, block_light: f32, sky_light: f32, daylight: f32 }`. Light levels are 0–15; `daylight` is 0–1. With smooth lighting on (T1-36) the light levels are the smooth, fractional values, and the engine multiplies what `pack_surface` returns by the ambient occlusion factor (0.55–1.0) before the fog. `smooth_light(world, normal) -> vec3<f32>` (block, sky, AO) is callable from pack code too, also from a version 2 pack's `pack_fragment`.
 - `pack_option(i: u32) -> f32` and `pack_time() -> f32` (seconds since the world opened).
 - `camera.view_proj`, `camera.position.xyz` (the eye), `camera.fog.xy` (start, end) and `camera.sky.rgb`.
 - Your own helper functions, named so they do not clash with the engine's: prefix them with your pack's name.

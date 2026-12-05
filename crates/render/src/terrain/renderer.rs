@@ -147,11 +147,11 @@ pub struct FrameStats {
     pub batches_resident: u32,
     /// Batches that passed culling.
     pub batches_drawn: u32,
-    /// Draw calls.
+    /// Draw calls (opaque and translucent).
     pub draws: u32,
     /// Quads resident.
     pub quads_resident: u32,
-    /// Quads submitted.
+    /// Quads submitted (opaque and translucent).
     pub quads_drawn: u32,
     /// Block-model instances resident (not drawn yet, see the module docs).
     pub models_resident: u32,
@@ -167,6 +167,9 @@ struct GpuBatch {
     quads: Range<u32>,
     /// Absolute quad ranges per direction inside `quads`.
     dirs: [Range<u32>; 6],
+    /// Absolute translucent quad ranges per direction inside `quads`, after
+    /// the opaque ones (T1-41).
+    tdirs: [Range<u32>; 6],
     /// [`mesh::RenderBucket::ModelInstances`]: range in the model arena.
     models: Range<u32>,
 }
@@ -175,6 +178,8 @@ struct GpuBatch {
 pub struct TerrainRenderer {
     path: TerrainPath,
     pipeline: wgpu::RenderPipeline,
+    /// Blended pipeline of the translucent layer (T1-41).
+    translucent_pipeline: wgpu::RenderPipeline,
     pipeline_layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
     layout0: wgpu::BindGroupLayout,
@@ -205,8 +210,18 @@ pub struct TerrainRenderer {
     index_dirty: u128,
     /// Culling boxes grow by this (vertex displacement of a pack).
     cull_margin: f32,
+    /// Smooth light and ambient occlusion in the fragment shader (T1-36).
+    smooth_light: bool,
+    /// Ambient occlusion (T1-48: a switch of its own).
+    ambient_occlusion: bool,
+    /// Brightness 0..1 (T1-48): lifts dark light levels; 0 = unchanged.
+    brightness: f32,
     /// (slot, quad range) per draw, rebuilt by `prepare`.
     draws: Vec<(u32, Range<u32>)>,
+    /// Translucent draws, batches back to front, rebuilt by `prepare`.
+    translucent_draws: Vec<(u32, Range<u32>)>,
+    /// Scratch for the back-to-front sort: (distance², slot, range).
+    translucent_sort: Vec<(f32, u32, Range<u32>)>,
     stats: FrameStats,
     /// Block texture views (shadow cascades bind them too).
     block_view: wgpu::TextureView,
@@ -398,6 +413,31 @@ fn create_pipeline(
         })],
         source,
         "fs_main",
+        true,
+    )
+}
+
+/// The blended pipeline of the translucent layer (T1-41): alpha blending,
+/// depth test on, depth write off, drawn after the opaque terrain.
+fn create_translucent_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    path: TerrainPath,
+    color_format: wgpu::TextureFormat,
+    source: &str,
+) -> wgpu::RenderPipeline {
+    create_pipeline_with(
+        device,
+        pipeline_layout,
+        path,
+        &[Some(wgpu::ColorTargetState {
+            format: color_format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })],
+        source,
+        "fs_translucent",
+        false,
     )
 }
 
@@ -410,6 +450,7 @@ fn create_pipeline_with(
     targets: &[Option<wgpu::ColorTargetState>],
     source: &str,
     fs_entry: &str,
+    depth_write: bool,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("terrain"),
@@ -445,7 +486,7 @@ fn create_pipeline_with(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(depth_write),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: Default::default(),
             bias: Default::default(),
@@ -669,13 +710,10 @@ impl TerrainRenderer {
             bind_group_layouts: &layout_refs,
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(
-            device,
-            &pipeline_layout,
-            path,
-            color_format,
-            &shader_source(path),
-        );
+        let source = shader_source(path);
+        let pipeline = create_pipeline(device, &pipeline_layout, path, color_format, &source);
+        let translucent_pipeline =
+            create_translucent_pipeline(device, &pipeline_layout, path, color_format, &source);
 
         let index_buf = (path == TerrainPath::PullingIndexed).then(|| {
             let indices: Vec<u32> = (0..INDEX_QUADS)
@@ -693,6 +731,7 @@ impl TerrainRenderer {
         Self {
             path,
             pipeline,
+            translucent_pipeline,
             pipeline_layout,
             color_format,
             layout0,
@@ -718,7 +757,12 @@ impl TerrainRenderer {
             index_mirror: vec![DEFAULT_LIGHT; cells],
             index_dirty: 0,
             cull_margin: 0.0,
+            smooth_light: false,
+            ambient_occlusion: false,
+            brightness: 0.0,
             draws: Vec::new(),
+            translucent_draws: Vec::new(),
+            translucent_sort: Vec::new(),
             stats: FrameStats::default(),
             block_view,
             layers_view,
@@ -781,6 +825,13 @@ impl TerrainRenderer {
             self.color_format,
             &source,
         );
+        self.translucent_pipeline = create_translucent_pipeline(
+            device,
+            &self.pipeline_layout,
+            self.path,
+            self.color_format,
+            &source,
+        );
         Ok(())
     }
 
@@ -807,6 +858,25 @@ impl TerrainRenderer {
         self.cull_margin = blocks.max(0.0);
     }
 
+    /// Turns smooth light on or off (T1-36; off by default: one light
+    /// value per face cell). Applies from the next frame; the mesh is not
+    /// touched.
+    pub fn set_smooth_light(&mut self, on: bool) {
+        self.smooth_light = on;
+    }
+
+    /// Turns ambient occlusion on or off (T1-36, a switch of its own since
+    /// T1-48; off by default). Works with flat light too.
+    pub fn set_ambient_occlusion(&mut self, on: bool) {
+        self.ambient_occlusion = on;
+    }
+
+    /// Brightness, `0..=1` (T1-48): lifts dark light levels towards full;
+    /// 0 (the default) leaves the light curve as it is.
+    pub fn set_brightness(&mut self, brightness: f32) {
+        self.brightness = brightness.clamp(0.0, 1.0);
+    }
+
     /// The built-in look into a target of `format` (the render graph's
     /// built-in opaque pass writes `colortex0`).
     #[must_use]
@@ -824,14 +894,34 @@ impl TerrainRenderer {
         )
     }
 
+    /// The built-in translucent layer into a target of `format` (drawn by
+    /// the render graph's built-in opaque pass after the opaque terrain).
+    #[must_use]
+    pub fn builtin_translucent_pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        create_translucent_pipeline(
+            device,
+            &self.pipeline_layout,
+            self.path,
+            format,
+            &super::hooks::compose(self.path, None),
+        )
+    }
+
     /// A version 2 geometry pass: the pack's `pack_vertex` / `pack_fragment`
     /// writing `targets` (name, format) in order. The composed shader is
-    /// validated first; the error names the line.
+    /// validated first; the error names the line. `blend` makes it a
+    /// translucent pass: alpha blending onto the targets, depth test
+    /// without depth writes.
     pub fn geometry_pipeline(
         &self,
         device: &wgpu::Device,
         pack: &str,
         targets: &[(String, wgpu::TextureFormat)],
+        blend: bool,
     ) -> Result<wgpu::RenderPipeline, String> {
         let names: Vec<&str> = targets.iter().map(|(n, _)| n.as_str()).collect();
         let source = super::hooks::compose_geometry_v2(self.path, pack, &names);
@@ -841,7 +931,7 @@ impl TerrainRenderer {
             .map(|(_, f)| {
                 Some(wgpu::ColorTargetState {
                     format: *f,
-                    blend: None,
+                    blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })
             })
@@ -853,6 +943,7 @@ impl TerrainRenderer {
             &states,
             &source,
             "fs_pack",
+            !blend,
         ))
     }
 
@@ -1063,6 +1154,13 @@ impl TerrainRenderer {
                 .extend(list.iter().map(|q| q.0 | ((dir as u64) << 61)));
             dirs[dir] = start..range.start + self.staging.len() as u32;
         }
+        let mut tdirs: [Range<u32>; 6] = Default::default();
+        for (dir, list) in packed.translucent.iter().enumerate() {
+            let start = range.start + self.staging.len() as u32;
+            self.staging
+                .extend(list.iter().map(|q| q.0 | ((dir as u64) << 61)));
+            tdirs[dir] = start..range.start + self.staging.len() as u32;
+        }
         queue.write_buffer(
             &self.quad_buf,
             u64::from(range.start) * QUAD_BYTES,
@@ -1080,6 +1178,7 @@ impl TerrainRenderer {
                 slot,
                 quads: range,
                 dirs,
+                tdirs,
                 models,
             },
         );
@@ -1222,12 +1321,18 @@ impl TerrainRenderer {
                 camera.position.z,
                 camera.daylight,
             ],
-            fog: [camera.fog.0, camera.fog.1, 0.0, 0.0],
+            fog: [
+                camera.fog.0,
+                camera.fog.1,
+                f32::from(u8::from(self.smooth_light) | (u8::from(self.ambient_occlusion) << 1)),
+                self.brightness,
+            ],
             sky: [camera.sky[0], camera.sky[1], camera.sky[2], 1.0],
         };
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(camera.view_proj);
         self.draws.clear();
+        self.translucent_sort.clear();
         let mut stats = FrameStats {
             batches_resident: self.batches.len() as u32,
             ..FrameStats::default()
@@ -1264,11 +1369,23 @@ impl TerrainRenderer {
             if let Some(o) = open {
                 self.draws.push((b.slot, o));
             }
+            // Translucent ranges are contiguous per batch; one draw each,
+            // sorted below (blending needs back to front).
+            let t = b.tdirs[0].start..b.tdirs[5].end;
+            if !t.is_empty() {
+                let center = pos.as_vec3() * size + Vec3::splat(size * 0.5);
+                let d2 = center.distance_squared(camera.position);
+                self.translucent_sort.push((d2, b.slot, t));
+            }
         }
+        back_to_front(&mut self.translucent_sort, &mut self.translucent_draws);
         for (_, r) in &self.draws {
             stats.quads_drawn += r.end - r.start;
         }
-        stats.draws = self.draws.len() as u32;
+        for (_, r) in &self.translucent_draws {
+            stats.quads_drawn += r.end - r.start;
+        }
+        stats.draws = (self.draws.len() + self.translucent_draws.len()) as u32;
         self.stats = stats;
         stats
     }
@@ -1277,6 +1394,28 @@ impl TerrainRenderer {
     /// [`DEPTH_FORMAT`].
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.draw(pass, &self.pipeline);
+    }
+
+    /// Records the translucent draws of the last `prepare` (back to front)
+    /// with the blended pipeline. Call after [`Self::render`] in the same
+    /// pass or a later one that loads its color and depth.
+    pub fn render_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.draw_list(
+            pass,
+            &self.translucent_pipeline,
+            &self.bind0,
+            &self.translucent_draws,
+        );
+    }
+
+    /// Records the translucent draws of the last `prepare` with another
+    /// pipeline (render graph passes).
+    pub fn render_translucent_with(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
+        self.draw_list(pass, pipeline, &self.bind0, &self.translucent_draws);
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
@@ -1331,11 +1470,42 @@ impl TerrainRenderer {
     pub fn stats(&self) -> FrameStats {
         self.stats
     }
+
+    /// The translucent draws of the last `prepare`: (batch slot, quad
+    /// range), batches back to front, recorded by
+    /// [`Self::render_translucent`].
+    #[must_use]
+    pub fn translucent_draws(&self) -> &[(u32, Range<u32>)] {
+        &self.translucent_draws
+    }
+}
+
+/// Orders translucent batch draws back to front: `sorted` holds
+/// (distance² from the camera, slot, range); `out` receives the draws,
+/// farthest first. Ties keep slot order so the order is stable per frame.
+/// No allocation after warm-up.
+fn back_to_front(sorted: &mut [(f32, u32, Range<u32>)], out: &mut Vec<(u32, Range<u32>)>) {
+    sorted.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    out.clear();
+    out.extend(sorted.iter().map(|(_, slot, r)| (*slot, r.clone())));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_batches_draw_back_to_front() {
+        let mut items = vec![
+            (4.0, 2, 0..3),
+            (100.0, 0, 3..5),
+            (4.0, 1, 5..9),
+            (25.0, 3, 9..10),
+        ];
+        let mut out = Vec::new();
+        back_to_front(&mut items, &mut out);
+        assert_eq!(out, [(0, 3..5), (3, 9..10), (1, 5..9), (2, 0..3)]);
+    }
 
     #[test]
     fn default_path_follows_open_question_13() {

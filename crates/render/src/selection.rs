@@ -299,7 +299,13 @@ pub fn select_device(
         let Some((adapter, candidate)) = slots[i].take() else {
             continue;
         };
-        match pollster::block_on(adapter.request_device(descriptor)) {
+        // Optional features the adapter has are turned on too.
+        let wanted = wgpu::DeviceDescriptor {
+            required_features: descriptor.required_features
+                | (adapter.features() & OPTIONAL_FEATURES),
+            ..descriptor.clone()
+        };
+        match pollster::block_on(adapter.request_device(&wanted)) {
             Ok((device, queue)) => {
                 return Ok(SelectedDevice {
                     adapter,
@@ -319,6 +325,10 @@ pub fn select_device(
     }
     Err(failed)
 }
+
+/// Device features turned on whenever the adapter has them: GPU timestamps
+/// per render-graph stage (T1-41).
+pub const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
 
 /// Like [`select_device`], for a window: adapters come from `instance` (one
 /// instance with every backend, so the window has one surface) and must be
@@ -366,7 +376,13 @@ pub fn select_for_surface(
         let Some((adapter, candidate)) = slots[i].take() else {
             continue;
         };
-        match pollster::block_on(adapter.request_device(descriptor)) {
+        // Optional features the adapter has are turned on too.
+        let wanted = wgpu::DeviceDescriptor {
+            required_features: descriptor.required_features
+                | (adapter.features() & OPTIONAL_FEATURES),
+            ..descriptor.clone()
+        };
+        match pollster::block_on(adapter.request_device(&wanted)) {
             Ok((device, queue)) => {
                 return Ok(SelectedDevice {
                     adapter,

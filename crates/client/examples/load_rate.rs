@@ -42,10 +42,17 @@ fn main() {
     let mut done = None;
     // Main-thread time spent handing jobs to the workers (T1-34).
     let (mut submit_total, mut submit_max, mut ticks) = (Duration::ZERO, Duration::ZERO, 0u32);
+    // Per kind: source, generate, light, mesh (T1-37).
+    let mut by_kind = [Duration::ZERO; 4];
+    let mut update_max = Duration::ZERO;
     while start.elapsed() < Duration::from_secs(120) {
         let f = Instant::now();
         s.update().expect("update");
+        update_max = update_max.max(f.elapsed());
         let c = s.loader().last_cost();
+        for (m, d) in by_kind.iter_mut().zip(c.longest_by_kind) {
+            *m = (*m).max(d);
+        }
         submit_total += c.submit;
         submit_max = submit_max.max(c.longest_submit);
         ticks += 1;
@@ -96,6 +103,15 @@ fn main() {
         "job submission on the main thread: {:.1} ms in all over {ticks} updates, longest single job {:.3} ms",
         submit_total.as_secs_f64() * 1e3,
         submit_max.as_secs_f64() * 1e3
+    );
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    println!(
+        "longest single job by kind: source {:.3} ms, generate {:.3} ms, light {:.3} ms, mesh {:.3} ms; longest update {:.1} ms",
+        ms(by_kind[0]),
+        ms(by_kind[1]),
+        ms(by_kind[2]),
+        ms(by_kind[3]),
+        ms(update_max)
     );
     let _ = s.close();
     let _ = std::fs::remove_dir_all(root);

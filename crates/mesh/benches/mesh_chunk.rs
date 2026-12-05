@@ -11,6 +11,10 @@
 //! the 2x2x2 chunks at the grid origin): sub-range re-copy vs full re-copy
 //! after an edit (open question No. 8, budget <= 50 us).
 //!
+//! T1-41 adds `mesh_chunk/build_split`: `build` plus
+//! `MeshChunkQuads::split_translucent` (water quads to the translucent
+//! ranges).
+//!
 //! Corpus: 4x2x4 mesh chunks (blocks x,z 0..128, y 0..64), sections cut from
 //! the corpus columns so neighboring chunks share consistent padding.
 
@@ -127,6 +131,18 @@ fn bench_mesh(c: &mut Criterion) {
         let mut i = 0;
         b.iter(|| {
             builder.build_into(black_box(&neighborhoods[i]), is_transparent, &mut out);
+            black_box(&out);
+            i = (i + 1) % n;
+        });
+    });
+
+    // T1-41: build plus the translucent split (water is the translucent
+    // layer; leaves stay cutout), as the client does per meshed chunk.
+    g.bench_function("build_split", |b| {
+        let mut i = 0;
+        b.iter(|| {
+            builder.build_into(black_box(&neighborhoods[i]), is_transparent, &mut out);
+            out.split_translucent(|s| s.0 == worldgen::test_corpus::ids::WATER);
             black_box(&out);
             i = (i + 1) % n;
         });

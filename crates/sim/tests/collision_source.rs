@@ -105,6 +105,7 @@ fn physics_and_raycasts_ignore_visual_properties() {
         light_opacity: 15,
         collision: Collision::Full,
         mesher: MesherKind::Cubic,
+        render_layer: world::RenderLayer::Opaque,
     };
     // Same collision, different visual properties (meshing masks, light).
     let see_through = BlockProps {

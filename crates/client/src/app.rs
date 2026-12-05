@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use client::session::{Session, SessionConfig};
-use client::settings::Settings;
+use client::settings::{GUI_SCALE, Settings};
 use render::selection::select_for_surface;
 use render::terrain::renderer::{DEPTH_FORMAT, TerrainPath};
 use sim::physics::PlayerInput;
@@ -124,6 +124,8 @@ struct Keys {
     toggle_fly: bool,
     /// Alt held: the zoom (T1-33).
     zoom: bool,
+    /// The dig button held (T1-38).
+    dig: bool,
 }
 
 /// The magnification Alt zooms to by default, and its range (T1-33).
@@ -186,8 +188,14 @@ struct Game {
     paused: bool,
     acc: Duration,
     hotbar: Vec<(world::BlockStateId, &'static str)>,
+    /// Hotbar icons, in hotbar order (T1-49).
+    icons: Vec<Option<egui::TextureHandle>>,
     selected: usize,
+    /// The slot whose name shows over the hotbar, and since when.
+    name_shown: (usize, Instant),
     debug: bool,
+    /// F1: the HUD is hidden.
+    hud_hidden: bool,
     /// The view's magnification now, eased towards the target (T1-33).
     zoom: f32,
     /// The magnification Alt zooms to (the wheel changes it while held).
@@ -259,7 +267,11 @@ impl App {
             opts.mods.build(),
         );
         let play_mods = opts.mods.clone();
-        menu.message = error.map(|e| format!("Settings were damaged and reset: {e}"));
+        menu.languages = client::i18n::languages(&opts.mods);
+        let strings_error = load_strings(&mut menu, &opts.mods, &settings.language);
+        menu.message = error
+            .map(|e| menu.strings().fmt("settings.damaged", &[&e]))
+            .or(strings_error);
         Self {
             opts,
             settings,
@@ -299,6 +311,16 @@ impl App {
             game.session.set_far_view(self.settings.far_view);
             game.session
                 .set_render_distance(self.settings.render().render_distance as i32);
+            game.session
+                .set_load_budget_ms(self.settings.load_budget_ms);
+        }
+        if old.fullscreen != self.settings.fullscreen || old.gui_scale != self.settings.gui_scale {
+            self.apply_display();
+        }
+        if old.language != self.settings.language
+            && let Some(e) = load_strings(&mut self.menu, &self.opts.mods, &self.settings.language)
+        {
+            self.menu.message = Some(e);
         }
         if old.resource_packs != self.settings.resource_packs {
             self.apply_resource_packs();
@@ -307,6 +329,21 @@ impl App {
             || old.shader_options != self.settings.shader_options
         {
             self.apply_shader_pack();
+        }
+    }
+
+    /// Fullscreen and GUI scale (T1-48).
+    fn apply_display(&mut self) {
+        self.egui_ctx
+            .set_zoom_factor(self.settings.gui_scale.clamp(GUI_SCALE.0, GUI_SCALE.1));
+        if let Some(w) = &self.window
+            && w.fullscreen().is_some() != self.settings.fullscreen
+        {
+            w.set_fullscreen(
+                self.settings
+                    .fullscreen
+                    .then_some(winit::window::Fullscreen::Borderless(None)),
+            );
         }
     }
 
@@ -488,6 +525,7 @@ impl App {
                     session.registry().len(),
                 ));
                 session.set_far_view(self.settings.far_view);
+                session.set_load_budget_ms(self.settings.load_budget_ms);
                 self.textures_line = line;
                 let view = WorldView::new(
                     &gpu.device,
@@ -496,7 +534,7 @@ impl App {
                     gpu.config.format,
                     &textures,
                 );
-                let hotbar = HOTBAR
+                let hotbar: Vec<_> = HOTBAR
                     .iter()
                     .filter_map(|n| {
                         session
@@ -505,6 +543,7 @@ impl App {
                             .map(|id| (id, *n))
                     })
                     .collect();
+                let icons = hotbar_icons(&self.egui_ctx, &textures, session.registry(), &hotbar);
                 self.game = Some(Game {
                     session,
                     view,
@@ -512,8 +551,11 @@ impl App {
                     paused: false,
                     acc: Duration::ZERO,
                     hotbar,
+                    icons,
                     selected: 0,
+                    name_shown: (0, Instant::now()),
                     debug: false,
+                    hud_hidden: false,
                     zoom: 1.0,
                     zoom_power: ZOOM_DEFAULT,
                     frame_ms: 16.7,
@@ -577,7 +619,12 @@ impl App {
                         gpu.config.format,
                         (gpu.config.width, gpu.config.height),
                     ) {
-                        Ok(r) => graph = Some(r),
+                        Ok(mut r) => {
+                            // GPU time per stage in the F3 overlay, when the
+                            // device has timestamp queries.
+                            r.enable_timestamps(&gpu.device, &gpu.queue);
+                            graph = Some(r);
+                        }
                         Err(e) => error = Some(format!("{}: {e}", pack.name)),
                     }
                 }
@@ -666,6 +713,12 @@ impl App {
             game.session.registry(),
         );
         game.view.set_textures(&gpu.device, &gpu.queue, &textures);
+        game.icons = hotbar_icons(
+            &self.egui_ctx,
+            &textures,
+            game.session.registry(),
+            &game.hotbar,
+        );
         game.session.set_lod_colors(client::textures::lod_colors(
             &textures,
             game.session.registry().len(),
@@ -737,6 +790,7 @@ impl App {
             KeyCode::ControlLeft => game.keys.sprint = down,
             KeyCode::ShiftLeft => game.keys.descend = down,
             KeyCode::F3 if down => game.debug = !game.debug,
+            KeyCode::F1 if down => game.hud_hidden = !game.hud_hidden,
             KeyCode::AltLeft | KeyCode::AltRight => game.keys.zoom = down,
             KeyCode::Escape if down => {
                 game.paused = !game.paused;
@@ -803,6 +857,9 @@ impl App {
                 game.playing_since = Some(Instant::now());
             }
             if !game.paused {
+                // Hold to dig (T1-38): per frame, so the break time does
+                // not depend on the tick rate.
+                game.session.dig_tick(dt.as_secs_f32(), game.keys.dig);
                 let t = Instant::now();
                 game.acc = (game.acc + dt).min(TICK * 5);
                 while game.acc >= TICK {
@@ -842,15 +899,40 @@ impl App {
         let raw = egui_state.take_egui_input(&window);
         let mut menu_action = MenuAction::None;
         let mut pause_action = PauseAction::None;
+        let stages_line = match &mut self.game {
+            Some(g) if g.debug => g.graph.as_mut().map(|r| stage_times_line(r.stage_times())),
+            _ => None,
+        }
+        .unwrap_or_default();
+        if let Some(g) = &mut self.game
+            && g.name_shown.0 != g.selected
+        {
+            g.name_shown = (g.selected, Instant::now());
+        }
         let (menu, settings, game) = (&mut self.menu, &self.settings, &self.game);
         let textures_line = &self.textures_line;
         let full = self.egui_ctx.run_ui(raw, |ui| match game {
             None => menu_action = menu.show(ui, settings),
             Some(g) => {
-                let names: Vec<&str> = g.hotbar.iter().map(|h| h.1).collect();
-                let debug = g
-                    .debug
-                    .then(|| format!("{}\n{textures_line}", debug_text(g, &menu.gpu_line)));
+                let names: Vec<String> = g
+                    .hotbar
+                    .iter()
+                    .map(|h| block_name(menu.strings(), h.1))
+                    .collect();
+                let slots: Vec<menu::HudSlot<'_>> = names
+                    .iter()
+                    .zip(&g.icons)
+                    .map(|(name, icon)| menu::HudSlot {
+                        name,
+                        icon: icon.as_ref().map(egui::TextureHandle::id),
+                    })
+                    .collect();
+                let debug = g.debug.then(|| {
+                    (
+                        debug_text(g),
+                        format!("{}\n{textures_line}{stages_line}", menu.gpu_line),
+                    )
+                });
                 let notice = g
                     .notice
                     .as_ref()
@@ -860,28 +942,41 @@ impl App {
                     .or_else(|| {
                         g.session
                             .terrain_loading()
-                            .then(|| "Loading terrain…".to_owned())
+                            .then(|| menu.strings().get("hud.loading_terrain").to_owned())
                     })
                     .or_else(|| {
                         g.session.is_flying().then(|| {
-                            format!("Flying — speed ×{:.2} (mouse wheel)", g.session.fly_speed())
+                            let speed = format!("{:.2}", g.session.fly_speed());
+                            menu.strings().fmt("hud.flying", &[&speed])
                         })
                     });
                 let fps = settings.show_fps.then(|| 1000.0 / g.frame_ms.max(0.1));
+                // The name shows for 2 s after a switch, then fades in 0.5 s.
+                let since = if g.name_shown.0 == g.selected {
+                    g.name_shown.1.elapsed().as_secs_f32()
+                } else {
+                    0.0
+                };
                 menu::hud(
                     &mut menu::layer(ui),
-                    fps,
-                    &names,
-                    g.selected,
-                    debug.as_deref(),
-                    status.as_deref(),
-                    !g.session.is_playing(),
+                    &menu::HudView {
+                        fps,
+                        slots: &slots,
+                        selected: g.selected,
+                        name_alpha: (1.0 - (since - 2.0) / 0.5).clamp(0.0, 1.0),
+                        debug: debug.as_ref().map(|(l, r)| (l.as_str(), r.as_str())),
+                        status: status.as_deref(),
+                        loading: (!g.session.is_playing())
+                            .then(|| menu.strings().get("hud.loading_world")),
+                        hidden: g.hud_hidden,
+                        scale: settings.hud_scale,
+                    },
                 );
                 if g.paused {
                     if menu.in_game_screen() {
                         menu_action = menu.show(&mut menu::layer(ui), settings);
                     } else {
-                        pause_action = menu::pause(&mut menu::layer(ui));
+                        pause_action = menu::pause(&mut menu::layer(ui), menu.strings());
                     }
                 }
             }
@@ -981,6 +1076,11 @@ impl App {
                 ),
                 None => false,
             };
+            // The LOD's depth into the terrain's (T1-39): ready terrain behind
+            // nearer LOD then fails its depth test.
+            if far_drawn && let Some(game) = &self.game {
+                game.view.write_far_depth(&mut encoder, &gpu.depth);
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -999,7 +1099,11 @@ impl App {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &gpu.depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if far_drawn {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(1.0)
+                        },
                         store: if has_post {
                             wgpu::StoreOp::Store
                         } else {
@@ -1069,6 +1173,9 @@ impl App {
         gpu.queue
             .submit(extra.into_iter().chain([encoder.finish()]));
         self.cost.submit = submit_start.elapsed();
+        if let Some(g) = self.game.as_mut().and_then(|g| g.graph.as_mut()) {
+            g.after_submit();
+        }
         if let (Some(path), Some(buf)) = (shot, readback) {
             save_frame(gpu, &buf, &path);
             event_loop.exit();
@@ -1244,37 +1351,117 @@ fn block_textures(
     (built, status)
 }
 
-fn debug_text(g: &Game, gpu_line: &str) -> String {
+/// The debug screen's left column (F3, T1-49): frame, position, facing,
+/// light, the targeted block, then loading and network numbers.
+fn debug_text(g: &Game) -> String {
     let p = g.session.player().pos;
     let l = g.session.loader().stats();
-    format!(
-        "{:.1} ms/frame ({:.0} FPS)\nx {:.2}  y {:.2}  z {:.2}\nloaded columns {}  meshes {}  jobs {}\nupload errors {}\n{gpu_line}",
-        g.frame_ms,
+    let b =
+        world::coords::BlockPos::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+    let (yaw, pitch) = g.session.yaw_pitch();
+    let light = g
+        .session
+        .light_at(b)
+        .map_or("not lit".to_owned(), |(bl, sky)| {
+            format!("{bl} block, {sky} sky")
+        });
+    let target = g.session.target().map_or("—".to_owned(), |hit| {
+        let name = g
+            .session
+            .map()
+            .get_block(hit.block)
+            .and_then(|id| g.session.registry().name(id))
+            .unwrap_or("?");
+        format!("{name} at {} {} {}", hit.block.x, hit.block.y, hit.block.z)
+    });
+    let mut out = format!(
+        "{:.0} FPS ({:.1} ms/frame)\n\nXYZ: {:.3} / {:.3} / {:.3}\nBlock: {} {} {}\nChunk: {} {} {} in column {} {}\nFacing: {} (yaw {:.1}°, pitch {:.1}°)\nLight: {light}\nLooking at: {target}\n\nloaded columns {}  meshes {}  jobs {}\nupload errors {}",
         1000.0 / g.frame_ms.max(0.1),
+        g.frame_ms,
         p.x,
         p.y,
         p.z,
+        b.x,
+        b.y,
+        b.z,
+        b.x.rem_euclid(16),
+        b.y.rem_euclid(16),
+        b.z.rem_euclid(16),
+        b.x.div_euclid(16),
+        b.z.div_euclid(16),
+        facing(yaw),
+        yaw.to_degrees(),
+        pitch.to_degrees(),
         g.session.map().len(),
         g.session.loader().meshes().len(),
         l.submitted,
         g.view.upload_errors(),
-    ) + &{
-        let (shown, needed, pending) = g.session.lod_counts();
-        if g.session.far_view() > 0.0 {
-            format!(
-                "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
-                g.session.far_view() / 16.0,
-                g.view.far_tiles()
-            )
-        } else {
-            String::new()
-        }
-    } + &g.session.net_stats().map_or(String::new(), |n| {
-        format!(
+    );
+    let (shown, needed, pending) = g.session.lod_counts();
+    if g.session.far_view() > 0.0 {
+        out += &format!(
+            "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
+            g.session.far_view() / 16.0,
+            g.view.far_tiles()
+        );
+    }
+    if let Some(n) = g.session.net_stats() {
+        out += &format!(
             "\nserver: {} players in view, {} corrections (max {:.2} blocks)",
             n.others, n.corrections, n.max_correction
-        )
-    })
+        );
+    }
+    out
+}
+
+/// Compass direction of a view yaw (0 looks towards −Z, north; positive
+/// turns towards −X, west).
+fn facing(yaw: f64) -> &'static str {
+    let q = (yaw.to_degrees().rem_euclid(360.0) / 90.0).round() as i32 % 4;
+    ["north (−Z)", "west (−X)", "south (+Z)", "east (+X)"][q as usize]
+}
+
+/// A block's display name: `block.core.<name>` from the string tables, or
+/// the id with underscores as spaces and capitals (T1-49).
+fn block_name(strings: &client::i18n::Strings, name: &str) -> String {
+    let key = format!("block.core.{name}");
+    let text = strings.get(&key);
+    if text != key {
+        return text.to_owned();
+    }
+    name.split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The hotbar's icons as egui textures (nearest filtering, so pixel art
+/// stays sharp).
+fn hotbar_icons(
+    ctx: &egui::Context,
+    textures: &client::textures::BlockTextures,
+    registry: &world::Registry,
+    hotbar: &[(world::BlockStateId, &'static str)],
+) -> Vec<Option<egui::TextureHandle>> {
+    let n = client::textures::ICON_SIZE;
+    hotbar
+        .iter()
+        .map(|(id, name)| {
+            let flat = registry.props(*id).collision == world::registry::Collision::None;
+            client::textures::block_icon(textures, usize::from(id.0), flat).map(|rgba| {
+                ctx.load_texture(
+                    format!("icon:{name}"),
+                    egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba),
+                    egui::TextureOptions::NEAREST,
+                )
+            })
+        })
+        .collect()
 }
 
 /// Copies the frame for a screenshot (the surface allows `COPY_SRC`).
@@ -1387,6 +1574,7 @@ impl ApplicationHandler for App {
             None,
         ));
         self.window = Some(window);
+        self.apply_display();
         if let Some(seconds) = self.opts.bench {
             let root = self.opts.data_dir.join("worlds");
             let route = self.opts.bench_route;
@@ -1466,6 +1654,16 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // F11: fullscreen, in the menu too (T1-48).
+                if event.physical_key == PhysicalKey::Code(KeyCode::F11)
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                {
+                    let mut s = self.settings.clone();
+                    s.fullscreen = !s.fullscreen;
+                    self.menu.set_fullscreen(s.fullscreen);
+                    self.apply_settings(s, true);
+                }
                 if let PhysicalKey::Code(code) = event.physical_key
                     && self.game.is_some()
                     && !event.repeat
@@ -1484,7 +1682,8 @@ impl ApplicationHandler for App {
                 if let Some(g) = &mut self.game {
                     match button {
                         MouseButton::Left => {
-                            g.session.dig();
+                            // Hold to dig (T1-38): the frame loop digs.
+                            g.keys.dig = true;
                         }
                         MouseButton::Right => {
                             if let Some(&(id, _)) = g.hotbar.get(g.selected) {
@@ -1493,6 +1692,15 @@ impl ApplicationHandler for App {
                         }
                         _ => {}
                     }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let Some(g) = &mut self.game {
+                    g.keys.dig = false;
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.playing() => {
@@ -1589,6 +1797,31 @@ impl ApplicationHandler for App {
             eprintln!("error: saving the world failed: {e}");
         }
     }
+}
+
+/// Loads the menu strings for `lang` from `mods` into `menu` (T1-40); on an
+/// error the menu keeps its strings and the error is returned.
+fn load_strings(menu: &mut Menu, mods: &world::ModSet, lang: &str) -> Option<String> {
+    match client::i18n::Strings::load(mods, lang) {
+        Ok(s) => {
+            menu.set_strings(s);
+            None
+        }
+        Err(e) => Some(e),
+    }
+}
+
+/// The F3 line with the render graph's GPU time per stage (T1-41), e.g.
+/// `GPU ms: shadow 1.20 · gbuffer_opaque 3.40`; empty without timestamps.
+fn stage_times_line(times: &[render::graph::timing::StageTime]) -> String {
+    if times.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = times
+        .iter()
+        .map(|t| format!("{} {:.2}", t.stage.name(), t.ms))
+        .collect();
+    format!("\nGPU ms: {}", parts.join(" · "))
 }
 
 #[cfg(test)]

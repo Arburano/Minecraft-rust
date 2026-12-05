@@ -27,6 +27,8 @@ pub const SKY: [f32; 3] = [0.55, 0.72, 0.95];
 pub struct WorldView {
     terrain: TerrainRenderer,
     boxes: BoxRenderer,
+    /// The targeted block's outline (T1-38).
+    outline: render::outline::OutlineRenderer,
     box_list: Vec<BoxInstance>,
     visible: HashSet<IVec3>,
     /// The loader's cave-culling visibility, re-keyed for `cave_visible`
@@ -116,6 +118,7 @@ impl WorldView {
         Self {
             terrain,
             boxes: BoxRenderer::new(device, format),
+            outline: render::outline::OutlineRenderer::new(device, format),
             box_list: Vec::new(),
             visible: HashSet::new(),
             visibility: HashMap::new(),
@@ -311,6 +314,12 @@ impl WorldView {
         self.far_on
     }
 
+    /// After [`Self::render_far`] drew: writes the LOD's depth into the
+    /// terrain's depth buffer, which the world pass then loads (T1-39).
+    pub fn write_far_depth(&self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView) {
+        self.far.write_terrain_depth(encoder, depth);
+    }
+
     /// Tells the far renderer which columns the terrain draws (all their
     /// mesh chunks are ready), when the meshes or the player's column
     /// changed (T1-32).
@@ -353,24 +362,45 @@ impl WorldView {
         let (eye, dir) = session.camera(alpha);
         let (eye, dir) = (eye.as_vec3(), dir.as_vec3());
         let far = settings.render_distance as f32 * 16.0;
-        let view_proj = perspective(fov_degrees.to_radians(), aspect, 0.1, far + 32.0)
+        // The far plane reaches every loaded block: the render distance
+        // horizontally and the whole world height vertically, so the terrain
+        // stays when the camera is high above it (T1-47).
+        let bounds = session.map().bounds();
+        let rows = (
+            bounds.min_y().div_euclid(32),
+            (bounds.max_y() - 1).div_euclid(32),
+        );
+        let height = (eye.y - bounds.min_y() as f32)
+            .abs()
+            .max((eye.y - bounds.max_y() as f32).abs());
+        let terrain_far = (far + 32.0).hypot(height);
+        let view_proj = perspective(fov_degrees.to_radians(), aspect, 0.1, terrain_far)
             * look_to(eye, dir, Vec3::Y);
         // With the far view on, the fog moves out to its end: the terrain
         // edge meets the LOD instead of fading into the sky (T1-28).
         let lod_far = session.far_view() as f32;
         self.far_on = lod_far > far;
         let fog = if self.far_on {
-            let fog = (lod_far * 0.6, lod_far);
+            let fog = if settings.fog {
+                (lod_far * 0.6, lod_far)
+            } else {
+                (lod_far * 4.0, lod_far * 4.0 + 1.0)
+            };
             // Reversed depth (near and far swapped): precise from 1 block
             // to 16 km, so the LOD can stand in for columns right next to
             // the player that are not ready yet (T1-32).
             let lod_proj = perspective(fov_degrees.to_radians(), aspect, lod_far + 256.0, 1.0)
                 * look_to(eye, dir, Vec3::Y);
             self.update_ready_mask(queue, session);
+            self.far
+                .set_planes((1.0, lod_far + 256.0), (0.1, terrain_far));
             self.far.prepare(queue, lod_proj, eye, fog, SKY);
             fog
-        } else {
+        } else if settings.fog {
             (far * settings.fog_start, far)
+        } else {
+            // No fog (T1-48): it starts past everything drawn.
+            (terrain_far * 4.0, terrain_far * 4.0 + 1.0)
         };
         let camera = CameraParams {
             view_proj,
@@ -381,6 +411,10 @@ impl WorldView {
         };
         self.last_camera = Some(camera);
         let mut cost = PrepareCost::default();
+        self.terrain.set_smooth_light(settings.smooth_light);
+        self.terrain
+            .set_ambient_occlusion(settings.ambient_occlusion);
+        self.terrain.set_brightness(settings.brightness);
         let t0 = Instant::now();
         let visible = if settings.cave_culling {
             self.visibility.clear();
@@ -397,7 +431,7 @@ impl WorldView {
             let cam = (eye / 32.0).floor().as_ivec3();
             let radius = (far / 32.0).ceil() as i32 + 1;
             self.visible.clear();
-            for c in cave_visible(cam, &self.visibility, Some(&frustum), radius, 32.0) {
+            for c in cave_visible(cam, &self.visibility, Some(&frustum), radius, rows, 32.0) {
                 self.visible.insert(c.div_euclid(IVec3::splat(2)));
             }
             cost.cull = t1.elapsed();
@@ -432,6 +466,21 @@ impl WorldView {
             },
             &self.box_list,
         );
+        // The targeted block's outline (T1-38), a full block for now.
+        let target = session.target().map(|hit| {
+            let b = hit.block;
+            render::outline::outline_box(
+                glam::Vec3::new(b.x as f32, b.y as f32, b.z as f32),
+                glam::Vec3::ONE,
+            )
+        });
+        // Cracks only on the outlined block (they reset when it changes).
+        let crack = session
+            .crack()
+            .zip(session.target())
+            .filter(|((dug, _), hit)| *dug == hit.block)
+            .map(|((_, stage), _)| stage);
+        self.outline.prepare(queue, view_proj, target, crack);
         let t3 = Instant::now();
         cost.boxes = t3 - t2;
         let stats = self.terrain.prepare(queue, &camera, visible);
@@ -450,6 +499,9 @@ impl WorldView {
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.terrain.render(pass);
         self.boxes.render(pass);
+        // Blended water over everything opaque, back to front (T1-41).
+        self.terrain.render_translucent(pass);
+        self.outline.render(pass);
     }
 
     /// Batches or light sections that did not fit (shown in the debug overlay).

@@ -188,6 +188,109 @@ pub fn lod_colors(textures: &BlockTextures, states: usize) -> Vec<LodColors> {
         .collect()
 }
 
+/// Edge of a hotbar icon in pixels (T1-49).
+pub const ICON_SIZE: usize = 32;
+
+/// A hotbar icon of block state `state` (T1-49): RGBA8, unpremultiplied,
+/// [`ICON_SIZE`]² pixels, row by row. A cube seen from above at the classic
+/// isometric angle: the top face (+Y), the south face (+Z) on the left and
+/// the east face (+X) on the right, shaded as the terrain shades them
+/// (1.0, 0.8, 0.6). With `flat` (blocks without a full-cube shape, such as a
+/// torch or a plant) the side texture is drawn flat instead. Texels
+/// come from the 16 × 16 mip (or the smallest there is). `None` without
+/// textures.
+#[must_use]
+pub fn block_icon(textures: &BlockTextures, state: usize, flat: bool) -> Option<Vec<u8>> {
+    let array = textures.set.arrays().first()?;
+    let layers = array.layers().max(1);
+    let level = array
+        .levels()
+        .iter()
+        .find(|l| l.len() / layers <= 16 * 16 * 4)
+        .or_else(|| array.levels().last())?;
+    let per_layer = level.len() / layers;
+    let edge = ((per_layer / 4) as f64).sqrt() as usize;
+    if edge == 0 {
+        return None;
+    }
+    let faces = textures.layer_table.get(state * 6..state * 6 + 6)?;
+    let texel = |layer: u32, u: f32, v: f32| -> [u8; 4] {
+        let x = ((u * edge as f32) as usize).min(edge - 1);
+        let y = ((v * edge as f32) as usize).min(edge - 1);
+        let i = layer as usize * per_layer + (y * edge + x) * 4;
+        level
+            .get(i..i + 4)
+            .map_or([0; 4], |p| [p[0], p[1], p[2], p[3]])
+    };
+    let n = ICON_SIZE;
+    let mut out = vec![0u8; n * n * 4];
+    if flat {
+        // Not a cube: the side texture, flat.
+        for y in 0..n {
+            for x in 0..n {
+                let t = texel(
+                    faces[4],
+                    (x as f32 + 0.5) / n as f32,
+                    (y as f32 + 0.5) / n as f32,
+                );
+                out[(y * n + x) * 4..(y * n + x) * 4 + 4].copy_from_slice(&t);
+            }
+        }
+        return Some(out);
+    }
+    let s = n as f32;
+    // (layer, shade, origin, axis u, axis v) in icon pixels.
+    let parts = [
+        (
+            faces[0],
+            1.0,
+            (0.0, s / 4.0),
+            (s / 2.0, -s / 4.0),
+            (s / 2.0, s / 4.0),
+        ),
+        (
+            faces[4],
+            0.8,
+            (0.0, s / 4.0),
+            (s / 2.0, s / 4.0),
+            (0.0, s / 2.0),
+        ),
+        (
+            faces[2],
+            0.6,
+            (s / 2.0, s / 2.0),
+            (s / 2.0, -s / 4.0),
+            (0.0, s / 2.0),
+        ),
+    ];
+    for y in 0..n {
+        for x in 0..n {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            for &(layer, shade, (ox, oy), (ax, ay), (bx, by)) in &parts {
+                // Solve origin + u·a + v·b = p.
+                let det = ax * by - ay * bx;
+                let (dx, dy) = (px - ox, py - oy);
+                let u = (dx * by - dy * bx) / det;
+                let v = (ax * dy - ay * dx) / det;
+                if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                    continue;
+                }
+                let t = texel(layer, u, v);
+                if t[3] < 128 {
+                    break;
+                }
+                let px = &mut out[(y * n + x) * 4..(y * n + x) * 4 + 4];
+                for c in 0..3 {
+                    px[c] = (f32::from(t[c]) * shade).round() as u8;
+                }
+                px[3] = 255;
+                break;
+            }
+        }
+    }
+    Some(out)
+}
+
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
@@ -374,5 +477,48 @@ mod tests {
         for v in [0.0, 0.2, 0.5, 1.0] {
             assert!((linear_to_srgb(srgb_to_linear(v)) - v).abs() < 1e-4);
         }
+    }
+
+    /// Icons: a cube block fills the isometric outline (opaque faces,
+    /// transparent corners, three shades); a torch is drawn flat.
+    #[test]
+    fn block_icons_are_isometric_cubes_or_flat_sprites() {
+        let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+        let reg = mods
+            .registry_builder()
+            .expect("blocks")
+            .build()
+            .expect("registry");
+        let t = build(&reg, &read_mod_faces(&mods), &mut []);
+        let n = ICON_SIZE;
+        let at = |icon: &[u8], x: usize, y: usize| {
+            let i = (y * n + x) * 4;
+            [icon[i], icon[i + 1], icon[i + 2], icon[i + 3]]
+        };
+        let stone = reg.state_id("core:stone").expect("stone");
+        let icon = block_icon(&t, usize::from(stone.0), false).expect("icon");
+        assert_eq!(icon.len(), n * n * 4);
+        assert_eq!(at(&icon, 0, 0)[3], 0, "corner outside the cube");
+        assert_eq!(at(&icon, n - 1, 0)[3], 0);
+        assert_eq!(at(&icon, n / 2, n / 4)[3], 255, "top face");
+        assert_eq!(at(&icon, n / 4, n * 3 / 4)[3], 255, "left face");
+        assert_eq!(at(&icon, n * 3 / 4, n * 3 / 4)[3], 255, "right face");
+        let lum = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+        let mean = |x0: usize, y0: usize| {
+            (0..4)
+                .map(|d| lum(at(&icon, x0 + d % 2, y0 + d / 2)))
+                .sum::<u32>()
+        };
+        assert!(
+            mean(n / 2, n / 4) > mean(n * 3 / 4, n * 3 / 4),
+            "the right face is darker than the top"
+        );
+        let torch = reg.state_id("core:torch").expect("torch");
+        let icon = block_icon(&t, usize::from(torch.0), true).expect("icon");
+        let opaque = icon.chunks_exact(4).filter(|p| p[3] >= 128).count();
+        assert!(
+            opaque > 0 && opaque < n * n / 2,
+            "a flat sprite, {opaque} opaque pixels"
+        );
     }
 }

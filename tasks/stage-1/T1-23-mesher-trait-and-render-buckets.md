@@ -1,6 +1,6 @@
 # T1-23. Mesher trait and render buckets
 
-- **Status:** in-progress (cloud part done 2026-11-27, [report](../../task-reports/t1-23-mesher-trait-and-render-buckets.md); owner: frame numbers on the laptop) ([ADR-0016](../../docs/adr/0016-geometry-agnostic-meshing.md) accepted 2026-11-27)
+- **Status:** done (cloud part earlier; owner checked on the laptop 2026-12-05)
 - **Depends on:** T1-11
 - **Owner:** agent (cloud)
 

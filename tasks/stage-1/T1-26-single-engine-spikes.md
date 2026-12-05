@@ -1,6 +1,6 @@
 # T1-26. Single engine spikes left after T1-25
 
-- **Status:** in-progress (cloud part done 2026-11-29: counters, the unload fix; owner: laptop re-run)
+- **Status:** done (cloud part earlier; owner checked on the laptop 2026-12-05)
 - **Depends on:** T1-25
 - **Owner:** agent (cloud) for the investigation and fixes; owner's laptop for the re-run
 

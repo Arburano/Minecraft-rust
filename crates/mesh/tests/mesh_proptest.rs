@@ -276,4 +276,37 @@ proptest! {
         want.sort_unstable();
         prop_assert!(got == want, "batch faces differ from shifted chunk faces");
     }
+
+    /// T1-41: after `split_translucent`, the opaque lists cover exactly the
+    /// reference faces of non-translucent blocks and the translucent lists
+    /// those of translucent blocks; both survive the batch copy.
+    #[test]
+    fn translucent_split_matches_reference_by_layer(pattern in 0u8..4, density in 0u8..=100, seed: u64, mask: u8, layer: u8) {
+        let field = gen_field(pattern, density, seed);
+        let n = neighborhood(&field);
+        let pred = is_transparent(mask);
+        // Translucent ids: a random subset of the transparent ones.
+        let is_translucent = |b: BlockStateId| pred(b) && (layer >> (b.0 - 5)) & 1 == 1;
+        let mut builder = MeshChunkBuilder::new();
+        let mut quads = builder.build(&n, &pred);
+        let total = quads.len();
+        quads.split_translucent(is_translucent);
+        prop_assert_eq!(quads.len(), total, "split must not drop quads");
+        let reference = naive_faces_sorted(builder.voxels(), &pred);
+        let (want_t, want_o): (Vec<_>, Vec<_>) = reference
+            .into_iter()
+            .partition(|f| is_translucent(BlockStateId(f.id)));
+        let opaque_only = MeshChunkQuads { quads: quads.quads.clone(), ..Default::default() };
+        prop_assert!(covered_faces_sorted(&opaque_only) == want_o, "opaque layer differs");
+        let translucent_only = MeshChunkQuads { quads: quads.translucent.clone(), ..Default::default() };
+        prop_assert!(covered_faces_sorted(&translucent_only) == want_t, "translucent layer differs");
+
+        let mut batch = RenderBatch::new();
+        batch.set_chunk(0, &quads);
+        let mut packed = PackedBatch::default();
+        batch.pack_into(&mut packed);
+        prop_assert_eq!(&packed.translucent, &quads.translucent, "slot 0 has no offset");
+        prop_assert_eq!(&packed.quads, &quads.quads);
+        prop_assert_eq!(packed.len(), total);
+    }
 }

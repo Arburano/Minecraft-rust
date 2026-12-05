@@ -32,6 +32,8 @@ struct FarUniform {
     sky: [f32; 4],
     // x, z: the mask's center column; w: 1 when the mask is in use
     ready: [i32; 4],
+    // x, y: this pass's near and far planes; z, w: the terrain's (T1-39)
+    planes: [f32; 4],
 }
 
 const SHADER: &str = "
@@ -41,6 +43,7 @@ struct FarUniform {
     fog: vec4<f32>,
     sky: vec4<f32>,
     ready: vec4<i32>,
+    planes: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> u: FarUniform;
 // 1 where the column's real terrain is drawn (T1-32).
@@ -95,6 +98,27 @@ fn fs_behind(in: Out) -> @location(0) vec4<f32> {
     }
     return shade(in);
 }
+
+// The depth hand-over (T1-39): a full-screen triangle that writes this
+// pass's depth, converted to the terrain's projection, into the terrain's
+// depth buffer, so ready terrain behind nearer LOD fails its depth test.
+@vertex
+fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_handover(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let z = textureLoad(scene_depth, vec2<i32>(p.xy), 0);
+    // lod_view_distance and terrain_depth in far.rs.
+    let n = u.planes.x;
+    let f = u.planes.y;
+    let d = n * f / (clamp(z, 0.0, 1.0) * (f - n) + n);
+    let tn = u.planes.z;
+    let tf = u.planes.w;
+    return clamp(tf * (d - tn) / ((tf - tn) * d), 0.0, 1.0);
+}
 ";
 
 struct GpuTile {
@@ -110,6 +134,12 @@ pub struct LodRenderer {
     /// Draws only where a render graph's scene depth is empty (T1-31).
     behind: wgpu::RenderPipeline,
     behind_layout: wgpu::BindGroupLayout,
+    /// Writes this pass's depth into the terrain's (T1-39).
+    handover: wgpu::RenderPipeline,
+    /// This pass's depth as a texture, for the hand-over.
+    depth_bind: Option<wgpu::BindGroup>,
+    /// Near and far planes of this pass and of the terrain.
+    planes: [f32; 4],
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
     depth: Option<(wgpu::TextureView, u32, u32)>,
@@ -255,9 +285,39 @@ impl LodRenderer {
         };
         let pipeline = make(&pipeline_layout, "fs");
         let behind = make(&behind_pipeline_layout, "fs_behind");
+        let handover = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("far lod depth hand-over"),
+            layout: Some(&behind_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::terrain::renderer::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_handover"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             pipeline,
             behind,
+            handover,
+            depth_bind: None,
+            planes: [1.0, 2.0, 0.1, 1.0],
             behind_layout,
             uniform,
             bind,
@@ -357,6 +417,44 @@ impl LodRenderer {
         self.ready = [cx, cz, 0, 1];
     }
 
+    /// The near and far planes of this pass's projection and of the
+    /// terrain's, for the depth hand-over (T1-39); call before
+    /// [`Self::prepare`].
+    pub fn set_planes(&mut self, lod: (f32, f32), terrain: (f32, f32)) {
+        self.planes = [lod.0, lod.1, terrain.0, terrain.1];
+    }
+
+    /// Writes the depth of the last [`Self::render`] into the terrain's
+    /// depth buffer `terrain_depth` (cleared to 1.0 first, same size), in
+    /// the terrain's projection: the terrain pass then loads it, so ready
+    /// terrain behind nearer LOD is hidden (T1-39).
+    pub fn write_terrain_depth(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        terrain_depth: &wgpu::TextureView,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("far lod depth hand-over"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: terrain_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        let Some(depth) = &self.depth_bind else {
+            return;
+        };
+        pass.set_pipeline(&self.handover);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.set_bind_group(1, depth, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     /// Camera, fog and culling for this frame: `view_proj` must reach the
     /// far view distance, with reversed depth (near plane at 1, see
     /// [`crate::terrain::camera::perspective`] with near and far swapped).
@@ -374,6 +472,7 @@ impl LodRenderer {
             fog: [fog.0, fog.1, 0.0, 0.0],
             sky: [sky[0], sky[1], sky[2], 1.0],
             ready: self.ready,
+            planes: self.planes,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(view_proj);
@@ -446,10 +545,19 @@ impl LodRenderer {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: FAR_DEPTH,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
+            self.depth_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("far lod depth"),
+                layout: &self.behind_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            }));
             self.depth = Some((view, width, height));
         }
         let Some((depth, _, _)) = &self.depth else {
@@ -470,7 +578,8 @@ impl LodRenderer {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(0.0),
-                    store: wgpu::StoreOp::Discard,
+                    // Kept for the depth hand-over (T1-39).
+                    store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
@@ -493,8 +602,55 @@ impl LodRenderer {
     }
 }
 
+/// The view distance (along the view axis) of a far-pass depth value: the
+/// far pass uses reversed depth from `near` (1.0) to `far` (0.0), see
+/// [`LodRenderer::prepare`]. A cleared texel (0.0) is at `far`. Reference for
+/// the depth hand-over to the terrain pass (T1-39).
+#[must_use]
+pub fn lod_view_distance(depth: f32, near: f32, far: f32) -> f32 {
+    near * far / (depth.clamp(0.0, 1.0) * (far - near) + near)
+}
+
+/// The terrain pass's depth (standard 0..1, [`crate::terrain::camera::perspective`])
+/// at view distance `d`, clamped to 0..1: beyond the terrain's far plane it
+/// is 1.0, the cleared value, so terrain is never hidden by far LOD that lies
+/// beyond the terrain's reach anyway (T1-39).
+#[must_use]
+pub fn terrain_depth(d: f32, near: f32, far: f32) -> f32 {
+    (far * (d - near) / ((far - near) * d)).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{lod_view_distance, terrain_depth};
+    use crate::terrain::camera::perspective;
+
+    /// Depth of a point `d` blocks ahead through a projection matrix.
+    fn project(m: glam::Mat4, d: f32) -> f32 {
+        let c = m * glam::Vec4::new(0.0, 0.0, -d, 1.0);
+        c.z / c.w
+    }
+
+    #[test]
+    fn depth_hand_over_matches_the_projections() {
+        let (fov, aspect) = (70f32.to_radians(), 16.0 / 9.0);
+        let lod = perspective(fov, aspect, 4096.0, 1.0); // reversed
+        let terrain = perspective(fov, aspect, 0.05, 512.0);
+        for d in [1.0f32, 3.5, 40.0, 300.0, 511.0] {
+            let back = lod_view_distance(project(lod, d), 1.0, 4096.0);
+            assert!((back - d).abs() / d < 1e-3, "{d} -> {back}");
+            let want = project(terrain, d);
+            let got = terrain_depth(back, 0.05, 512.0);
+            assert!((got - want).abs() < 1e-4, "{d}: {got} vs {want}");
+        }
+        // Cleared far depth and anything past the terrain's reach: 1.0.
+        assert_eq!(
+            terrain_depth(lod_view_distance(0.0, 1.0, 4096.0), 0.05, 512.0),
+            1.0
+        );
+        assert_eq!(terrain_depth(2000.0, 0.05, 512.0), 1.0);
+    }
+
     #[test]
     fn the_far_shader_validates() {
         let module = naga::front::wgsl::parse_str(super::SHADER).expect("parses");

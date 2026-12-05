@@ -28,6 +28,7 @@ pub use modset::{ModSet, ModSetError};
 pub use physics::BlockPhysics;
 pub use registry::{
     BlockDef, BlockProps, Collision, IdTable, MesherKind, Registry, RegistryBuilder, RegistryError,
+    RenderLayer,
 };
 pub use section::{Section, SectionDecodeError};
 

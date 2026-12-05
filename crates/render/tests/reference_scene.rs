@@ -32,14 +32,16 @@ use light::{WorldLight, light_column, props_from_registry};
 use mesh::batch::{RenderBatch, slot};
 use mesh::{MeshChunkBuilder, PackedBatch, SectionNeighborhood};
 use render::graph::exec::{FrameParams, GraphPack, GraphRenderer};
-use render::graph::{BUILTIN_DEFAULT, GraphLimits, GraphManifest, SUPPORTED_STAGES};
+use render::graph::{BUILTIN_DEFAULT, GraphLimits, GraphManifest, SUPPORTED_STAGES, Stage};
 use render::terrain::camera::{look_to, perspective};
 use render::terrain::post::PostPass;
 use render::terrain::renderer::{
     CameraParams, DEPTH_FORMAT, TerrainPath, TerrainRenderer, TerrainTextures,
 };
 use world::coords::{BlockPos, MeshChunkPos, SectionPos};
-use world::{BlockStateId, Column, ColumnPos, Registry, Section, WorldBounds, WorldMap};
+use world::{
+    BlockStateId, Column, ColumnPos, Registry, RenderLayer, Section, WorldBounds, WorldMap,
+};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;
@@ -278,7 +280,9 @@ fn prepare_scene() -> Prepared {
                         .cloned()
                         .unwrap_or_else(Section::new)
                 });
-                let quads = MeshChunkBuilder::new().build(&n, |b| reg.props(b).transparent);
+                let mut quads = MeshChunkBuilder::new().build(&n, |b| reg.props(b).transparent);
+                // Water is blended in the translucent pass, as in the game (T1-41).
+                quads.split_translucent(|b| reg.props(b).render_layer == RenderLayer::Translucent);
                 let p = IVec3::new(mx, my, mz);
                 let bpos = p.div_euclid(IVec3::splat(2));
                 let l = (p - bpos * 2).as_uvec3();
@@ -358,6 +362,8 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue, String)> {
     });
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("reference scene"),
+        // Timestamps when the adapter has them (stage timing test).
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
         required_limits: adapter.limits(),
         ..Default::default()
     }))
@@ -562,6 +568,7 @@ fn shoot(
             ..Default::default()
         });
         r.render(&mut pass);
+        r.render_translucent(&mut pass);
     }
     if let Some(p) = post {
         p.render(
@@ -795,6 +802,44 @@ fn shader_pack_has_its_own_golden_images() {
         let golden = format!("warm-glow-{name}");
         record(check(&golden, &golden, &rgb), &mut failures);
     }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Smooth light and ambient occlusion (T1-36) have their own golden images,
+/// and change the picture: corners and light edges differ from the flat
+/// light of the default golden images on every camera with geometry.
+#[test]
+fn smooth_light_has_its_own_golden_images() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let mut r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let mut failures = Vec::new();
+    let mut changed = 0;
+    for (name, eye, dir) in cameras() {
+        r.set_smooth_light(false);
+        r.set_ambient_occlusion(false);
+        let flat = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_smooth_light(true);
+        r.set_ambient_occlusion(true);
+        let smooth = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        let (d, _) = compare(&flat, &smooth);
+        println!(
+            "{name}: smooth light changes {:.1}% of the pixels",
+            d.share() * 100.0
+        );
+        if d.share() > 0.01 {
+            changed += 1;
+        }
+        let golden = format!("smooth-{name}");
+        record(check(&golden, &golden, &smooth), &mut failures);
+    }
+    assert!(
+        changed >= cameras().len() - 1,
+        "smooth light changed only {changed} cameras"
+    );
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
@@ -1317,4 +1362,142 @@ fn the_taa_jitter_moves_the_geometry_between_frames() {
     };
     assert!(two_frames(true, &mut terrain) > 0, "jittered frames differ");
     assert_eq!(two_frames(false, &mut terrain), 0, "still frames are equal");
+}
+
+/// A pack's `gbuffer_translucent` pass (T1-41) draws the translucent layer
+/// itself: blended onto the built-in colortex0, replacing the built-in
+/// water. An invisible pass removes the water; an opaque red one covers
+/// exactly the pixels where the water was.
+#[test]
+fn a_translucent_pass_draws_the_water() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let (_, eye, dir) = cameras()
+        .into_iter()
+        .find(|c| c.0 == "overview")
+        .expect("camera");
+    let manifest = "hook_version = 2\n[targets]\ncolortex0 = { format = \"rgba16f\" }\n[[pass]]\nstage = \"gbuffer_translucent\"\nfile = \"w.wgsl\"\nbuckets = [\"voxel_quads\"]\nwrites = [\"colortex0\"]\n";
+    let fill = |rgba: &str| {
+        format!(
+            "fn pack_fragment(f: PackFragment) -> PackTargets {{ var t: PackTargets; t.colortex0 = vec4<f32>({rgba}); return t; }}"
+        )
+    };
+    let mut terrain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let shoot = |pack: &GraphPack, terrain: &mut TerrainRenderer| {
+        let mut graph = GraphRenderer::new(
+            &device,
+            terrain,
+            pack,
+            FORMAT,
+            (WIDTH, HEIGHT),
+            &GRAPH_LIMITS,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        shoot_graph(
+            &device,
+            &queue,
+            terrain,
+            &mut graph,
+            &t,
+            (eye, dir),
+            [0.0; 32],
+        )
+    };
+    let builtin = shoot(&inline_pack(BUILTIN_DEFAULT, &[]), &mut terrain);
+    let invisible = shoot(
+        &inline_pack(manifest, &[("w.wgsl", &fill("0.0, 0.0, 0.0, 0.0"))]),
+        &mut terrain,
+    );
+    let red = shoot(
+        &inline_pack(manifest, &[("w.wgsl", &fill("1.0, 0.0, 0.0, 1.0"))]),
+        &mut terrain,
+    );
+    let is_red = |p: &[u8]| p[0] > 250 && p[1] < 5 && p[2] < 5;
+    let n = red.len() / 3;
+    let red_px: Vec<usize> = (0..n).filter(|&i| is_red(&red[i * 3..i * 3 + 3])).collect();
+    let (water_gone, _) = compare(&builtin, &invisible);
+    println!(
+        "overview: water covers {} of {n} pixels; removing it changes {:.2}%",
+        red_px.len(),
+        water_gone.share() * 100.0
+    );
+    assert!(red_px.len() * 200 > n, "the translucent pass drew little");
+    assert!(
+        red_px.len() * 2 < n,
+        "the translucent pass drew over terrain"
+    );
+    assert!(
+        water_gone.share() > 0.0,
+        "the built-in water is still drawn"
+    );
+    // Away from the water the three pictures agree.
+    for i in 0..n {
+        let px = |img: &[u8]| [img[i * 3], img[i * 3 + 1], img[i * 3 + 2]];
+        if !is_red(&px(&red)) {
+            assert_eq!(px(&red), px(&invisible), "pixel {i} outside the water");
+        }
+    }
+}
+
+/// GPU timestamps per stage (T1-41): with `TIMESTAMP_QUERY`, every stage
+/// the frame runs gets a time, read back without blocking the frame.
+#[test]
+fn stages_are_timed_on_the_gpu() {
+    let Some((device, queue, name)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let (pack, options) = example_pack("sunlit-shadows");
+    let mut terrain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let mut graph = GraphRenderer::new(
+        &device,
+        &mut terrain,
+        &pack,
+        FORMAT,
+        (WIDTH, HEIGHT),
+        &GRAPH_LIMITS,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    if !graph.enable_timestamps(&device, &queue) {
+        eprintln!("skipped: {name} has no timestamp queries");
+        return;
+    }
+    let (_, eye, dir) = cameras().remove(0);
+    for _ in 0..3 {
+        shoot_graph(
+            &device,
+            &queue,
+            &mut terrain,
+            &mut graph,
+            &t,
+            (eye, dir),
+            options,
+        );
+        graph.after_submit();
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(120)),
+            })
+            .expect("poll");
+    }
+    let times = graph.stage_times().to_vec();
+    println!("{name}: {times:?}");
+    let stages: Vec<Stage> = times.iter().map(|t| t.stage).collect();
+    assert_eq!(
+        stages,
+        [
+            Stage::Shadow,
+            Stage::GbufferOpaque,
+            Stage::Deferred,
+            Stage::Composite,
+            Stage::Final
+        ]
+    );
+    assert!(times.iter().all(|t| t.ms.is_finite() && t.ms >= 0.0));
+    assert!(times.iter().map(|t| t.ms).sum::<f32>() > 0.0);
 }

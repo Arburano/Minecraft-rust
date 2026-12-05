@@ -18,7 +18,9 @@ use engine_core::jobs::{CancelToken, JobPool, Priority};
 use light::{SectionLight, WorldLight, light_column, props_from_registry};
 use mesh::{ChunkVisibility, MeshChunkBuilder, MeshChunkQuads, SectionNeighborhood};
 use world::coords::{BlockPos, MeshChunkPos, SectionPos};
-use world::{BlockStateId, Column, ColumnPos, ColumnState, Registry, Section, WorldMap};
+use world::{
+    BlockStateId, Column, ColumnPos, ColumnState, Registry, RenderLayer, Section, WorldMap,
+};
 use worldgen::{GenContext, Pipeline};
 
 /// Work closer than this priority score (blocks) runs in the `Visible` pool
@@ -171,6 +173,9 @@ pub struct LoaderCost {
     pub sourced: u32,
     /// The longest single submission or source call.
     pub longest_submit: Duration,
+    /// The longest single submission per kind (T1-37): a column taken from
+    /// the source, a generation job, a light job, a mesh job.
+    pub longest_by_kind: [Duration; 4],
 }
 
 enum JobOutput {
@@ -178,7 +183,7 @@ enum JobOutput {
     Failed(Target),
     Generated(Column),
     Lit(ColumnPos, Vec<(SectionPos, SectionLight)>),
-    Meshed(MeshChunkPos, MeshChunkQuads, ChunkVisibility),
+    Meshed(MeshChunkPos, Box<MeshChunkQuads>, ChunkVisibility),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -249,6 +254,15 @@ impl Loader {
     }
 
     /// Changes the load radius (T1-30): the next tick loads the new columns,
+    /// Main-thread loading time per tick (T1-48, "Loading time per frame"):
+    /// `total` for the whole tick, half of it for applying results. Kept
+    /// within 0.5..=8 ms.
+    pub fn set_tick_budget(&mut self, total: Duration) {
+        let total = total.clamp(Duration::from_micros(500), Duration::from_millis(8));
+        self.config.tick_budget = total;
+        self.config.apply_budget = total / 2;
+    }
+
     /// or cancels jobs and unloads columns past the new kept area.
     pub fn set_radius(&mut self, radius: i32) {
         self.config.radius = radius.max(1);
@@ -579,7 +593,7 @@ impl Loader {
                             keep + 1,
                         )
                     {
-                        self.store_mesh(m, quads, vis);
+                        self.store_mesh(m, *quads, vis);
                     }
                 }
             }
@@ -705,7 +719,7 @@ impl Loader {
                 self.finished.push_back(JobOutput::Generated(column));
                 self.stats.submitted += 1;
                 self.cost.sourced += 1;
-                self.note_submit(t.elapsed());
+                self.note_submit(t.elapsed(), 0);
                 continue;
             }
             if matches!(target, Target::Generate(_)) && !self.config.generate {
@@ -718,14 +732,20 @@ impl Loader {
                 Target::Generate(_) => {}
             }
             self.submit(target, map, pool, class);
-            self.note_submit(t.elapsed());
+            let kind = match target {
+                Target::Generate(_) => 1,
+                Target::Light(_) => 2,
+                Target::Mesh(_) => 3,
+            };
+            self.note_submit(t.elapsed(), kind);
         }
         self.cost.submit = submit_start.elapsed();
     }
 
-    fn note_submit(&mut self, d: Duration) {
+    fn note_submit(&mut self, d: Duration, kind: usize) {
         self.stats.max_submit = self.stats.max_submit.max(d);
         self.cost.longest_submit = self.cost.longest_submit.max(d);
+        self.cost.longest_by_kind[kind] = self.cost.longest_by_kind[kind].max(d);
     }
 
     fn submit(&mut self, target: Target, map: &WorldMap, pool: &JobPool, class: Priority) {
@@ -740,14 +760,21 @@ impl Loader {
                 });
             }
             Target::Light(c) => {
-                // A private 3×3 map: light_column needs the neighbors' blocks only.
-                let mut local = WorldMap::new(Arc::clone(&registry), map.bounds());
-                for n in std::iter::once(c).chain(neighbors(c)) {
-                    if let Some(col) = map.column(n) {
-                        let _ = local.insert_column(col.clone());
-                    }
-                }
+                // A private 3×3 map: light_column needs the neighbors' blocks
+                // only. The main thread clones the columns (shared section
+                // pointers, ≈ 10 µs); the worker builds the map, whose slot
+                // table is a large allocation that cost 0.3–5.8 ms on the main
+                // thread (T1-37).
+                let columns: Vec<Column> = std::iter::once(c)
+                    .chain(neighbors(c))
+                    .filter_map(|n| map.column(n).cloned())
+                    .collect();
+                let bounds = map.bounds();
                 pool.submit(class, token.clone(), move |_| {
+                    let mut local = WorldMap::new(Arc::clone(&registry), bounds);
+                    for col in columns {
+                        let _ = local.insert_column(col);
+                    }
                     let props = props_from_registry(&registry);
                     let mut lights = WorldLight::new();
                     if light_column(&local, &mut lights, c, &props).is_err() {
@@ -776,11 +803,16 @@ impl Loader {
                 });
                 pool.submit(class, token.clone(), move |_| {
                     let mut builder = MeshChunkBuilder::new();
-                    let quads = builder.build(&neighborhood, |b| registry.props(b).transparent);
+                    let mut quads = builder.build(&neighborhood, |b| registry.props(b).transparent);
+                    // Water and other blended blocks go to the translucent
+                    // pass (T1-41).
+                    quads.split_translucent(|b| {
+                        registry.props(b).render_layer == RenderLayer::Translucent
+                    });
                     let vis = ChunkVisibility::from_voxels(builder.voxels(), |v| {
                         registry.props(BlockStateId(v)).opaque
                     });
-                    JobOutput::Meshed(m, quads, vis)
+                    JobOutput::Meshed(m, Box::new(quads), vis)
                 });
             }
         }

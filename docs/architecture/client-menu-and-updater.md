@@ -70,9 +70,10 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **Screens:**
   - title: the offline name field (required while Microsoft login is not available, T0-10), single-player, multiplayer (T2-08), settings, about, quit;
   - world list: play, delete with confirmation, create with a name and a seed (a number is used as is, text is hashed, empty is random);
-  - settings (T1-30): one box with tabs on the left (Graphics, Display, Controls, Resource packs, Shaders, World and textures) and Open data folder, Reset settings and Back below them; each setting is "Name: value" over a slider:
-    - Graphics: render distance 8–32 chunks in steps of 1, far view (LOD) off or 32–1024 chunks in steps of 32 (T1-31; the quality preset buttons are gone, the profile stays in the file for fog and filtering);
-    - Display: max framerate 10–250 in steps of 10 or unlimited (the cap sleeps with the high-resolution timer, then yields for the last 0.5 ms: winit's timed wait woke on the ≈ 15.6 ms Windows timer tick and capped every setting at ≈ 60 FPS, T1-31; with vsync on, the display's refresh caps it too; T1-33: vsync uses Mailbox where the surface offers it, with the cap at the monitor's refresh rate, because FIFO through the integrated GPU of a switchable-graphics laptop paced a GTX 1660 Ti at 30 FPS on a 60 Hz display), vsync, FPS counter, FOV, graphics API, GPU class and a GPU list (the GPUs found at startup; T1-32), all after a restart; below them the GPU in use and why any other was not used;
+  - settings (T1-30, pages reworked in T1-48, see "Graphics settings" below): one box with a search field and tabs on the left (Graphics, Advanced graphics, GPU, Controls, Resource packs, Shaders, World and textures) and Open data folder, Reset settings and Back below them; each setting is "Name: value" over a slider:
+    - Graphics: the preset, render distance 8–32 chunks in steps of 1, far view (LOD) off or 32–1024 chunks in steps of 32 (T1-31), then the display options;
+    - display options (on the Graphics page since T1-48): max framerate 10–250 in steps of 10 or unlimited (the cap sleeps with the high-resolution timer, then yields for the last 0.5 ms: winit's timed wait woke on the ≈ 15.6 ms Windows timer tick and capped every setting at ≈ 60 FPS, T1-31; with vsync on, the display's refresh caps it too; T1-33: vsync uses Mailbox where the surface offers it, with the cap at the monitor's refresh rate, because FIFO through the integrated GPU of a switchable-graphics laptop paced a GTX 1660 Ti at 30 FPS on a 60 Hz display), vsync, fullscreen, GUI and HUD scale, brightness, FOV, FPS counter;
+    - GPU: graphics API, GPU class and a GPU list (the GPUs found at startup; T1-32), all after a restart; below them the GPU in use and why any other was not used;
     - Controls: mouse sensitivity and the key list; Resource packs and Shaders: the pack lists; World and textures: autosave, own textures;
     - what can apply at once does so while the screen is open, in a running world too (render distance on slider release, far view, framerate, vsync, FOV, mouse); packs apply on Back; Back saves `settings.toml`;
   - pause screen (Esc in a world): Back to game, Settings, Resource packs, Shaders, Save and quit to title. The settings open over the game, which stays visible; Esc there goes back to the pause screen;
@@ -87,8 +88,9 @@ Menu responsibilities (formerly the launcher's responsibilities):
   - saving: edited columns when they are unloaded, every `autosave_seconds`, and on quit. Unedited columns are regenerated, which is deterministic. Saved columns are relit on load, because the light computed from blocks is exact.
 - **In game:**
   - WASD, Space (jump / swim up / fly up; double-tap toggles flight), Ctrl (sprint), Shift (fly down), mouse look with the cursor grabbed;
-  - left click digs, right click places the selected block;
-  - 1–9 and the mouse wheel pick from the hotbar; while flying the wheel sets the fly speed instead, shown above the hotbar; F3 shows the debug overlay;
+  - holding the left button digs: the block breaks after `1.5 s × hardness` (open question 24; no hardness breaks at once, then one block per 0.25 s while held; `client::digging`, T1-38); right click places the selected block;
+  - the targeted block has a thin dark outline (`render::outline`, T1-38);
+  - 1–9 and the mouse wheel pick from the hotbar; while flying the wheel sets the fly speed instead, shown above the hotbar; F3 shows the debug screen; F1 hides the HUD;
   - Esc pauses ("Back to game", "Save and quit to title"), and losing focus pauses too.
   
   Rendering is the T1-11 terrain renderer with cave culling and the profile's distance and fog.
@@ -106,3 +108,54 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **Saving:** the server saves edited columns when they leave every territory, every 30 s (autosave) and on shutdown, and the player on leaving (after applying the intents it already sent) and in the autosave; `world.toml` keeps the menu's view (name, seed, last played, player). Closing a world waits (≤ 2 s) until the server has applied the last intents and answered the pending edits, then stops the embedded server.
 - **The client does not depend on the server's code (T2-11).** What both ends must compute identically (intent ↔ physics input, state hash, corrections, entity deltas) is in the `netcode` crate. The embedded server is the cargo feature `singleplayer` of the client (on by default, `client::embedded`): a client built with `--no-default-features` has no server code at all (CI checks the dependency tree), shows no "Single-player" button and only joins servers. Players can still play with each other through a dedicated server (`server --offline --bind <LAN address>` on the LAN; online servers with stage 3); hosting a running single-player world for friends ("Open to LAN") is a separate follow-up.
 - **Old saves:** worlds from stage 1 keep the player only in `world.toml`; on first open it is copied to `players/<player id>.toml`, and the seed from `world.toml` is given to the server, which writes `server.toml`. Columns use the same T1-02 store. Tested (`crates/client/tests/session.rs`, `stage_1_saves_open_on_the_embedded_server`).
+
+## Menu languages (T1-40)
+
+- **String tables** are mod data: `data/lang/<code>.toml`, a flat TOML table of `"key" = "text"` (`client::i18n`). The `core` mod ships `en` and `uk`. Keys are dotted ids (`menu.settings`, `settings.render_distance`); `{0}`, `{1}`, … are arguments, and a table may place them in any order (`Strings::fmt`).
+- **Lookup:** the chosen language, then English, then the key itself, so a missing string shows its key instead of failing. A test keeps `en.toml` and `uk.toml` on the same keys.
+- **Choice:** `settings.toml` → `language` (default `"en"`; older files load as English). Settings → "World and textures" → Language lists the codes that have a `lang/*.toml` next to the English table; the menu switches when the settings are saved (Back).
+- **What is translated:** every menu screen, the pause screen, the settings, the HUD's loading and flying notices, block names (`block.<mod>.<block>`; a missing key shows the id with spaces and capitals). Not translated: the legal notice (`docs/legal.md` rule 4 fixes its text), the build's title, the F3 debug overlay (for developers), and error texts from lower crates.
+- For now the last mod in load order that has a language's file provides the whole table (`ModSet::find`); merging tables across mods is a follow-up.
+
+## HUD (T1-49)
+
+- **Hotbar:** 9 slots of 40 points at the bottom center, dark translucent backgrounds, slot numbers, a white frame on the selected slot.
+- **Block icons** (`textures::block_icon`): made from the block textures in use, so packs and the player's own installation show their own look.
+  - A full block is an isometric cube: top, south and east faces, shaded 1.0 / 0.8 / 0.6 like the terrain.
+  - A block without collision (a torch) is its side texture, drawn flat.
+  - The icons are rebuilt when the textures change and drawn with nearest filtering.
+- **Selected block's name:** shown over the hotbar for 2 s after a switch, then faded out in 0.5 s. Names come from the string tables.
+- **Text:** the status line (notices, flying, loading terrain) is above the name. All HUD text has a one-pixel shadow.
+- **Crosshair:** white over a dark outline, readable on snow and sky.
+- **Debug screen (F3):**
+  - Left column: FPS, position, block, chunk and column, facing with yaw and pitch, block and sky light at the feet, the targeted block, then loading, far-view and network numbers.
+  - Right column: GPU, textures and graph stage times.
+  - Each line has a translucent dark background. The FPS counter moves into it.
+- **F1** hides everything but the loading message.
+- **Preview:** the `menu_preview` test draws the scenes `hud` and `hud-debug` with real icons.
+- **Scale:** HUD scale (0.5–2×, T1-48) sizes the crosshair, hotbar, name and status line; the FPS counter and F3 follow the GUI scale only.
+- **Not done yet:** health, hunger and an inventory (stage 4 gameplay).
+
+## Graphics settings (T1-48)
+
+- **Graphics page (simple):**
+  - "Quality & performance": the preset, render distance and far view.
+  - Display: max framerate, vsync, fullscreen (borderless; F11 switches it anywhere), GUI scale (0.5–2×, egui zoom, applied when the slider is let go), HUD scale, brightness, field of view, FPS counter.
+- **Presets** (`client::settings::GraphicsPreset`): Weak PC, Low, Medium, High, Ultra. A preset sets the quality profile, far view and loading time, and gives render distance, smooth lighting and ambient occlusion back to the profile:
+
+  | Preset | Profile | Far view | Loading per frame | Other |
+  | --- | --- | --- | --- | --- |
+  | Weak PC | Low (8 chunks, no smooth light, no AO) | off | 1 ms | shader pack off |
+  | Low | Low | 64 chunks | 2 ms | |
+  | Medium | Default (12 chunks) | 128 chunks | 2 ms | the game's defaults |
+  | High | High (16 chunks) | 256 chunks | 2 ms | |
+  | Ultra | Ultra (24 chunks) | 512 chunks | 2 ms | |
+
+  Display options are not part of a preset. Settings that match no preset show as "Custom".
+- **Advanced graphics page:** smooth lighting, ambient occlusion (a switch of its own; flag 2 of `camera.fog.z`), fog (off: the fog starts past everything drawn), loading time per frame (0.5–8 ms of main-thread loading per tick, `Loader::set_tick_budget`), worker threads (automatic or 1…cores; applies when a world is opened). Each option shows a cost label (no / low / medium / high cost) and one line on what it does.
+- **Cost labels** are judgments from the passes involved, not measurements: render distance high (memory, loading and frame time), far view and smooth lighting medium, ambient occlusion, loading time and field of view low, brightness and fog free.
+- **Brightness** (0–100 %) lifts dark light levels in the terrain shader: `mix(l, 15·(1 − (1 − l/15)³), 0.6·b)`, in `camera.fog.w`. 0 leaves the light curve unchanged, so the golden images do not change.
+- **Search:** the field above the tabs filters every setting by its name and note in the menu language; matching graphics options are drawn in place, and settings on other tabs show as buttons that open the tab.
+- **Not in the engine yet**, so no switch: clouds, weather, dynamic (held-item) light, resolution scale, an upload budget for GPU meshes. Shadows and anti-aliasing come from shader packs (`[shadow]`, TAA jitter); the Weak PC preset turns the pack off.
+- **Preview:** `menu_preview` draws `settings-graphics`, `settings-advanced`, `settings-gpu`, `settings-search` and `hud-large` (HUD scale 1.5).
+

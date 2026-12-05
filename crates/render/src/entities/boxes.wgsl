@@ -51,7 +51,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Instance) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let d = distance(in.world, camera.eye.xyz);
+    let d = distance(in.world.xz, camera.eye.xz);
     let f = clamp((d - camera.fog.x) / max(camera.fog.y - camera.fog.x, 1.0), 0.0, 1.0);
     return vec4<f32>(mix(in.color, camera.sky.rgb, f), 1.0);
 }

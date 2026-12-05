@@ -245,9 +245,10 @@ fn main() {
         let cam = (eye / 32.0).floor().as_ivec3();
         let mesh_radius = (far / 32.0).ceil() as i32;
         let t = Instant::now();
-        let reach: HashSet<IVec3> = cave_visible(cam, &vis, Some(&frustum), mesh_radius, 32.0)
-            .into_iter()
-            .collect();
+        let reach: HashSet<IVec3> =
+            cave_visible(cam, &vis, Some(&frustum), mesh_radius, (-2, 9), 32.0)
+                .into_iter()
+                .collect();
         let traversal = t.elapsed();
         let in_frustum: Vec<&IVec3> = nonempty
             .iter()

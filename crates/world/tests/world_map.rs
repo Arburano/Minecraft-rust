@@ -19,6 +19,7 @@ fn registry() -> Arc<Registry> {
         light_opacity: 0,
         collision: world::Collision::Full,
         mesher: world::MesherKind::Cubic,
+        render_layer: world::RenderLayer::Opaque,
     };
     let water = BlockProps {
         light_opacity: 1,

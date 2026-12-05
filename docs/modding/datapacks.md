@@ -26,6 +26,8 @@ hardness = 2.5
 tool = "pickaxe"
 opaque = false
 transparent = true                      # goes into the transparent mask
+render_layer = "cutout"                 # opaque | cutout | translucent (blended after the opaque pass,
+                                        # back to front: water). Default: cutout if transparent, else opaque
 light_emission = 0
 light_opacity = 1                       # 0..=15, attenuation of light entering the block; default 15 if opaque, else 0
 collision = "model"                     # full | none | model (physics reads only this, never the mesh)
@@ -71,6 +73,10 @@ spawns = [
 ```
 
 Zones by biome and zone structure or dungeon tables come later.
+
+## Language (menu strings)
+
+`data/lang/<code>.toml`: a flat table of `"key" = "text"`; `{0}`, `{1}`, … are arguments. The client shows the chosen language, falling back to English and then to the key. A mod adds a language by shipping its file with every key from `core`'s `lang/en.toml`; for now the last mod in load order that has the file provides the whole table. See `docs/architecture/client-menu-and-updater.md` ("Menu languages").
 
 ## Overrides
 

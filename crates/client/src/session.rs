@@ -258,6 +258,8 @@ pub struct Session {
     /// cone's half angle.
     zoom_levels: u8,
     zoom_half_angle: f64,
+    /// Hold to dig (T1-38).
+    digging: crate::digging::Digging,
 }
 
 impl Session {
@@ -461,6 +463,7 @@ impl Session {
             far: crate::far::FarView::new(radius),
             zoom_levels: 0,
             zoom_half_angle: 0.0,
+            digging: crate::digging::Digging::new(),
         };
         session.request_view();
         Ok(session)
@@ -971,6 +974,13 @@ impl Session {
         result
     }
 
+    /// Main-thread loading time per tick, in milliseconds (T1-48; see
+    /// [`crate::loading::Loader::set_tick_budget`]).
+    pub fn set_load_budget_ms(&mut self, ms: f32) {
+        self.loader
+            .set_tick_budget(Duration::from_secs_f32(ms.clamp(0.5, 8.0) / 1000.0));
+    }
+
     /// The far view distance in chunks (T1-28; 0 turns it off). Headless
     /// sessions never show it.
     pub fn set_far_view(&mut self, chunks: u32) {
@@ -1179,6 +1189,30 @@ impl Session {
         DVec3::new(-sy * cp, sp, -cy * cp)
     }
 
+    /// Block and sky light (0–15) at `pos`, if its section is lit (T1-49,
+    /// the debug screen).
+    #[must_use]
+    pub fn light_at(&self, pos: BlockPos) -> Option<(u8, u8)> {
+        let l = self.light.get(SectionPos {
+            x: pos.x.div_euclid(16),
+            y: pos.y.div_euclid(16),
+            z: pos.z.div_euclid(16),
+        })?;
+        let (x, y, z) = (
+            pos.x.rem_euclid(16) as usize,
+            pos.y.rem_euclid(16) as usize,
+            pos.z.rem_euclid(16) as usize,
+        );
+        let i = (y * 16 + z) * 16 + x;
+        Some((l.block.get(i), l.sky.get(i)))
+    }
+
+    /// View yaw and pitch in radians (yaw 0 looks towards −Z).
+    #[must_use]
+    pub fn yaw_pitch(&self) -> (f64, f64) {
+        (self.yaw, self.pitch)
+    }
+
     /// The block under the crosshair.
     #[must_use]
     pub fn target(&self) -> Option<RayHit> {
@@ -1205,6 +1239,30 @@ impl Session {
             self.predicted(hit.block, old, None);
         }
         done
+    }
+
+    /// Hold to dig (T1-38): advances digging by `dt` seconds with the dig
+    /// button `held`, and breaks the target once its break time has passed
+    /// (`crate::digging`). Returns whether a block broke this call.
+    pub fn dig_tick(&mut self, dt: f32, held: bool) -> bool {
+        let target = if held {
+            self.target().and_then(|hit| {
+                let state = self.map.get_block(hit.block)?;
+                Some((hit.block, self.registry.hardness(state)))
+            })
+        } else {
+            None
+        };
+        match self.digging.tick(dt, held, target) {
+            crate::digging::DigStep::Break => self.dig(),
+            _ => false,
+        }
+    }
+
+    /// The block being dug and its crack stage 0..=9, for the renderer.
+    #[must_use]
+    pub fn crack(&self) -> Option<(BlockPos, u8)> {
+        self.digging.crack_stage()
     }
 
     /// Sends a predicted edit to the server (single-player: nothing to do).

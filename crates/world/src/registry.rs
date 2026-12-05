@@ -45,6 +45,20 @@ pub enum MesherKind {
     Cubic,
 }
 
+/// How a block's faces are drawn (T1-41): written to depth in the opaque
+/// pass, alpha-tested there, or blended in the translucent pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderLayer {
+    /// Solid faces (stone, dirt).
+    #[default]
+    Opaque,
+    /// Alpha-tested faces drawn with the opaque ones (glass, leaves).
+    Cutout,
+    /// Blended faces drawn after the opaque ones, back to front (water).
+    Translucent,
+}
+
 /// Engine-relevant properties of a block state (identical for all states of a
 /// block in this version).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +75,9 @@ pub struct BlockProps {
     pub collision: Collision,
     /// The mesher that draws this block (default cubic, ADR-0016).
     pub mesher: MesherKind,
+    /// The pass that draws its faces (`render_layer`; default `cutout` for
+    /// transparent blocks, else `opaque`).
+    pub render_layer: RenderLayer,
 }
 
 impl BlockProps {
@@ -72,6 +89,7 @@ impl BlockProps {
         light_opacity: 0,
         collision: Collision::None,
         mesher: MesherKind::Cubic,
+        render_layer: RenderLayer::Opaque,
     };
     /// The placeholder for missing states: a visible full block.
     pub const MISSING: Self = Self {
@@ -81,6 +99,7 @@ impl BlockProps {
         light_opacity: MAX_LIGHT,
         collision: Collision::Full,
         mesher: MesherKind::Cubic,
+        render_layer: RenderLayer::Opaque,
     };
 }
 
@@ -98,6 +117,10 @@ pub struct BlockDef {
     /// Rigid-body data for grids (ADR-0019): shape defaults, then tags, then
     /// the `[physics]` table.
     pub physics: BlockPhysics,
+    /// How hard the block is to dig (`hardness` in the block file, T1-38);
+    /// `None` when the file gives none. Kept out of [`BlockProps`], which is
+    /// `Eq + Hash` and read in hot loops.
+    pub hardness: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +138,7 @@ struct RawBlockDef {
     collision: Collision,
     #[serde(default)]
     mesher: MesherKind,
+    render_layer: Option<RenderLayer>,
     #[serde(default)]
     states: Option<toml::Table>,
     // Fields used by other subsystems (assets, gameplay); accepted and ignored here.
@@ -148,6 +172,7 @@ impl BlockDef {
             props,
             tags: Vec::new(),
             physics: BlockPhysics::default_for(props.collision),
+            hardness: None,
         }
     }
 
@@ -160,12 +185,20 @@ impl BlockDef {
             &raw.model,
             &raw.textures,
             &raw.tint,
-            &raw.hardness,
             &raw.tool,
             &raw.components,
             &raw.tick,
         );
         check_name(&raw.id)?;
+        let hardness = match raw.hardness {
+            Some(h) if !(h.is_finite() && h >= 0.0) => {
+                return Err(RegistryError::Parse(format!(
+                    "{}: hardness must be a finite number >= 0",
+                    raw.id
+                )));
+            }
+            h => h.map(|h| h as f32),
+        };
         for tag in &raw.tags {
             check_name(tag)?;
         }
@@ -206,9 +239,15 @@ impl BlockDef {
                 light_opacity,
                 collision: raw.collision,
                 mesher: raw.mesher,
+                render_layer: raw.render_layer.unwrap_or(if raw.transparent {
+                    RenderLayer::Cutout
+                } else {
+                    RenderLayer::Opaque
+                }),
             },
             tags: raw.tags,
             physics,
+            hardness,
         })
     }
 }
@@ -338,6 +377,7 @@ impl RegistryBuilder {
             entries: Vec::new(),
             props: Vec::new(),
             physics: Vec::new(),
+            hardness: Vec::new(),
             by_name: HashMap::new(),
         };
         for def in std::iter::once(air)
@@ -356,6 +396,7 @@ pub struct Registry {
     entries: Vec<String>,
     props: Vec<BlockProps>,
     physics: Vec<BlockPhysics>,
+    hardness: Vec<Option<f32>>,
     by_name: HashMap<String, BlockStateId>,
 }
 
@@ -385,6 +426,7 @@ impl Registry {
             self.entries.push(name);
             self.props.push(def.props);
             self.physics.push(def.physics);
+            self.hardness.push(def.hardness);
         }
         Ok(())
     }
@@ -426,6 +468,13 @@ impl Registry {
             .get(usize::from(id.0))
             .copied()
             .unwrap_or(BlockPhysics::CUBE)
+    }
+
+    /// Dig hardness of a state from its block file (T1-38); `None` when the
+    /// file gives none or the ID is unknown.
+    #[must_use]
+    pub fn hardness(&self, id: BlockStateId) -> Option<f32> {
+        self.hardness.get(usize::from(id.0)).copied().flatten()
     }
 
     /// Canonical string ID of a state, e.g. `mod:pipe[facing=north,waterlogged=false]`.
@@ -493,6 +542,7 @@ mod tests {
             props: BlockProps::AIR,
             tags: Vec::new(),
             physics: BlockPhysics::NONE,
+            hardness: None,
         };
         let mut a = RegistryBuilder::new();
         a.add_mod("pipes", vec![pipe.clone()])
@@ -562,10 +612,26 @@ mod tests {
             props: BlockProps::AIR,
             tags: Vec::new(),
             physics: BlockPhysics::NONE,
+            hardness: None,
         };
         let mut b = RegistryBuilder::new();
         b.add_mod("x", vec![many]);
         assert_eq!(b.build().err(), Some(RegistryError::TooManyStates));
+    }
+
+    #[test]
+    fn render_layer_defaults_and_overrides() {
+        let layer = |t: &str| BlockDef::from_toml(t).expect("block").props.render_layer;
+        assert_eq!(layer("id = \"x:a\"\nopaque = true"), RenderLayer::Opaque);
+        assert_eq!(
+            layer("id = \"x:b\"\ntransparent = true"),
+            RenderLayer::Cutout
+        );
+        assert_eq!(
+            layer("id = \"x:c\"\ntransparent = true\nrender_layer = \"translucent\""),
+            RenderLayer::Translucent
+        );
+        assert!(BlockDef::from_toml("id = \"x:d\"\nrender_layer = \"glow\"").is_err());
     }
 
     #[test]
@@ -588,7 +654,13 @@ mod tests {
         )
         .expect("valid block");
         assert_eq!(def.props.collision, Collision::Model);
+        assert_eq!(def.props.render_layer, RenderLayer::Cutout);
         assert_eq!(def.props.light_opacity, 0);
+        assert_eq!(def.hardness, Some(2.5));
+        assert!(
+            BlockDef::from_toml("id = \"x:y\"\nhardness = -1.0").is_err(),
+            "negative hardness"
+        );
         assert_eq!(
             def.states[1],
             ("waterlogged".into(), vec!["false".into(), "true".into()])
@@ -596,6 +668,7 @@ mod tests {
         let stone = BlockDef::from_toml("id = \"core:stone\"\nopaque = true").expect("valid");
         assert_eq!(stone.props.light_opacity, 15);
         assert_eq!(stone.props.mesher, MesherKind::Cubic, "default mesher");
+        assert_eq!(stone.hardness, None);
     }
 
     #[test]
