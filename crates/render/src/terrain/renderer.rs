@@ -885,12 +885,15 @@ impl TerrainRenderer {
 
     /// A version 2 geometry pass: the pack's `pack_vertex` / `pack_fragment`
     /// writing `targets` (name, format) in order. The composed shader is
-    /// validated first; the error names the line.
+    /// validated first; the error names the line. `blend` makes it a
+    /// translucent pass: alpha blending onto the targets, depth test
+    /// without depth writes.
     pub fn geometry_pipeline(
         &self,
         device: &wgpu::Device,
         pack: &str,
         targets: &[(String, wgpu::TextureFormat)],
+        blend: bool,
     ) -> Result<wgpu::RenderPipeline, String> {
         let names: Vec<&str> = targets.iter().map(|(n, _)| n.as_str()).collect();
         let source = super::hooks::compose_geometry_v2(self.path, pack, &names);
@@ -900,7 +903,7 @@ impl TerrainRenderer {
             .map(|(_, f)| {
                 Some(wgpu::ColorTargetState {
                     format: *f,
-                    blend: None,
+                    blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })
             })
@@ -912,7 +915,7 @@ impl TerrainRenderer {
             &states,
             &source,
             "fs_pack",
-            true,
+            !blend,
         ))
     }
 

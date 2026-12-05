@@ -319,12 +319,13 @@ pub struct GraphLimits {
 /// 16-bit float `colortex0`, presented by the built-in final pass.
 pub const BUILTIN_DEFAULT: &str = "name = \"Built-in (Default)\"\nhook_version = 2\n[targets]\ncolortex0 = { format = \"rgba16f\" }\n";
 
-/// The stages implemented by this engine version (T1-22 parts 1 and 2a).
-/// Setup and translucent passes are refused with a clear message.
-pub const SUPPORTED_STAGES: [Stage; 5] = [
+/// The stages implemented by this engine version (T1-22 parts 1, 2a and
+/// T1-41). Setup passes are refused with a clear message.
+pub const SUPPORTED_STAGES: [Stage; 6] = [
     Stage::Shadow,
     Stage::GbufferOpaque,
     Stage::Deferred,
+    Stage::GbufferTranslucent,
     Stage::Composite,
     Stage::Final,
 ];
@@ -369,6 +370,10 @@ pub struct ValidGraph {
     pub bytes: u64,
     /// Whether the pack replaces the opaque geometry pass.
     pub custom_gbuffer: bool,
+    /// Whether the pack draws the translucent layer itself
+    /// (`gbuffer_translucent` passes). Otherwise the opaque pass draws it:
+    /// the built-in one blended, a pack's one through its opaque pipeline.
+    pub custom_translucent: bool,
     /// Where the built-in opaque pass draws its lit color (the first
     /// version of `colortex0`), when the pack keeps the built-in pass and
     /// reads its result.
@@ -492,6 +497,7 @@ impl GraphManifest {
         let mut passes = self.passes.clone();
         passes.sort_by_key(|p| p.stage);
         let custom_gbuffer = passes.iter().any(|p| p.stage == Stage::GbufferOpaque);
+        let custom_translucent = passes.iter().any(|p| p.stage == Stage::GbufferTranslucent);
         // What exists before each pass.
         let mut versions: Vec<Version> = Vec::new();
         let mut current: HashMap<String, usize> = HashMap::new(); // target -> version index
@@ -543,6 +549,12 @@ impl GraphManifest {
                     ));
                 }
             } else if p.stage.is_geometry() {
+                if p.stage == Stage::GbufferTranslucent && !p.reads.is_empty() {
+                    return Err(GraphError::new(
+                        Some(p),
+                        "a gbuffer_translucent pass blends onto its targets and depth0; it samples no targets",
+                    ));
+                }
                 if p.writes.is_empty() {
                     return Err(GraphError::new(
                         Some(p),
@@ -626,7 +638,9 @@ impl GraphManifest {
             for r in &p.reads {
                 if engine_target(r) {
                     let available = match r.as_str() {
-                        "depth0" | "depth1" => depth0 || p.stage > Stage::GbufferOpaque,
+                        "depth0" => depth0 || p.stage > Stage::GbufferOpaque,
+                        // Depth after the translucent stage.
+                        "depth1" => p.stage > Stage::GbufferTranslucent,
                         "shadowtex0" => self.shadow.is_some() && p.stage > Stage::Shadow,
                         _ => false,
                     };
@@ -668,6 +682,25 @@ impl GraphManifest {
                 };
                 if writes.iter().any(|&v: &usize| versions[v].target == *w) {
                     return Err(GraphError::new(Some(p), format!("writes {w} twice")));
+                }
+                if p.stage == Stage::GbufferTranslucent {
+                    // Blending: the pass loads the current version and
+                    // keeps drawing into it.
+                    if decl.history {
+                        return Err(GraphError::new(
+                            Some(p),
+                            format!("blends onto history target {w}; blend onto a plain target"),
+                        ));
+                    }
+                    let Some(&v) = current.get(w) else {
+                        return Err(GraphError::new(
+                            Some(p),
+                            format!("blends onto {w} before any pass writes it"),
+                        ));
+                    };
+                    versions[v].until = versions[v].until.max(i);
+                    writes.push(v);
+                    continue;
                 }
                 if decl.history {
                     let n = written_once.entry(w.clone()).or_insert(0);
@@ -820,6 +853,7 @@ impl GraphManifest {
             history,
             bytes,
             custom_gbuffer,
+            custom_translucent,
             builtin_color: builtin_version.map(|v| slot_of[v]),
             shadow: self.shadow.clone(),
             jitter: self.jitter,
@@ -966,11 +1000,8 @@ writes = ["colortex0"]
         // Unknown format.
         assert!(err(&DEFERRED.replace("rg16f", "rgb9e5")).contains("shaderpack.toml"));
         // Unimplemented stage.
-        let e = err(&DEFERRED.replace("stage = \"deferred\"", "stage = \"gbuffer_translucent\""));
-        assert!(
-            e.contains("gbuffer_translucent") && e.contains("not implemented"),
-            "{e}"
-        );
+        let e = err(&DEFERRED.replace("stage = \"deferred\"", "stage = \"setup\""));
+        assert!(e.contains("setup") && e.contains("not implemented"), "{e}");
         // Bad target name.
         assert!(err(&DEFERRED.replace("colortex2 = ", "gnormal = ")).contains("gnormal"));
         // Displacement.
@@ -1070,6 +1101,71 @@ writes = ["colortex0"]
         // merge reads colortex0 (built-in version) and writes a new one.
         assert_ne!(g.io[1].reads[0], Some(g.io[1].writes[0]));
         assert_eq!(g.slots[g.io[0].writes[0]].scale, 0.5);
+    }
+
+    #[test]
+    fn translucent_passes_blend_onto_the_current_version() {
+        let toml = format!(
+            "{DEFERRED}[[pass]]\nstage = \"gbuffer_translucent\"\nfile = \"water.wgsl\"\nbuckets = [\"voxel_quads\"]\nwrites = [\"colortex0\"]\n"
+        );
+        let g = graph(&toml).expect("valid");
+        assert!(g.custom_translucent && !graph(DEFERRED).expect("valid").custom_translucent);
+        // Frame order: gbuffer, deferred, translucent, composite.
+        let stages: Vec<Stage> = g.passes.iter().map(|p| p.stage).collect();
+        assert_eq!(
+            stages,
+            [
+                Stage::GbufferOpaque,
+                Stage::Deferred,
+                Stage::GbufferTranslucent,
+                Stage::Composite
+            ]
+        );
+        // The translucent pass draws into the slot the deferred pass wrote,
+        // and the composite pass reads that same slot.
+        assert_eq!(g.io[2].writes[0], g.io[1].writes[0]);
+        assert_eq!(g.io[3].reads[0], Some(g.io[2].writes[0]));
+        assert_ne!(g.io[3].writes[0], g.io[2].writes[0]);
+        // A post-only pack may blend onto the built-in colortex0.
+        let post = "hook_version = 2\n[targets]\ncolortex0 = { format = \"rgba16f\" }\n[[pass]]\nstage = \"gbuffer_translucent\"\nfile = \"w.wgsl\"\nwrites = [\"colortex0\"]\n";
+        let g = graph(post).expect("valid");
+        assert!(!g.custom_gbuffer && g.custom_translucent);
+        assert_eq!(g.builtin_color, Some(g.io[0].writes[0]));
+        assert_eq!(g.output, g.builtin_color);
+        // depth1 exists after the translucent stage only.
+        let depth1 = |stage: &str| {
+            format!(
+                "{DEFERRED}[[pass]]\nstage = \"{stage}\"\nfile = \"d.wgsl\"\nreads = [\"depth1\"]\nwrites = [\"colortex2\"]\n"
+            )
+        };
+        assert!(graph(&depth1("composite")).is_ok());
+        let e = graph(&depth1("deferred"))
+            .expect_err("too early")
+            .to_string();
+        assert!(e.contains("depth1"), "{e}");
+        // Errors.
+        let err = |t: &str| graph(t).expect_err("refused").to_string();
+        let before_write =
+            DEFERRED.replace("stage = \"deferred\"", "stage = \"gbuffer_translucent\"");
+        let e = err(&before_write);
+        assert!(
+            e.contains("gbuffer_translucent") && e.contains("samples no targets"),
+            "{e}"
+        );
+        let unwritten = format!(
+            "{DEFERRED}colortex5 = 0\n[[pass]]\nstage = \"gbuffer_translucent\"\nfile = \"w.wgsl\"\nwrites = [\"colortex3\"]\n"
+        )
+        .replace("colortex5 = 0\n", "")
+        .replace(
+            "colortex2 = { format = \"rg16f\" }\n",
+            "colortex2 = { format = \"rg16f\" }\ncolortex3 = { format = \"rgba8\" }\n",
+        );
+        assert!(err(&unwritten).contains("before any pass writes it"));
+        let history = post.replace(
+            "format = \"rgba16f\" }",
+            "format = \"rgba16f\", history = true }",
+        );
+        assert!(err(&history).contains("history"));
     }
 
     #[test]

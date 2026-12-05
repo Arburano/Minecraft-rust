@@ -206,6 +206,11 @@ pub struct GraphRenderer {
     max_displacement: f32,
     targets: Targets,
     geometry: Vec<(wgpu::RenderPipeline, Vec<usize>)>,
+    /// `gbuffer_translucent` passes: blended, after the deferred passes.
+    translucent: Vec<(wgpu::RenderPipeline, Vec<usize>)>,
+    /// How many of `fullscreen` are deferred passes (they run before the
+    /// translucent ones).
+    deferred_count: usize,
     builtin: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     fullscreen: Vec<FullscreenPass>,
     blit: Option<FullscreenPass>,
@@ -258,7 +263,13 @@ impl GraphRenderer {
             ..Default::default()
         });
         let mut geometry = Vec::new();
+        let mut translucent = Vec::new();
         let mut fullscreen = Vec::new();
+        let deferred_count = graph
+            .passes
+            .iter()
+            .filter(|p| p.stage == Stage::Deferred)
+            .count();
         let mut final_pass = None;
         let mut shadow_pipeline = None;
         for (p, io) in graph.passes.iter().zip(&graph.io) {
@@ -268,7 +279,8 @@ impl GraphRenderer {
                 message,
             };
             match p.stage {
-                Stage::GbufferOpaque => {
+                Stage::GbufferOpaque | Stage::GbufferTranslucent => {
+                    let blend = p.stage == Stage::GbufferTranslucent;
                     let targets: Vec<(String, wgpu::TextureFormat)> = p
                         .writes
                         .iter()
@@ -276,9 +288,13 @@ impl GraphRenderer {
                         .map(|(name, &slot)| (name.clone(), graph.slots[slot].format.wgpu()))
                         .collect();
                     let pipeline = terrain
-                        .geometry_pipeline(device, code, &targets)
+                        .geometry_pipeline(device, code, &targets, blend)
                         .map_err(err)?;
-                    geometry.push((pipeline, io.writes.clone()));
+                    if blend {
+                        translucent.push((pipeline, io.writes.clone()));
+                    } else {
+                        geometry.push((pipeline, io.writes.clone()));
+                    }
                 }
                 Stage::Deferred | Stage::Composite | Stage::Final => {
                     let reads: Vec<(&str, ReadKind)> = p
@@ -396,6 +412,8 @@ impl GraphRenderer {
             graph,
             targets,
             geometry,
+            translucent,
+            deferred_count,
             builtin,
             fullscreen,
             blit,
@@ -577,10 +595,12 @@ impl GraphRenderer {
                     ..Default::default()
                 });
                 terrain.render_with(&mut pass, pipeline);
-                // Until packs get `gbuffer_translucent`, the translucent
-                // layer goes through the pack's opaque pipeline, as before
-                // the split (T1-41).
-                terrain.render_translucent_with(&mut pass, pipeline);
+                // A pack without `gbuffer_translucent` draws the translucent
+                // layer through its opaque pipeline, as before the split
+                // (T1-41).
+                if !self.graph.custom_translucent {
+                    terrain.render_translucent_with(&mut pass, pipeline);
+                }
             }
         } else {
             let view = match (self.graph.builtin_color, &self.builtin) {
@@ -593,19 +613,30 @@ impl GraphRenderer {
                 depth_stencil_attachment: depth_attachment(),
                 ..Default::default()
             });
+            let own_translucent = self.graph.custom_translucent;
             match &self.builtin {
                 Some((p, t)) => {
                     terrain.render_with(&mut pass, p);
-                    terrain.render_translucent_with(&mut pass, t);
+                    if !own_translucent {
+                        terrain.render_translucent_with(&mut pass, t);
+                    }
                 }
                 None => {
                     terrain.render(&mut pass);
-                    terrain.render_translucent(&mut pass);
+                    if !own_translucent {
+                        terrain.render_translucent(&mut pass);
+                    }
                 }
             }
         }
-        // Full-screen passes, then the final one.
+        // Full-screen passes, then the final one; the translucent passes
+        // come after the deferred ones.
+        let mut translucent_done = false;
         for (k, p) in self.fullscreen.iter().chain(&self.blit).enumerate() {
+            if k == self.deferred_count {
+                self.draw_translucent(encoder, terrain);
+                translucent_done = true;
+            }
             let is_final = k == self.fullscreen.len();
             let (pw, ph) = (scaled(w, p.scale), scaled(h, p.scale));
             let (pw, ph) = if is_final { (w, h) } else { (pw, ph) };
@@ -664,11 +695,51 @@ impl GraphRenderer {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        if !translucent_done {
+            self.draw_translucent(encoder, terrain);
+        }
         self.prev = Some((cam.view_proj, cam.position));
         self.prev_jitter = jitter;
         self.frame_index = self.frame_index.wrapping_add(1);
         if !self.graph.history.is_empty() {
             self.flipped = !self.flipped;
+        }
+    }
+
+    /// Records the `gbuffer_translucent` passes: the translucent layer
+    /// blended onto their targets (loaded, not cleared), depth-tested
+    /// against the opaque depth without writing it, so `depth1` equals
+    /// `depth0` in this engine version.
+    fn draw_translucent(&self, encoder: &mut wgpu::CommandEncoder, terrain: &TerrainRenderer) {
+        for (pipeline, writes) in &self.translucent {
+            let attachments: Vec<_> = writes
+                .iter()
+                .map(|&s| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.targets.slots[self.phys(s)].1,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })
+                })
+                .collect();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("pack gbuffer_translucent"),
+                color_attachments: &attachments,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            terrain.render_translucent_with(&mut pass, pipeline);
         }
     }
 
