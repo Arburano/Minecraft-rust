@@ -362,7 +362,19 @@ impl WorldView {
         let (eye, dir) = session.camera(alpha);
         let (eye, dir) = (eye.as_vec3(), dir.as_vec3());
         let far = settings.render_distance as f32 * 16.0;
-        let view_proj = perspective(fov_degrees.to_radians(), aspect, 0.1, far + 32.0)
+        // The far plane reaches every loaded block: the render distance
+        // horizontally and the whole world height vertically, so the terrain
+        // stays when the camera is high above it (T1-47).
+        let bounds = session.map().bounds();
+        let rows = (
+            bounds.min_y().div_euclid(32),
+            (bounds.max_y() - 1).div_euclid(32),
+        );
+        let height = (eye.y - bounds.min_y() as f32)
+            .abs()
+            .max((eye.y - bounds.max_y() as f32).abs());
+        let terrain_far = (far + 32.0).hypot(height);
+        let view_proj = perspective(fov_degrees.to_radians(), aspect, 0.1, terrain_far)
             * look_to(eye, dir, Vec3::Y);
         // With the far view on, the fog moves out to its end: the terrain
         // edge meets the LOD instead of fading into the sky (T1-28).
@@ -377,7 +389,7 @@ impl WorldView {
                 * look_to(eye, dir, Vec3::Y);
             self.update_ready_mask(queue, session);
             self.far
-                .set_planes((1.0, lod_far + 256.0), (0.1, far + 32.0));
+                .set_planes((1.0, lod_far + 256.0), (0.1, terrain_far));
             self.far.prepare(queue, lod_proj, eye, fog, SKY);
             fog
         } else {
@@ -408,7 +420,7 @@ impl WorldView {
             let cam = (eye / 32.0).floor().as_ivec3();
             let radius = (far / 32.0).ceil() as i32 + 1;
             self.visible.clear();
-            for c in cave_visible(cam, &self.visibility, Some(&frustum), radius, 32.0) {
+            for c in cave_visible(cam, &self.visibility, Some(&frustum), radius, rows, 32.0) {
                 self.visible.insert(c.div_euclid(IVec3::splat(2)));
             }
             cost.cull = t1.elapsed();

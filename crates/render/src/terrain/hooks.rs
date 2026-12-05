@@ -37,7 +37,9 @@ fn pack_surface(s: Surface) -> vec3<f32> {
 
 const DEFAULT_FOG: &str = "
 fn pack_fog(rgb: vec3<f32>, world: vec3<f32>, eye: vec3<f32>, sky: vec3<f32>, start: f32, end: f32) -> vec3<f32> {
-    let d = distance(world, eye);
+    // Horizontal distance, as the far LOD: the render distance is a ring of
+    // columns, so terrain seen from high above is not fogged out (T1-47).
+    let d = distance(world.xz, eye.xz);
     let fog = clamp((d - start) / max(end - start, 1.0), 0.0, 1.0);
     return mix(rgb, sky, fog);
 }

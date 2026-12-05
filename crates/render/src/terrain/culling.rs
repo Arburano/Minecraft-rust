@@ -64,18 +64,32 @@ pub fn visible_face_mask(camera: Vec3, min: Vec3, max: Vec3) -> u8 {
 }
 
 /// Mesh chunks reachable from the camera's mesh chunk through connected faces
-/// (cave culling), also inside the frustum and within `radius` mesh chunks.
-/// Chunks without a visibility entry count as fully open.
+/// (cave culling), also inside the frustum, within `radius` mesh chunks
+/// horizontally and within the mesh-chunk rows `y_range` (the world's
+/// height; inclusive).
+///
+/// Chunks without a visibility entry count as fully open. The vertical
+/// limit is the world, not `radius` (T1-47): from high above, the terrain is
+/// farther away vertically than the render distance. A camera above or below
+/// the world starts from the world's top or bottom row of its column; the
+/// chunks between are empty, so this is the same traversal.
 #[must_use]
 pub fn cave_visible(
     camera_chunk: IVec3,
     visibility: &HashMap<IVec3, ChunkVisibility>,
     frustum: Option<&Frustum>,
     radius: i32,
+    y_range: (i32, i32),
     chunk_size: f32,
 ) -> Vec<IVec3> {
     let mut out = Vec::new();
     let mut seen: HashMap<IVec3, ()> = HashMap::new();
+    let (y_min, y_max) = (y_range.0.min(y_range.1), y_range.0.max(y_range.1));
+    let camera_chunk = IVec3::new(
+        camera_chunk.x,
+        camera_chunk.y.clamp(y_min, y_max),
+        camera_chunk.z,
+    );
     // (chunk, entry face or 6 for the start, directions used so far)
     let mut queue: VecDeque<(IVec3, usize, u8)> = VecDeque::new();
     queue.push_back((camera_chunk, FACES, 0));
@@ -93,7 +107,8 @@ pub fn cave_visible(
                 continue;
             }
             let n = c + IVec3::from_array(*off);
-            if (n - camera_chunk).abs().max_element() > radius || seen.contains_key(&n) {
+            let d = (n - camera_chunk).abs();
+            if d.x.max(d.z) > radius || !(y_min..=y_max).contains(&n.y) || seen.contains_key(&n) {
                 continue;
             }
             if let Some(f) = frustum {
@@ -154,14 +169,35 @@ mod tests {
                 vis.insert(IVec3::new(2, y, z), ChunkVisibility::NONE);
             }
         }
-        let seen = cave_visible(IVec3::ZERO, &vis, None, 6, 32.0);
+        let seen = cave_visible(IVec3::ZERO, &vis, None, 6, (-6, 6), 32.0);
         assert!(seen.contains(&IVec3::new(1, 0, 0)));
         assert!(
             seen.contains(&IVec3::new(2, 0, 0)),
             "the wall itself is drawn"
         );
         assert!(!seen.iter().any(|c| c.x >= 3), "nothing behind the wall");
-        let open = cave_visible(IVec3::ZERO, &HashMap::new(), None, 2, 32.0);
+        let open = cave_visible(IVec3::ZERO, &HashMap::new(), None, 2, (-2, 2), 32.0);
         assert_eq!(open.len(), 125, "everything within radius 2 when open");
+    }
+
+    #[test]
+    fn terrain_far_below_a_high_camera_is_reached() {
+        // World rows -2..=9 (y -64..320), terrain open; the camera 40 mesh
+        // chunks above the world, looking straight down, render radius 3.
+        let eye = Vec3::new(16.0, 1600.0, 16.0);
+        let proj = crate::terrain::camera::perspective(70f32.to_radians(), 1.0, 0.1, 2000.0);
+        let view = crate::terrain::camera::look_to(eye, Vec3::NEG_Y, Vec3::Z);
+        let f = Frustum::from_view_proj(proj * view);
+        let cam = (eye / 32.0).floor().as_ivec3();
+        let seen = cave_visible(cam, &HashMap::new(), Some(&f), 3, (-2, 9), 32.0);
+        assert!(
+            seen.contains(&IVec3::new(0, 2, 0)),
+            "the ground under the camera"
+        );
+        assert!(
+            seen.iter().all(|c| (-2..=9).contains(&c.y)),
+            "only world rows"
+        );
+        assert!(seen.iter().any(|c| c.x == 3), "the whole radius");
     }
 }
