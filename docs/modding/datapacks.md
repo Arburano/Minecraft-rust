@@ -26,6 +26,8 @@ hardness = 2.5
 tool = "pickaxe"
 opaque = false
 transparent = true                      # goes into the transparent mask
+render_layer = "cutout"                 # opaque | cutout | translucent (blended after the opaque pass,
+                                        # back to front: water). Default: cutout if transparent, else opaque
 light_emission = 0
 light_opacity = 1                       # 0..=15, attenuation of light entering the block; default 15 if opaque, else 0
 collision = "model"                     # full | none | model (physics reads only this, never the mesh)

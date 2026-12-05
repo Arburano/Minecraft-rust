@@ -45,6 +45,20 @@ pub enum MesherKind {
     Cubic,
 }
 
+/// How a block's faces are drawn (T1-41): written to depth in the opaque
+/// pass, alpha-tested there, or blended in the translucent pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderLayer {
+    /// Solid faces (stone, dirt).
+    #[default]
+    Opaque,
+    /// Alpha-tested faces drawn with the opaque ones (glass, leaves).
+    Cutout,
+    /// Blended faces drawn after the opaque ones, back to front (water).
+    Translucent,
+}
+
 /// Engine-relevant properties of a block state (identical for all states of a
 /// block in this version).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +75,9 @@ pub struct BlockProps {
     pub collision: Collision,
     /// The mesher that draws this block (default cubic, ADR-0016).
     pub mesher: MesherKind,
+    /// The pass that draws its faces (`render_layer`; default `cutout` for
+    /// transparent blocks, else `opaque`).
+    pub render_layer: RenderLayer,
 }
 
 impl BlockProps {
@@ -72,6 +89,7 @@ impl BlockProps {
         light_opacity: 0,
         collision: Collision::None,
         mesher: MesherKind::Cubic,
+        render_layer: RenderLayer::Opaque,
     };
     /// The placeholder for missing states: a visible full block.
     pub const MISSING: Self = Self {
@@ -81,6 +99,7 @@ impl BlockProps {
         light_opacity: MAX_LIGHT,
         collision: Collision::Full,
         mesher: MesherKind::Cubic,
+        render_layer: RenderLayer::Opaque,
     };
 }
 
@@ -119,6 +138,7 @@ struct RawBlockDef {
     collision: Collision,
     #[serde(default)]
     mesher: MesherKind,
+    render_layer: Option<RenderLayer>,
     #[serde(default)]
     states: Option<toml::Table>,
     // Fields used by other subsystems (assets, gameplay); accepted and ignored here.
@@ -219,6 +239,11 @@ impl BlockDef {
                 light_opacity,
                 collision: raw.collision,
                 mesher: raw.mesher,
+                render_layer: raw.render_layer.unwrap_or(if raw.transparent {
+                    RenderLayer::Cutout
+                } else {
+                    RenderLayer::Opaque
+                }),
             },
             tags: raw.tags,
             physics,
@@ -595,6 +620,21 @@ mod tests {
     }
 
     #[test]
+    fn render_layer_defaults_and_overrides() {
+        let layer = |t: &str| BlockDef::from_toml(t).expect("block").props.render_layer;
+        assert_eq!(layer("id = \"x:a\"\nopaque = true"), RenderLayer::Opaque);
+        assert_eq!(
+            layer("id = \"x:b\"\ntransparent = true"),
+            RenderLayer::Cutout
+        );
+        assert_eq!(
+            layer("id = \"x:c\"\ntransparent = true\nrender_layer = \"translucent\""),
+            RenderLayer::Translucent
+        );
+        assert!(BlockDef::from_toml("id = \"x:d\"\nrender_layer = \"glow\"").is_err());
+    }
+
+    #[test]
     fn parses_datapack_block() {
         let def = BlockDef::from_toml(
             r#"
@@ -614,6 +654,7 @@ mod tests {
         )
         .expect("valid block");
         assert_eq!(def.props.collision, Collision::Model);
+        assert_eq!(def.props.render_layer, RenderLayer::Cutout);
         assert_eq!(def.props.light_opacity, 0);
         assert_eq!(def.hardness, Some(2.5));
         assert!(
