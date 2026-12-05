@@ -7,7 +7,8 @@ struct Camera {
     view_proj: mat4x4<f32>,
     // xyz camera position, w daylight 0..1
     position: vec4<f32>,
-    // x fog start, y fog end (blocks), z smooth lighting on (> 0.5, T1-36)
+    // x fog start, y fog end (blocks), z flags (1 smooth light, 2 ambient
+    // occlusion; T1-36, T1-48), w brightness 0..1 (T1-48)
     fog: vec4<f32>,
     sky: vec4<f32>,
 }
@@ -223,12 +224,23 @@ fn smooth_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 /// Lit and fogged color of a face fragment with albedo `color`.
 fn terrain_shade(in: VertexOutput, color: vec4<f32>) -> vec3<f32> {
     let n = in.normal;
-    var light: vec3<f32>;
-    if (camera.fog.z > 0.5) {
+    let flags = u32(camera.fog.z + 0.5);
+    var light = vec3<f32>(0.0, 0.0, 1.0);
+    if ((flags & 3u) != 0u) {
         light = smooth_light(in.world, n);
-    } else {
+    }
+    if ((flags & 1u) == 0u) {
         // The cell in front of the face holds the light that reaches it.
-        light = vec3<f32>(light_at(vec3<i32>(floor(in.world + n * 0.5))), 1.0);
+        light = vec3<f32>(light_at(vec3<i32>(floor(in.world + n * 0.5))), light.z);
+    }
+    if ((flags & 2u) == 0u) {
+        light.z = 1.0;
+    }
+    // Brightness (T1-48): lifts dark levels towards full, 0 = unchanged.
+    let b = camera.fog.w;
+    if (b > 0.0) {
+        let lifted = 15.0 * (vec2<f32>(1.0) - pow(vec2<f32>(1.0) - light.xy / 15.0, vec2<f32>(3.0)));
+        light = vec3<f32>(mix(light.xy, lifted, b * 0.6), light.z);
     }
     var s: Surface;
     s.albedo = color;

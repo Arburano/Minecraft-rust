@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use auth::Identity;
 use client::packs::{self, ShaderPack};
-use client::settings::Settings;
+use client::settings::{
+    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, Settings, default_threads,
+};
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use render::selection::{BackendKind, PowerPreference};
@@ -77,6 +79,10 @@ pub struct Menu {
     settings_from_game: bool,
     /// The open settings tab.
     tab: SettingsTab,
+    /// The settings search text (T1-48); not empty: the results replace the tab.
+    search: String,
+    /// The GUI scale while its slider is dragged (applied on release).
+    scale_drag: Option<f32>,
     /// The render distance while its slider is dragged (applied on release:
     /// each change reloads columns).
     distance_drag: Option<u32>,
@@ -192,6 +198,8 @@ impl Menu {
             shader_cache: None,
             settings_from_game: false,
             tab: SettingsTab::Graphics,
+            search: String::new(),
+            scale_drag: None,
             distance_drag: None,
             screen: Screen::Main,
             worlds: worlds::list(&worlds_root),
@@ -586,13 +594,20 @@ impl Menu {
                     egui::vec2(SIDE, SIZE.y),
                     Layout::top_down_justified(Align::Min),
                     |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.search)
+                                .hint_text(t.get("settings.search"))
+                                .desired_width(SIDE),
+                        );
+                        ui.add_space(4.0);
                         for (tab, name) in SettingsTab::ALL {
-                            let on = self.tab == tab;
+                            let on = self.tab == tab && self.search.trim().is_empty();
                             if ui
                                 .add_sized([SIDE, 28.0], egui::Button::selectable(on, t.get(name)))
                                 .clicked()
                             {
                                 self.tab = tab;
+                                self.search.clear();
                             }
                         }
                         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -623,13 +638,15 @@ impl Menu {
                 );
                 ui.separator();
                 egui::ScrollArea::vertical()
-                    .id_salt(("settings", self.tab))
+                    .id_salt(("settings", self.tab, self.search.is_empty()))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width() - 12.0);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| match self.tab {
+                            _ if !self.search.trim().is_empty() => self.search_results(ui),
                             SettingsTab::Graphics => self.graphics_tab(ui),
-                            SettingsTab::Display => self.display_tab(ui),
+                            SettingsTab::Advanced => self.advanced_tab(ui),
+                            SettingsTab::Gpu => self.gpu_tab(ui),
                             SettingsTab::Controls => controls_tab(ui, &mut self.draft, &t),
                             SettingsTab::ResourcePacks => self.resource_packs_tab(ui),
                             SettingsTab::Shaders => self.shader_pack_tab(ui),
@@ -652,135 +669,346 @@ impl Menu {
         action
     }
 
+    /// The simple graphics page (T1-48): the preset and the main quality
+    /// options, then the display.
     fn graphics_tab(&mut self, ui: &mut Ui) {
         let t = std::sync::Arc::clone(&self.strings);
-
-        let d = &mut self.draft;
-        // Render distance: whole chunks, applied when the slider is let go.
-        let mut chunks = self
-            .distance_drag
-            .unwrap_or_else(|| d.render().render_distance);
-        let r = labeled_slider(
-            ui,
-            &t.fmt("settings.render_distance", &[&chunks]),
-            egui::Slider::new(&mut chunks, MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE).step_by(1.0),
-        );
-        if r.dragged() {
-            self.distance_drag = Some(chunks);
-        } else if r.changed() || r.drag_stopped() || self.distance_drag.is_some() {
-            d.render_distance = Some(chunks);
-            self.distance_drag = None;
+        ui.label(RichText::new(t.get("settings.quality_heading")).strong());
+        for opt in [Opt::Preset, Opt::RenderDistance, Opt::FarView] {
+            self.option(ui, opt);
         }
-        // Far view (T1-28): height-tile LOD past the render distance.
-        let far = d.far_view;
-        labeled_slider(
-            ui,
-            &if far == 0 {
-                t.get("settings.far_off").to_owned()
-            } else if far <= d.render().render_distance {
-                t.fmt("settings.far_hidden", &[&far])
-            } else {
-                t.fmt("settings.far", &[&far])
-            },
-            egui::Slider::new(&mut d.far_view, 0..=MAX_FAR_VIEW).step_by(f64::from(FAR_VIEW_STEP)),
-        );
-        ui.small(t.get("settings.far_note"));
         ui.add_space(8.0);
-        // Smooth lighting (T1-36): the profile's value until changed here.
-        let mut smooth = d.render().smooth_light;
-        if ui
-            .checkbox(&mut smooth, t.get("settings.smooth_lighting"))
-            .changed()
-        {
-            d.smooth_lighting = Some(smooth);
+        ui.label(RichText::new(t.get("settings.display_heading")).strong());
+        for opt in [
+            Opt::MaxFps,
+            Opt::Vsync,
+            Opt::Fullscreen,
+            Opt::GuiScale,
+            Opt::HudScale,
+            Opt::Brightness,
+            Opt::Fov,
+            Opt::ShowFps,
+        ] {
+            self.option(ui, opt);
         }
-        ui.small(t.get("settings.smooth_lighting_note"));
     }
 
-    fn display_tab(&mut self, ui: &mut Ui) {
+    /// The advanced graphics page (T1-48): every costly feature with its
+    /// cost and what it does.
+    fn advanced_tab(&mut self, ui: &mut Ui) {
         let t = std::sync::Arc::clone(&self.strings);
-
-        let d = &mut self.draft;
-        // As in the original game: steps of 10, the last one is unlimited.
-        let mut fps = if d.max_fps == 0 {
-            UNLIMITED_FPS
-        } else {
-            d.max_fps
-        };
-        let shown = if fps >= UNLIMITED_FPS {
-            t.get("settings.fps_unlimited").to_owned()
-        } else {
-            t.fmt("settings.fps", &[&fps])
-        };
-        if labeled_slider(
-            ui,
-            &shown,
-            egui::Slider::new(&mut fps, 10..=UNLIMITED_FPS).step_by(10.0),
-        )
-        .changed()
-        {
-            d.max_fps = if fps >= UNLIMITED_FPS { 0 } else { fps };
+        ui.small(t.get("settings.advanced_note"));
+        ui.add_space(6.0);
+        for opt in [
+            Opt::SmoothLighting,
+            Opt::AmbientOcclusion,
+            Opt::Fog,
+            Opt::LoadBudget,
+            Opt::WorkerThreads,
+        ] {
+            self.option(ui, opt);
         }
-        ui.checkbox(&mut d.vsync, t.get("settings.vsync"));
-        ui.checkbox(&mut d.show_fps, t.get("settings.show_fps"));
-        ui.add_space(8.0);
-        let fov = d.fov_degrees;
-        labeled_slider(
-            ui,
-            &t.fmt("settings.fov", &[&format!("{fov:.0}")]),
-            egui::Slider::new(&mut d.fov_degrees, 50.0..=110.0).step_by(1.0),
-        );
-        ui.add_space(8.0);
-        ui.label(RichText::new(t.get("settings.gpu_heading")).strong());
-        ui.horizontal(|ui| {
-            ui.label(t.get("settings.graphics_api"));
-            egui::ComboBox::from_id_salt("backend")
-                .selected_text(
-                    d.gpu
-                        .backend
-                        .map_or(t.get("settings.automatic").to_owned(), |b| format!("{b:?}")),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.gpu.backend, None, t.get("settings.automatic"));
-                    for b in [
-                        BackendKind::Vulkan,
-                        BackendKind::Dx12,
-                        BackendKind::Metal,
-                        BackendKind::Gl,
-                    ] {
-                        ui.selectable_value(&mut d.gpu.backend, Some(b), format!("{b:?}"));
-                    }
-                });
-        });
-        ui.horizontal(|ui| {
-            ui.radio_value(
-                &mut d.gpu.power,
-                PowerPreference::HighPerformance,
-                t.get("settings.discrete_first"),
-            );
-            ui.radio_value(
-                &mut d.gpu.power,
-                PowerPreference::LowPower,
-                t.get("settings.integrated_first"),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label(t.get("settings.gpu"));
-            egui::ComboBox::from_id_salt("gpu name")
-                .selected_text(
-                    d.gpu
-                        .adapter_name
-                        .as_deref()
-                        .unwrap_or(t.get("settings.automatic")),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.gpu.adapter_name, None, t.get("settings.automatic"));
-                    for n in &self.gpu_names {
-                        ui.selectable_value(&mut d.gpu.adapter_name, Some(n.clone()), n);
-                    }
-                });
-        });
+        ui.add_space(6.0);
+        ui.small(t.get("settings.advanced_later"));
+    }
+
+    /// The GPU page: graphics API and adapter (apply after a restart).
+    fn gpu_tab(&mut self, ui: &mut Ui) {
+        for opt in [Opt::Backend, Opt::Gpu] {
+            self.option(ui, opt);
+        }
         ui.small(&self.gpu_line);
+    }
+
+    /// The search results (T1-48): matching options, drawn as on their
+    /// pages, and the other tabs whose settings match.
+    fn search_results(&mut self, ui: &mut Ui) {
+        let t = std::sync::Arc::clone(&self.strings);
+        let found = search(&t, &self.search);
+        if found.is_empty() {
+            ui.label(t.get("settings.search_none"));
+        }
+        for e in found {
+            let tab_name = SettingsTab::ALL
+                .iter()
+                .find(|(tab, _)| *tab == e.tab)
+                .map_or("", |(_, k)| t.get(k));
+            match e.opt {
+                Some(opt) => {
+                    ui.small(RichText::new(tab_name).weak());
+                    self.option(ui, opt);
+                }
+                None => {
+                    if ui
+                        .button(format!("{} → {tab_name}", t.get(e.name)))
+                        .clicked()
+                    {
+                        self.tab = e.tab;
+                        self.search.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    /// One option: its control, its cost and its note.
+    #[allow(clippy::too_many_lines)]
+    fn option(&mut self, ui: &mut Ui, opt: Opt) {
+        let t = std::sync::Arc::clone(&self.strings);
+        let e = ENTRIES.iter().find(|e| e.opt == Some(opt));
+        let cost = e.and_then(|e| e.cost);
+        let d = &mut self.draft;
+        match opt {
+            Opt::Preset => {
+                let current = d.preset();
+                header(ui, t.get("settings.name.preset"), cost, &t);
+                ui.horizontal_wrapped(|ui| {
+                    for p in GraphicsPreset::ALL {
+                        if ui
+                            .selectable_label(current == Some(p), t.get(p.key()))
+                            .clicked()
+                        {
+                            *d = p.apply(d);
+                            self.distance_drag = None;
+                        }
+                    }
+                    ui.add_enabled(
+                        false,
+                        egui::Button::selectable(
+                            current.is_none(),
+                            t.get("settings.preset.custom"),
+                        ),
+                    );
+                });
+            }
+            Opt::RenderDistance => {
+                // Whole chunks, applied when the slider is let go.
+                let mut chunks = self
+                    .distance_drag
+                    .unwrap_or_else(|| d.render().render_distance);
+                let r = slider_row(
+                    ui,
+                    &t.fmt("settings.render_distance", &[&chunks]),
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut chunks, MIN_RENDER_DISTANCE..=MAX_RENDER_DISTANCE)
+                        .step_by(1.0),
+                );
+                if r.dragged() {
+                    self.distance_drag = Some(chunks);
+                } else if r.changed() || r.drag_stopped() || self.distance_drag.is_some() {
+                    d.render_distance = Some(chunks);
+                    self.distance_drag = None;
+                }
+            }
+            Opt::FarView => {
+                let far = d.far_view;
+                let label = if far == 0 {
+                    t.get("settings.far_off").to_owned()
+                } else if far <= d.render().render_distance {
+                    t.fmt("settings.far_hidden", &[&far])
+                } else {
+                    t.fmt("settings.far", &[&far])
+                };
+                slider_row(
+                    ui,
+                    &label,
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut d.far_view, 0..=MAX_FAR_VIEW)
+                        .step_by(f64::from(FAR_VIEW_STEP)),
+                );
+            }
+            Opt::MaxFps => {
+                // Steps of 10, the last one is unlimited.
+                let mut fps = if d.max_fps == 0 {
+                    UNLIMITED_FPS
+                } else {
+                    d.max_fps
+                };
+                let shown = if fps >= UNLIMITED_FPS {
+                    t.get("settings.fps_unlimited").to_owned()
+                } else {
+                    t.fmt("settings.fps", &[&fps])
+                };
+                if slider_row(
+                    ui,
+                    &shown,
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut fps, 10..=UNLIMITED_FPS).step_by(10.0),
+                )
+                .changed()
+                {
+                    d.max_fps = if fps >= UNLIMITED_FPS { 0 } else { fps };
+                }
+            }
+            Opt::Vsync => check_row(ui, &mut d.vsync, t.get("settings.vsync"), cost, &t),
+            Opt::Fullscreen => check_row(
+                ui,
+                &mut d.fullscreen,
+                t.get("settings.fullscreen"),
+                cost,
+                &t,
+            ),
+            Opt::ShowFps => check_row(ui, &mut d.show_fps, t.get("settings.show_fps"), cost, &t),
+            Opt::GuiScale => {
+                // Applied when the slider is let go: the screen itself resizes.
+                let mut v = self.scale_drag.unwrap_or(d.gui_scale);
+                let r = slider_row(
+                    ui,
+                    &t.fmt("settings.gui_scale", &[&format!("{v:.2}")]),
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut v, GUI_SCALE.0..=GUI_SCALE.1).step_by(0.25),
+                );
+                if r.dragged() {
+                    self.scale_drag = Some(v);
+                } else if r.changed() || r.drag_stopped() || self.scale_drag.is_some() {
+                    d.gui_scale = v;
+                    self.scale_drag = None;
+                }
+            }
+            Opt::HudScale => {
+                let v = d.hud_scale;
+                slider_row(
+                    ui,
+                    &t.fmt("settings.hud_scale", &[&format!("{v:.2}")]),
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut d.hud_scale, HUD_SCALE.0..=HUD_SCALE.1).step_by(0.25),
+                );
+            }
+            Opt::Brightness => {
+                let v = (d.brightness * 100.0).round();
+                slider_row(
+                    ui,
+                    &t.fmt("settings.brightness", &[&v]),
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut d.brightness, 0.0..=1.0).step_by(0.05),
+                );
+            }
+            Opt::Fov => {
+                let fov = d.fov_degrees;
+                slider_row(
+                    ui,
+                    &t.fmt("settings.fov", &[&format!("{fov:.0}")]),
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut d.fov_degrees, 50.0..=110.0).step_by(1.0),
+                );
+            }
+            Opt::SmoothLighting => {
+                // The profile's value until changed here.
+                let mut on = d.render().smooth_light;
+                let before = on;
+                check_row(ui, &mut on, t.get("settings.smooth_lighting"), cost, &t);
+                if on != before {
+                    d.smooth_lighting = Some(on);
+                }
+            }
+            Opt::AmbientOcclusion => {
+                let mut on = d.render().ambient_occlusion;
+                let before = on;
+                check_row(ui, &mut on, t.get("settings.ambient_occlusion"), cost, &t);
+                if on != before {
+                    d.ambient_occlusion = Some(on);
+                }
+            }
+            Opt::Fog => check_row(ui, &mut d.fog, t.get("settings.fog"), cost, &t),
+            Opt::LoadBudget => {
+                let v = d.load_budget_ms;
+                slider_row(
+                    ui,
+                    &t.fmt("settings.load_budget", &[&format!("{v:.1}")]),
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut d.load_budget_ms, LOAD_BUDGET_MS.0..=LOAD_BUDGET_MS.1)
+                        .step_by(0.5),
+                );
+            }
+            Opt::WorkerThreads => {
+                let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+                let mut n = d.worker_threads.min(cores);
+                let label = if n == 0 {
+                    t.fmt("settings.threads_auto", &[&default_threads(cores)])
+                } else {
+                    t.fmt("settings.threads", &[&n])
+                };
+                if slider_row(ui, &label, cost, &t, egui::Slider::new(&mut n, 0..=cores)).changed()
+                {
+                    d.worker_threads = n;
+                }
+            }
+            Opt::Backend => {
+                ui.label(RichText::new(t.get("settings.gpu_heading")).strong());
+                ui.horizontal(|ui| {
+                    ui.label(t.get("settings.graphics_api"));
+                    egui::ComboBox::from_id_salt("backend")
+                        .selected_text(
+                            d.gpu
+                                .backend
+                                .map_or(t.get("settings.automatic").to_owned(), |b| {
+                                    format!("{b:?}")
+                                }),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut d.gpu.backend,
+                                None,
+                                t.get("settings.automatic"),
+                            );
+                            for b in [
+                                BackendKind::Vulkan,
+                                BackendKind::Dx12,
+                                BackendKind::Metal,
+                                BackendKind::Gl,
+                            ] {
+                                ui.selectable_value(&mut d.gpu.backend, Some(b), format!("{b:?}"));
+                            }
+                        });
+                });
+            }
+            Opt::Gpu => {
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut d.gpu.power,
+                        PowerPreference::HighPerformance,
+                        t.get("settings.discrete_first"),
+                    );
+                    ui.radio_value(
+                        &mut d.gpu.power,
+                        PowerPreference::LowPower,
+                        t.get("settings.integrated_first"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(t.get("settings.gpu"));
+                    egui::ComboBox::from_id_salt("gpu name")
+                        .selected_text(
+                            d.gpu
+                                .adapter_name
+                                .as_deref()
+                                .unwrap_or(t.get("settings.automatic")),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut d.gpu.adapter_name,
+                                None,
+                                t.get("settings.automatic"),
+                            );
+                            for n in &self.gpu_names {
+                                ui.selectable_value(&mut d.gpu.adapter_name, Some(n.clone()), n);
+                            }
+                        });
+                });
+            }
+        }
+        if let Some(note) = e.and_then(|e| e.note) {
+            ui.small(t.get(note));
+        }
+        ui.add_space(6.0);
     }
 
     fn other_tab(&mut self, ui: &mut Ui) {
@@ -858,6 +1086,11 @@ impl Menu {
                     }
                 });
         });
+    }
+
+    /// F11 changed fullscreen (T1-48): an open settings screen shows it.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.draft.fullscreen = on;
     }
 
     /// Opens the settings screen over the paused game on `tab` (Back
@@ -1018,29 +1251,305 @@ impl Menu {
 /// Settings tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsTab {
-    /// Render distance, far view, quality preset.
+    /// The simple page: quality preset, render distance, far view and the
+    /// display (T1-48).
     Graphics,
-    /// Frame rate, vsync, field of view, GPU.
-    Display,
+    /// Every costly feature, with its cost (T1-48).
+    Advanced,
+    /// Graphics API and GPU.
+    Gpu,
     /// Mouse and keys.
     Controls,
     /// Resource packs (enable, order).
     ResourcePacks,
     /// Shader pack (choose, options).
     Shaders,
-    /// Autosave and textures.
+    /// Language, autosave and textures.
     Other,
 }
 
 impl SettingsTab {
-    const ALL: [(Self, &'static str); 6] = [
+    const ALL: [(Self, &'static str); 7] = [
         (Self::Graphics, "settings.tab.graphics"),
-        (Self::Display, "settings.tab.display"),
+        (Self::Advanced, "settings.tab.advanced"),
+        (Self::Gpu, "settings.tab.gpu"),
         (Self::Controls, "settings.tab.controls"),
         (Self::ResourcePacks, "settings.tab.resource_packs"),
         (Self::Shaders, "settings.tab.shaders"),
         (Self::Other, "settings.tab.other"),
     ];
+}
+
+/// What an option costs in frame time or memory (T1-48), shown next to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cost {
+    /// No measurable cost.
+    Free,
+    /// Low.
+    Low,
+    /// Medium.
+    Medium,
+    /// High.
+    High,
+}
+
+impl Cost {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Free => "settings.cost.free",
+            Self::Low => "settings.cost.low",
+            Self::Medium => "settings.cost.medium",
+            Self::High => "settings.cost.high",
+        }
+    }
+
+    fn color(self) -> Color32 {
+        match self {
+            Self::Free => Color32::from_rgb(150, 200, 150),
+            Self::Low => Color32::from_rgb(170, 210, 120),
+            Self::Medium => Color32::from_rgb(230, 200, 110),
+            Self::High => Color32::from_rgb(240, 140, 110),
+        }
+    }
+}
+
+/// The options the graphics pages draw (T1-48).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opt {
+    Preset,
+    RenderDistance,
+    FarView,
+    MaxFps,
+    Vsync,
+    Fullscreen,
+    GuiScale,
+    HudScale,
+    Brightness,
+    Fov,
+    ShowFps,
+    SmoothLighting,
+    AmbientOcclusion,
+    Fog,
+    LoadBudget,
+    WorkerThreads,
+    Backend,
+    Gpu,
+}
+
+/// A setting the search finds (T1-48).
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    /// The option, drawn in the results; `None`: a setting on another tab,
+    /// shown as a button that opens it.
+    opt: Option<Opt>,
+    tab: SettingsTab,
+    /// Plain name, string key.
+    name: &'static str,
+    /// One line on what it does, string key.
+    note: Option<&'static str>,
+    cost: Option<Cost>,
+}
+
+const fn entry(
+    opt: Opt,
+    tab: SettingsTab,
+    name: &'static str,
+    note: Option<&'static str>,
+    cost: Option<Cost>,
+) -> Entry {
+    Entry {
+        opt: Some(opt),
+        tab,
+        name,
+        note,
+        cost,
+    }
+}
+
+const fn elsewhere(tab: SettingsTab, name: &'static str) -> Entry {
+    Entry {
+        opt: None,
+        tab,
+        name,
+        note: None,
+        cost: None,
+    }
+}
+
+/// Every searchable setting, in page order.
+const ENTRIES: &[Entry] = {
+    use SettingsTab::{Advanced, Controls, Gpu, Graphics, Other, ResourcePacks, Shaders};
+    &[
+        entry(
+            Opt::Preset,
+            Graphics,
+            "settings.name.preset",
+            Some("settings.note.preset"),
+            None,
+        ),
+        entry(
+            Opt::RenderDistance,
+            Graphics,
+            "settings.name.render_distance",
+            Some("settings.note.render_distance"),
+            Some(Cost::High),
+        ),
+        entry(
+            Opt::FarView,
+            Graphics,
+            "settings.name.far_view",
+            Some("settings.far_note"),
+            Some(Cost::Medium),
+        ),
+        entry(
+            Opt::MaxFps,
+            Graphics,
+            "settings.name.max_fps",
+            Some("settings.note.max_fps"),
+            None,
+        ),
+        entry(Opt::Vsync, Graphics, "settings.name.vsync", None, None),
+        entry(
+            Opt::Fullscreen,
+            Graphics,
+            "settings.name.fullscreen",
+            Some("settings.note.fullscreen"),
+            None,
+        ),
+        entry(
+            Opt::GuiScale,
+            Graphics,
+            "settings.name.gui_scale",
+            None,
+            None,
+        ),
+        entry(
+            Opt::HudScale,
+            Graphics,
+            "settings.name.hud_scale",
+            None,
+            None,
+        ),
+        entry(
+            Opt::Brightness,
+            Graphics,
+            "settings.name.brightness",
+            Some("settings.note.brightness"),
+            Some(Cost::Free),
+        ),
+        entry(
+            Opt::Fov,
+            Graphics,
+            "settings.name.fov",
+            None,
+            Some(Cost::Low),
+        ),
+        entry(Opt::ShowFps, Graphics, "settings.name.show_fps", None, None),
+        entry(
+            Opt::SmoothLighting,
+            Advanced,
+            "settings.name.smooth_lighting",
+            Some("settings.smooth_lighting_note"),
+            Some(Cost::Medium),
+        ),
+        entry(
+            Opt::AmbientOcclusion,
+            Advanced,
+            "settings.name.ambient_occlusion",
+            Some("settings.note.ambient_occlusion"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::Fog,
+            Advanced,
+            "settings.name.fog",
+            Some("settings.note.fog"),
+            Some(Cost::Free),
+        ),
+        entry(
+            Opt::LoadBudget,
+            Advanced,
+            "settings.name.load_budget",
+            Some("settings.note.load_budget"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::WorkerThreads,
+            Advanced,
+            "settings.name.worker_threads",
+            Some("settings.note.worker_threads"),
+            None,
+        ),
+        entry(Opt::Backend, Gpu, "settings.graphics_api", None, None),
+        entry(Opt::Gpu, Gpu, "settings.gpu", None, None),
+        elsewhere(Controls, "settings.name.mouse"),
+        elsewhere(ResourcePacks, "settings.tab.resource_packs"),
+        elsewhere(Shaders, "settings.name.shader_pack"),
+        elsewhere(Other, "settings.language"),
+        elsewhere(Other, "settings.name.autosave"),
+        elsewhere(Other, "settings.name.own_textures"),
+    ]
+};
+
+/// The entries whose name or note contains every word of `query` (case
+/// and letter case ignored), in page order.
+fn search(t: &client::i18n::Strings, query: &str) -> Vec<Entry> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    ENTRIES
+        .iter()
+        .filter(|e| {
+            let text =
+                format!("{} {}", t.get(e.name), e.note.map_or("", |n| t.get(n))).to_lowercase();
+            words.iter().all(|w| text.contains(w.as_str()))
+        })
+        .copied()
+        .collect()
+}
+
+/// An option's name with its cost on the right.
+fn header(ui: &mut Ui, label: &str, cost: Option<Cost>, t: &client::i18n::Strings) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        cost_badge(ui, cost, t);
+    });
+}
+
+fn cost_badge(ui: &mut Ui, cost: Option<Cost>, t: &client::i18n::Strings) {
+    if let Some(c) = cost {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(t.get(c.key())).small().color(c.color()));
+        });
+    }
+}
+
+/// A checkbox with its cost on the right.
+fn check_row(
+    ui: &mut Ui,
+    on: &mut bool,
+    label: &str,
+    cost: Option<Cost>,
+    t: &client::i18n::Strings,
+) {
+    ui.horizontal(|ui| {
+        ui.checkbox(on, label);
+        cost_badge(ui, cost, t);
+    });
+}
+
+/// "Name: value" and the cost above a slider as wide as the column.
+fn slider_row(
+    ui: &mut Ui,
+    label: &str,
+    cost: Option<Cost>,
+    t: &client::i18n::Strings,
+    slider: egui::Slider<'_>,
+) -> egui::Response {
+    header(ui, label, cost, t);
+    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(80.0);
+    ui.add(slider.show_value(false))
 }
 
 /// The frame-rate slider's last step: no cap.
@@ -1189,7 +1698,7 @@ pub struct HudSlot<'a> {
 }
 
 /// What the HUD shows in a frame (T1-49).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct HudView<'a> {
     /// Frames per second, when the counter is on.
     pub fps: Option<f32>,
@@ -1207,6 +1716,24 @@ pub struct HudView<'a> {
     pub loading: Option<&'a str>,
     /// F1: only the loading message is drawn.
     pub hidden: bool,
+    /// Size of the HUD, × (T1-48).
+    pub scale: f32,
+}
+
+impl Default for HudView<'_> {
+    fn default() -> Self {
+        Self {
+            fps: None,
+            slots: &[],
+            selected: 0,
+            name_alpha: 0.0,
+            debug: None,
+            status: None,
+            loading: None,
+            hidden: false,
+            scale: 1.0,
+        }
+    }
 }
 
 /// Edge of a hotbar slot in points.
@@ -1232,22 +1759,25 @@ pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
         if v.hidden {
             return;
         }
+        // HUD scale (T1-48): crosshair, hotbar and the lines over it.
+        let k = v.scale.clamp(HUD_SCALE.0, HUD_SCALE.1);
+        let slot_size = SLOT * k;
         // Crosshair: white over a dark outline, readable on snow and sky.
         for (w, color) in [(4.0, Color32::from_black_alpha(160)), (2.0, Color32::WHITE)] {
-            let stroke = egui::Stroke::new(w, color);
-            let e = 9.0 + (w - 2.0) / 2.0;
+            let stroke = egui::Stroke::new(w * k, color);
+            let e = (9.0 + (w - 2.0) / 2.0) * k;
             p.line_segment([c - egui::vec2(e, 0.0), c + egui::vec2(e, 0.0)], stroke);
             p.line_segment([c - egui::vec2(0.0, e), c + egui::vec2(0.0, e)], stroke);
         }
         // Hotbar.
         let n = v.slots.len();
-        let width = SLOT * n as f32;
+        let width = slot_size * n as f32;
         let left = rect.center().x - width / 2.0;
-        let top = rect.bottom() - SLOT - 6.0;
+        let top = rect.bottom() - slot_size - 6.0 * k;
         for (i, slot) in v.slots.iter().enumerate() {
             let r = egui::Rect::from_min_size(
-                egui::pos2(left + SLOT * i as f32, top),
-                egui::vec2(SLOT, SLOT),
+                egui::pos2(left + slot_size * i as f32, top),
+                egui::vec2(slot_size, slot_size),
             );
             p.rect_filled(r, 0.0, Color32::from_black_alpha(140));
             p.rect_stroke(
@@ -1256,7 +1786,7 @@ pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
                 egui::Stroke::new(1.0, Color32::from_gray(110)),
                 egui::StrokeKind::Inside,
             );
-            let inner = r.shrink(4.0);
+            let inner = r.shrink(4.0 * k);
             match slot.icon {
                 Some(id) => {
                     p.image(
@@ -1272,34 +1802,34 @@ pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
                         r.center(),
                         egui::Align2::CENTER_CENTER,
                         short,
-                        egui::FontId::proportional(13.0),
+                        egui::FontId::proportional(13.0 * k),
                         Color32::WHITE,
                     );
                 }
             }
             p.text(
-                r.left_top() + egui::vec2(3.0, 1.0),
+                r.left_top() + egui::vec2(3.0, 1.0) * k,
                 egui::Align2::LEFT_TOP,
                 format!("{}", i + 1),
-                egui::FontId::monospace(10.0),
+                egui::FontId::monospace(10.0 * k),
                 Color32::from_gray(190),
             );
         }
         if v.selected < n {
             let r = egui::Rect::from_min_size(
-                egui::pos2(left + SLOT * v.selected as f32, top),
-                egui::vec2(SLOT, SLOT),
+                egui::pos2(left + slot_size * v.selected as f32, top),
+                egui::vec2(slot_size, slot_size),
             )
-            .expand(2.0);
+            .expand(2.0 * k);
             p.rect_stroke(
                 r,
                 1.0,
-                egui::Stroke::new(3.0, Color32::WHITE),
+                egui::Stroke::new(3.0 * k, Color32::WHITE),
                 egui::StrokeKind::Inside,
             );
         }
         // The selected block's name, then the status line above it.
-        let mut y = top - 8.0;
+        let mut y = top - 8.0 * k;
         if let Some(slot) = v.slots.get(v.selected).filter(|_| v.name_alpha > 0.0) {
             let a = (v.name_alpha.clamp(0.0, 1.0) * 255.0) as u8;
             shadowed(
@@ -1307,10 +1837,10 @@ pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
                 egui::pos2(rect.center().x, y),
                 egui::Align2::CENTER_BOTTOM,
                 slot.name,
-                16.0,
+                16.0 * k,
                 Color32::from_rgba_unmultiplied(255, 255, 255, a),
             );
-            y -= 22.0;
+            y -= 22.0 * k;
         }
         if let Some(s) = v.status {
             shadowed(
@@ -1318,7 +1848,7 @@ pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
                 egui::pos2(rect.center().x, y),
                 egui::Align2::CENTER_BOTTOM,
                 s,
-                15.0,
+                15.0 * k,
                 Color32::from_rgb(255, 240, 160),
             );
         }
@@ -1407,6 +1937,34 @@ mod tests {
             slots: &SLOTS,
             name_alpha: 1.0,
             ..HudView::default()
+        }
+    }
+
+    #[test]
+    fn search_finds_options_by_name_and_note_in_the_menu_language() {
+        let en = english();
+        let names = |q: &str| -> Vec<&str> { search(&en, q).iter().map(|e| e.name).collect() };
+        assert!(names("").is_empty());
+        // By name, any letter case.
+        assert_eq!(names("FOG"), ["settings.name.fog"]);
+        // By note: "fullscreen" is also in the F11 note.
+        assert!(names("f11").contains(&"settings.name.fullscreen"));
+        // Every word must match.
+        assert_eq!(names("smooth lighting"), ["settings.name.smooth_lighting"]);
+        assert!(names("smooth zebra").is_empty());
+        // Settings on other tabs are found as buttons.
+        let lang = search(&en, "language");
+        assert!(
+            lang.iter()
+                .any(|e| e.opt.is_none() && e.tab == SettingsTab::Other)
+        );
+        // Every option drawn on a page has an entry with a name and, where
+        // it costs something, a cost.
+        for e in ENTRIES {
+            assert_ne!(en.get(e.name), e.name, "missing string {}", e.name);
+            if let Some(n) = e.note {
+                assert_ne!(en.get(n), n, "missing string {n}");
+            }
         }
     }
 
@@ -1608,18 +2166,24 @@ mod tests {
             .iter()
             .map(|b| menu.strings().get(&format!("block.core.{b}")).to_owned())
             .collect();
-        let scenes: [(&str, Option<SettingsTab>); 7] = [
+        let scenes: [(&str, Option<SettingsTab>); 10] = [
             ("hud", None),
             ("hud-debug", None),
+            ("hud-large", None),
             ("pause", None),
             ("settings-graphics", Some(SettingsTab::Graphics)),
-            ("settings-display", Some(SettingsTab::Display)),
+            ("settings-advanced", Some(SettingsTab::Advanced)),
+            ("settings-gpu", Some(SettingsTab::Gpu)),
             ("settings-controls", Some(SettingsTab::Controls)),
             ("settings-shaders", Some(SettingsTab::Shaders)),
+            ("settings-search", Some(SettingsTab::Graphics)),
         ];
         for (name, tab) in scenes {
             if let Some(t) = tab {
                 menu.open_settings_from_game(&settings, t);
+            }
+            if name == "settings-search" {
+                menu.search = menu.strings().get("settings.name.fog").to_lowercase();
             }
             let mut full = None;
             for _ in 0..3 {
@@ -1653,6 +2217,7 @@ mod tests {
                                 status: None,
                                 loading: None,
                                 hidden: false,
+                                scale: if name == "hud-large" { 1.5 } else { 1.0 },
                             },
                         );
                         return;

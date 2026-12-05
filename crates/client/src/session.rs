@@ -974,6 +974,13 @@ impl Session {
         result
     }
 
+    /// Main-thread loading time per tick, in milliseconds (T1-48; see
+    /// [`crate::loading::Loader::set_tick_budget`]).
+    pub fn set_load_budget_ms(&mut self, ms: f32) {
+        self.loader
+            .set_tick_budget(Duration::from_secs_f32(ms.clamp(0.5, 8.0) / 1000.0));
+    }
+
     /// The far view distance in chunks (T1-28; 0 turns it off). Headless
     /// sessions never show it.
     pub fn set_far_view(&mut self, chunks: u32) {

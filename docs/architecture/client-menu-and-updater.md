@@ -70,9 +70,10 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **Screens:**
   - title: the offline name field (required while Microsoft login is not available, T0-10), single-player, multiplayer (T2-08), settings, about, quit;
   - world list: play, delete with confirmation, create with a name and a seed (a number is used as is, text is hashed, empty is random);
-  - settings (T1-30): one box with tabs on the left (Graphics, Display, Controls, Resource packs, Shaders, World and textures) and Open data folder, Reset settings and Back below them; each setting is "Name: value" over a slider:
-    - Graphics: render distance 8–32 chunks in steps of 1, far view (LOD) off or 32–1024 chunks in steps of 32 (T1-31; the quality preset buttons are gone, the profile stays in the file for fog and filtering);
-    - Display: max framerate 10–250 in steps of 10 or unlimited (the cap sleeps with the high-resolution timer, then yields for the last 0.5 ms: winit's timed wait woke on the ≈ 15.6 ms Windows timer tick and capped every setting at ≈ 60 FPS, T1-31; with vsync on, the display's refresh caps it too; T1-33: vsync uses Mailbox where the surface offers it, with the cap at the monitor's refresh rate, because FIFO through the integrated GPU of a switchable-graphics laptop paced a GTX 1660 Ti at 30 FPS on a 60 Hz display), vsync, FPS counter, FOV, graphics API, GPU class and a GPU list (the GPUs found at startup; T1-32), all after a restart; below them the GPU in use and why any other was not used;
+  - settings (T1-30, pages reworked in T1-48, see "Graphics settings" below): one box with a search field and tabs on the left (Graphics, Advanced graphics, GPU, Controls, Resource packs, Shaders, World and textures) and Open data folder, Reset settings and Back below them; each setting is "Name: value" over a slider:
+    - Graphics: the preset, render distance 8–32 chunks in steps of 1, far view (LOD) off or 32–1024 chunks in steps of 32 (T1-31), then the display options;
+    - display options (on the Graphics page since T1-48): max framerate 10–250 in steps of 10 or unlimited (the cap sleeps with the high-resolution timer, then yields for the last 0.5 ms: winit's timed wait woke on the ≈ 15.6 ms Windows timer tick and capped every setting at ≈ 60 FPS, T1-31; with vsync on, the display's refresh caps it too; T1-33: vsync uses Mailbox where the surface offers it, with the cap at the monitor's refresh rate, because FIFO through the integrated GPU of a switchable-graphics laptop paced a GTX 1660 Ti at 30 FPS on a 60 Hz display), vsync, fullscreen, GUI and HUD scale, brightness, FOV, FPS counter;
+    - GPU: graphics API, GPU class and a GPU list (the GPUs found at startup; T1-32), all after a restart; below them the GPU in use and why any other was not used;
     - Controls: mouse sensitivity and the key list; Resource packs and Shaders: the pack lists; World and textures: autosave, own textures;
     - what can apply at once does so while the screen is open, in a running world too (render distance on slider release, far view, framerate, vsync, FOV, mouse); packs apply on Back; Back saves `settings.toml`;
   - pause screen (Esc in a world): Back to game, Settings, Resource packs, Shaders, Save and quit to title. The settings open over the game, which stays visible; Esc there goes back to the pause screen;
@@ -132,5 +133,29 @@ Menu responsibilities (formerly the launcher's responsibilities):
   - Each line has a translucent dark background. The FPS counter moves into it.
 - **F1** hides everything but the loading message.
 - **Preview:** the `menu_preview` test draws the scenes `hud` and `hud-debug` with real icons.
-- **Not done yet:** HUD scale (with the graphics settings, T1-48); health, hunger and an inventory (stage 4 gameplay).
+- **Scale:** HUD scale (0.5–2×, T1-48) sizes the crosshair, hotbar, name and status line; the FPS counter and F3 follow the GUI scale only.
+- **Not done yet:** health, hunger and an inventory (stage 4 gameplay).
+
+## Graphics settings (T1-48)
+
+- **Graphics page (simple):**
+  - "Quality & performance": the preset, render distance and far view.
+  - Display: max framerate, vsync, fullscreen (borderless; F11 switches it anywhere), GUI scale (0.5–2×, egui zoom, applied when the slider is let go), HUD scale, brightness, field of view, FPS counter.
+- **Presets** (`client::settings::GraphicsPreset`): Weak PC, Low, Medium, High, Ultra. A preset sets the quality profile, far view and loading time, and gives render distance, smooth lighting and ambient occlusion back to the profile:
+
+  | Preset | Profile | Far view | Loading per frame | Other |
+  | --- | --- | --- | --- | --- |
+  | Weak PC | Low (8 chunks, no smooth light, no AO) | off | 1 ms | shader pack off |
+  | Low | Low | 64 chunks | 2 ms | |
+  | Medium | Default (12 chunks) | 128 chunks | 2 ms | the game's defaults |
+  | High | High (16 chunks) | 256 chunks | 2 ms | |
+  | Ultra | Ultra (24 chunks) | 512 chunks | 2 ms | |
+
+  Display options are not part of a preset. Settings that match no preset show as "Custom".
+- **Advanced graphics page:** smooth lighting, ambient occlusion (a switch of its own; flag 2 of `camera.fog.z`), fog (off: the fog starts past everything drawn), loading time per frame (0.5–8 ms of main-thread loading per tick, `Loader::set_tick_budget`), worker threads (automatic or 1…cores; applies when a world is opened). Each option shows a cost label (no / low / medium / high cost) and one line on what it does.
+- **Cost labels** are judgments from the passes involved, not measurements: render distance high (memory, loading and frame time), far view and smooth lighting medium, ambient occlusion, loading time and field of view low, brightness and fog free.
+- **Brightness** (0–100 %) lifts dark light levels in the terrain shader: `mix(l, 15·(1 − (1 − l/15)³), 0.6·b)`, in `camera.fog.w`. 0 leaves the light curve unchanged, so the golden images do not change.
+- **Search:** the field above the tabs filters every setting by its name and note in the menu language; matching graphics options are drawn in place, and settings on other tabs show as buttons that open the tab.
+- **Not in the engine yet**, so no switch: clouds, weather, dynamic (held-item) light, resolution scale, an upload budget for GPU meshes. Shadows and anti-aliasing come from shader packs (`[shadow]`, TAA jitter); the Weak PC preset turns the pack off.
+- **Preview:** `menu_preview` draws `settings-graphics`, `settings-advanced`, `settings-gpu`, `settings-search` and `hud-large` (HUD scale 1.5).
 

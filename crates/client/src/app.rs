@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use client::session::{Session, SessionConfig};
-use client::settings::Settings;
+use client::settings::{GUI_SCALE, Settings};
 use render::selection::select_for_surface;
 use render::terrain::renderer::{DEPTH_FORMAT, TerrainPath};
 use sim::physics::PlayerInput;
@@ -311,6 +311,11 @@ impl App {
             game.session.set_far_view(self.settings.far_view);
             game.session
                 .set_render_distance(self.settings.render().render_distance as i32);
+            game.session
+                .set_load_budget_ms(self.settings.load_budget_ms);
+        }
+        if old.fullscreen != self.settings.fullscreen || old.gui_scale != self.settings.gui_scale {
+            self.apply_display();
         }
         if old.language != self.settings.language
             && let Some(e) = load_strings(&mut self.menu, &self.opts.mods, &self.settings.language)
@@ -324,6 +329,21 @@ impl App {
             || old.shader_options != self.settings.shader_options
         {
             self.apply_shader_pack();
+        }
+    }
+
+    /// Fullscreen and GUI scale (T1-48).
+    fn apply_display(&mut self) {
+        self.egui_ctx
+            .set_zoom_factor(self.settings.gui_scale.clamp(GUI_SCALE.0, GUI_SCALE.1));
+        if let Some(w) = &self.window
+            && w.fullscreen().is_some() != self.settings.fullscreen
+        {
+            w.set_fullscreen(
+                self.settings
+                    .fullscreen
+                    .then_some(winit::window::Fullscreen::Borderless(None)),
+            );
         }
     }
 
@@ -505,6 +525,7 @@ impl App {
                     session.registry().len(),
                 ));
                 session.set_far_view(self.settings.far_view);
+                session.set_load_budget_ms(self.settings.load_budget_ms);
                 self.textures_line = line;
                 let view = WorldView::new(
                     &gpu.device,
@@ -948,6 +969,7 @@ impl App {
                         loading: (!g.session.is_playing())
                             .then(|| menu.strings().get("hud.loading_world")),
                         hidden: g.hud_hidden,
+                        scale: settings.hud_scale,
                     },
                 );
                 if g.paused {
@@ -1552,6 +1574,7 @@ impl ApplicationHandler for App {
             None,
         ));
         self.window = Some(window);
+        self.apply_display();
         if let Some(seconds) = self.opts.bench {
             let root = self.opts.data_dir.join("worlds");
             let route = self.opts.bench_route;
@@ -1631,6 +1654,16 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // F11: fullscreen, in the menu too (T1-48).
+                if event.physical_key == PhysicalKey::Code(KeyCode::F11)
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                {
+                    let mut s = self.settings.clone();
+                    s.fullscreen = !s.fullscreen;
+                    self.menu.set_fullscreen(s.fullscreen);
+                    self.apply_settings(s, true);
+                }
                 if let PhysicalKey::Code(code) = event.physical_key
                     && self.game.is_some()
                     && !event.repeat

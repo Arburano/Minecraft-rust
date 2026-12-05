@@ -32,9 +32,23 @@ pub struct Settings {
     pub vsync: bool,
     /// Frames per second in the corner of the screen.
     pub show_fps: bool,
-    /// Smooth light and ambient occlusion (T1-36); `None` = the quality
-    /// profile's (off on Low).
+    /// Smooth light (T1-36); `None` = the quality profile's (off on Low).
     pub smooth_lighting: Option<bool>,
+    /// Ambient occlusion (T1-48); `None` = the quality profile's (off on Low).
+    pub ambient_occlusion: Option<bool>,
+    /// Distance fog at the edge of the loaded terrain (T1-48).
+    pub fog: bool,
+    /// Brightness `0..=1` (T1-48): lifts dark places; 0 = the plain light curve.
+    pub brightness: f32,
+    /// Borderless fullscreen (T1-48; F11 toggles it too).
+    pub fullscreen: bool,
+    /// Size of the menus and the HUD, × (T1-48).
+    pub gui_scale: f32,
+    /// Size of the HUD on top of the GUI scale, × (T1-48).
+    pub hud_scale: f32,
+    /// Main-thread loading time per frame in milliseconds (T1-48): more
+    /// loads faster, less keeps the frame time steadier.
+    pub load_budget_ms: f32,
     /// Mouse look speed, radians per pixel × 1000.
     pub mouse_sensitivity: f32,
     /// Vertical field of view in degrees.
@@ -114,6 +128,13 @@ impl Default for Settings {
             vsync: true,
             show_fps: false,
             smooth_lighting: None,
+            ambient_occlusion: None,
+            fog: true,
+            brightness: 0.0,
+            fullscreen: false,
+            gui_scale: 1.0,
+            hud_scale: 1.0,
+            load_budget_ms: 2.0,
             mouse_sensitivity: 2.0,
             fov_degrees: 70.0,
             autosave_seconds: 30,
@@ -162,14 +183,21 @@ impl Settings {
         if let Some(on) = self.smooth_lighting {
             rs.smooth_light = on;
         }
+        if let Some(on) = self.ambient_occlusion {
+            rs.ambient_occlusion = on;
+        }
+        rs.fog = self.fog;
+        rs.brightness = self.brightness.clamp(0.0, 1.0);
         rs
     }
 
     /// `self` with what applies at once taken from `draft` (T1-30): the
     /// render distance and quality, far view, frame rate cap, vsync, FPS
-    /// counter, smooth lighting, field of view and mouse. Packs, textures, the GPU and the
-    /// rest stay: they apply when the settings screen is left, a world is
-    /// opened, or the game restarts.
+    /// counter, smooth lighting, ambient occlusion, fog, brightness,
+    /// fullscreen, GUI and HUD scale, loading time, field of view and mouse.
+    /// Packs, textures, the GPU, worker threads and the rest stay: they
+    /// apply when the settings screen is left, a world is opened, or the
+    /// game restarts.
     #[must_use]
     pub fn with_live(&self, draft: &Settings) -> Settings {
         Settings {
@@ -180,6 +208,13 @@ impl Settings {
             vsync: draft.vsync,
             show_fps: draft.show_fps,
             smooth_lighting: draft.smooth_lighting,
+            ambient_occlusion: draft.ambient_occlusion,
+            fog: draft.fog,
+            brightness: draft.brightness,
+            fullscreen: draft.fullscreen,
+            gui_scale: draft.gui_scale,
+            hud_scale: draft.hud_scale,
+            load_budget_ms: draft.load_budget_ms,
             fov_degrees: draft.fov_degrees,
             mouse_sensitivity: draft.mouse_sensitivity,
             ..self.clone()
@@ -202,6 +237,14 @@ impl Settings {
         }
     }
 
+    /// The graphics preset these settings match; `None` = custom (T1-48).
+    #[must_use]
+    pub fn preset(&self) -> Option<GraphicsPreset> {
+        GraphicsPreset::ALL
+            .into_iter()
+            .find(|p| p.apply(self) == *self)
+    }
+
     /// Worker threads to start.
     #[must_use]
     pub fn threads(&self) -> usize {
@@ -209,6 +252,84 @@ impl Settings {
             self.worker_threads
         } else {
             default_threads(std::thread::available_parallelism().map_or(4, |n| n.get()))
+        }
+    }
+}
+
+/// GUI scale range, × (T1-48).
+pub const GUI_SCALE: (f32, f32) = (0.5, 2.0);
+/// HUD scale range on top of the GUI scale, × (T1-48).
+pub const HUD_SCALE: (f32, f32) = (0.5, 2.0);
+/// Loading time per frame range, ms (T1-48).
+pub const LOAD_BUDGET_MS: (f32, f32) = (0.5, 8.0);
+
+/// A named set of the quality and performance settings (T1-48). A preset
+/// sets the quality profile, the far view and the loading time, and gives
+/// render distance, smooth lighting and ambient occlusion back to the
+/// profile; display options stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsPreset {
+    /// Everything optional off: the Low profile (8 chunks, no smooth
+    /// lighting, no occlusion), no far view, no shader pack, 1 ms of
+    /// loading per frame.
+    WeakPc,
+    /// The Low profile with a short far view.
+    Low,
+    /// The Default profile (the game's defaults).
+    Medium,
+    /// The High profile, far view 256 chunks.
+    High,
+    /// The Ultra profile, far view 512 chunks.
+    Ultra,
+}
+
+impl GraphicsPreset {
+    /// All presets, cheapest first.
+    pub const ALL: [Self; 5] = [
+        Self::WeakPc,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Ultra,
+    ];
+
+    /// The string-table key of the preset's name.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::WeakPc => "settings.preset.weak_pc",
+            Self::Low => "settings.preset.low",
+            Self::Medium => "settings.preset.medium",
+            Self::High => "settings.preset.high",
+            Self::Ultra => "settings.preset.ultra",
+        }
+    }
+
+    /// `settings` with this preset's values.
+    #[must_use]
+    pub fn apply(self, settings: &Settings) -> Settings {
+        let (quality, far_view, load_budget_ms) = match self {
+            Self::WeakPc => (QualityProfile::Low, 0, 1.0),
+            Self::Low => (QualityProfile::Low, 64, 2.0),
+            Self::Medium => (QualityProfile::Default, 128, 2.0),
+            Self::High => (QualityProfile::High, 256, 2.0),
+            Self::Ultra => (QualityProfile::Ultra, 512, 2.0),
+        };
+        let shader_pack = if self == Self::WeakPc {
+            None
+        } else {
+            settings.shader_pack.clone()
+        };
+        Settings {
+            quality,
+            shader_pack,
+            render_distance: None,
+            far_view,
+            smooth_lighting: None,
+            ambient_occlusion: None,
+            fog: true,
+            load_budget_ms,
+            ..settings.clone()
         }
     }
 }
@@ -274,6 +395,42 @@ mod tests {
             (Settings::default(), None)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn presets_set_quality_and_custom_is_detected() {
+        // The defaults are the Medium preset.
+        assert_eq!(Settings::default().preset(), Some(GraphicsPreset::Medium));
+        for p in GraphicsPreset::ALL {
+            let s = p.apply(&Settings::default());
+            assert_eq!(s.preset(), Some(p));
+            // Display options are not part of a preset.
+            assert_eq!(s.fov_degrees, Settings::default().fov_degrees);
+        }
+        // Weak PC: everything optional off.
+        let weak = GraphicsPreset::WeakPc.apply(&Settings::default()).render();
+        assert!(!weak.smooth_light && !weak.ambient_occlusion);
+        assert_eq!(weak.render_distance, MIN_RENDER_DISTANCE);
+        assert_eq!(
+            GraphicsPreset::WeakPc.apply(&Settings::default()).far_view,
+            0
+        );
+        // One changed option makes it custom; a display option does not.
+        let mut s = GraphicsPreset::High.apply(&Settings::default());
+        s.brightness = 0.5;
+        assert_eq!(s.preset(), Some(GraphicsPreset::High));
+        s.ambient_occlusion = Some(false);
+        assert_eq!(s.preset(), None);
+        assert!(!s.render().ambient_occlusion && s.render().smooth_light);
+        // Fog and brightness reach the render settings.
+        s.fog = false;
+        s.brightness = 3.0;
+        assert!(!s.render().fog);
+        assert_eq!(s.render().brightness, 1.0);
+        // A file from before T1-48 keeps its values and gets the new defaults.
+        let old: Settings = toml::from_str("quality = \"high\"\nfar_view = 256").expect("parse");
+        assert_eq!(old.preset(), Some(GraphicsPreset::High));
+        assert_eq!(old.gui_scale, 1.0);
     }
 
     #[test]

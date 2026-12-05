@@ -212,6 +212,10 @@ pub struct TerrainRenderer {
     cull_margin: f32,
     /// Smooth light and ambient occlusion in the fragment shader (T1-36).
     smooth_light: bool,
+    /// Ambient occlusion (T1-48: a switch of its own).
+    ambient_occlusion: bool,
+    /// Brightness 0..1 (T1-48): lifts dark light levels; 0 = unchanged.
+    brightness: f32,
     /// (slot, quad range) per draw, rebuilt by `prepare`.
     draws: Vec<(u32, Range<u32>)>,
     /// Translucent draws, batches back to front, rebuilt by `prepare`.
@@ -754,6 +758,8 @@ impl TerrainRenderer {
             index_dirty: 0,
             cull_margin: 0.0,
             smooth_light: false,
+            ambient_occlusion: false,
+            brightness: 0.0,
             draws: Vec::new(),
             translucent_draws: Vec::new(),
             translucent_sort: Vec::new(),
@@ -852,11 +858,23 @@ impl TerrainRenderer {
         self.cull_margin = blocks.max(0.0);
     }
 
-    /// Turns smooth light and ambient occlusion on or off (T1-36; off by
-    /// default: one light value per face cell, no occlusion). Applies from
-    /// the next frame; the mesh is not touched.
+    /// Turns smooth light on or off (T1-36; off by default: one light
+    /// value per face cell). Applies from the next frame; the mesh is not
+    /// touched.
     pub fn set_smooth_light(&mut self, on: bool) {
         self.smooth_light = on;
+    }
+
+    /// Turns ambient occlusion on or off (T1-36, a switch of its own since
+    /// T1-48; off by default). Works with flat light too.
+    pub fn set_ambient_occlusion(&mut self, on: bool) {
+        self.ambient_occlusion = on;
+    }
+
+    /// Brightness, `0..=1` (T1-48): lifts dark light levels towards full;
+    /// 0 (the default) leaves the light curve as it is.
+    pub fn set_brightness(&mut self, brightness: f32) {
+        self.brightness = brightness.clamp(0.0, 1.0);
     }
 
     /// The built-in look into a target of `format` (the render graph's
@@ -1306,8 +1324,8 @@ impl TerrainRenderer {
             fog: [
                 camera.fog.0,
                 camera.fog.1,
-                f32::from(u8::from(self.smooth_light)),
-                0.0,
+                f32::from(u8::from(self.smooth_light) | (u8::from(self.ambient_occlusion) << 1)),
+                self.brightness,
             ],
             sky: [camera.sky[0], camera.sky[1], camera.sky[2], 1.0],
         };

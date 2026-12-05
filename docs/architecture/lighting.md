@@ -112,7 +112,7 @@ Owner decision 2026-12-05: option (b), in the fragment shader. The mesh, the qua
   - In the dark (front cell below 2) there is no occlusion; such faces are near black anyway.
   - Blocks that let light through (leaves, glass, water) do not occlude.
   - A true occupancy volume, for example for occluding leaves, would be a later change to the atlas format.
-- **Setting.** "Smooth lighting" sits in the Graphics tab. It is off on the Low profile and on otherwise, and applies at once (`TerrainRenderer::set_smooth_light`, flag in `camera.fog.z`). The renderer's default is off, so the reference scene's original golden images are unchanged.
+- **Setting.** "Smooth lighting" and, since T1-48, "Ambient occlusion" are separate switches on the Advanced graphics page. Both are off on the Low profile and on otherwise, and apply at once (`TerrainRenderer::set_smooth_light` and `set_ambient_occlusion`, flags 1 and 2 of `camera.fog.z`; brightness in `camera.fog.w`). The renderer's default is off, so the reference scene's original golden images are unchanged.
 - **Test.** `smooth_light_has_its_own_golden_images` (`render` crate, lavapipe) renders every reference camera with and without smooth light. Smooth light must change the picture, and each camera is compared with its own `smooth-*` golden image.
 - **Not measured yet:** the frame cost on a real GPU (9 reads instead of 1 per fragment). It is a laptop check.
 

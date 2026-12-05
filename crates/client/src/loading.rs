@@ -254,6 +254,15 @@ impl Loader {
     }
 
     /// Changes the load radius (T1-30): the next tick loads the new columns,
+    /// Main-thread loading time per tick (T1-48, "Loading time per frame"):
+    /// `total` for the whole tick, half of it for applying results. Kept
+    /// within 0.5..=8 ms.
+    pub fn set_tick_budget(&mut self, total: Duration) {
+        let total = total.clamp(Duration::from_micros(500), Duration::from_millis(8));
+        self.config.tick_budget = total;
+        self.config.apply_budget = total / 2;
+    }
+
     /// or cancels jobs and unloads columns past the new kept area.
     pub fn set_radius(&mut self, radius: i32) {
         self.config.radius = radius.max(1);

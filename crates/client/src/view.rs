@@ -381,7 +381,11 @@ impl WorldView {
         let lod_far = session.far_view() as f32;
         self.far_on = lod_far > far;
         let fog = if self.far_on {
-            let fog = (lod_far * 0.6, lod_far);
+            let fog = if settings.fog {
+                (lod_far * 0.6, lod_far)
+            } else {
+                (lod_far * 4.0, lod_far * 4.0 + 1.0)
+            };
             // Reversed depth (near and far swapped): precise from 1 block
             // to 16 km, so the LOD can stand in for columns right next to
             // the player that are not ready yet (T1-32).
@@ -392,8 +396,11 @@ impl WorldView {
                 .set_planes((1.0, lod_far + 256.0), (0.1, terrain_far));
             self.far.prepare(queue, lod_proj, eye, fog, SKY);
             fog
-        } else {
+        } else if settings.fog {
             (far * settings.fog_start, far)
+        } else {
+            // No fog (T1-48): it starts past everything drawn.
+            (terrain_far * 4.0, terrain_far * 4.0 + 1.0)
         };
         let camera = CameraParams {
             view_proj,
@@ -405,6 +412,9 @@ impl WorldView {
         self.last_camera = Some(camera);
         let mut cost = PrepareCost::default();
         self.terrain.set_smooth_light(settings.smooth_light);
+        self.terrain
+            .set_ambient_occlusion(settings.ambient_occlusion);
+        self.terrain.set_brightness(settings.brightness);
         let t0 = Instant::now();
         let visible = if settings.cave_culling {
             self.visibility.clear();

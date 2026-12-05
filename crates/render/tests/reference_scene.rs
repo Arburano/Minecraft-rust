@@ -820,8 +820,10 @@ fn smooth_light_has_its_own_golden_images() {
     let mut changed = 0;
     for (name, eye, dir) in cameras() {
         r.set_smooth_light(false);
+        r.set_ambient_occlusion(false);
         let flat = shoot(&device, &queue, &mut r, None, &t, eye, dir);
         r.set_smooth_light(true);
+        r.set_ambient_occlusion(true);
         let smooth = shoot(&device, &queue, &mut r, None, &t, eye, dir);
         let (d, _) = compare(&flat, &smooth);
         println!(
