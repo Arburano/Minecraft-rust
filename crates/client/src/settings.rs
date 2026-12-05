@@ -32,6 +32,9 @@ pub struct Settings {
     pub vsync: bool,
     /// Frames per second in the corner of the screen.
     pub show_fps: bool,
+    /// Smooth light and ambient occlusion (T1-36); `None` = the quality
+    /// profile's (off on Low).
+    pub smooth_lighting: Option<bool>,
     /// Mouse look speed, radians per pixel × 1000.
     pub mouse_sensitivity: f32,
     /// Vertical field of view in degrees.
@@ -110,6 +113,7 @@ impl Default for Settings {
             max_fps: 0,
             vsync: true,
             show_fps: false,
+            smooth_lighting: None,
             mouse_sensitivity: 2.0,
             fov_degrees: 70.0,
             autosave_seconds: 30,
@@ -155,12 +159,15 @@ impl Settings {
         if let Some(d) = self.render_distance {
             rs.render_distance = d.clamp(MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
         }
+        if let Some(on) = self.smooth_lighting {
+            rs.smooth_light = on;
+        }
         rs
     }
 
     /// `self` with what applies at once taken from `draft` (T1-30): the
     /// render distance and quality, far view, frame rate cap, vsync, FPS
-    /// counter, field of view and mouse. Packs, textures, the GPU and the
+    /// counter, smooth lighting, field of view and mouse. Packs, textures, the GPU and the
     /// rest stay: they apply when the settings screen is left, a world is
     /// opened, or the game restarts.
     #[must_use]
@@ -172,6 +179,7 @@ impl Settings {
             max_fps: draft.max_fps,
             vsync: draft.vsync,
             show_fps: draft.show_fps,
+            smooth_lighting: draft.smooth_lighting,
             fov_degrees: draft.fov_degrees,
             mouse_sensitivity: draft.mouse_sensitivity,
             ..self.clone()

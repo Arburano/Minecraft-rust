@@ -685,6 +685,16 @@ impl Menu {
             egui::Slider::new(&mut d.far_view, 0..=MAX_FAR_VIEW).step_by(f64::from(FAR_VIEW_STEP)),
         );
         ui.small(t.get("settings.far_note"));
+        ui.add_space(8.0);
+        // Smooth lighting (T1-36): the profile's value until changed here.
+        let mut smooth = d.render().smooth_light;
+        if ui
+            .checkbox(&mut smooth, t.get("settings.smooth_lighting"))
+            .changed()
+        {
+            d.smooth_lighting = Some(smooth);
+        }
+        ui.small(t.get("settings.smooth_lighting_note"));
     }
 
     fn display_tab(&mut self, ui: &mut Ui) {

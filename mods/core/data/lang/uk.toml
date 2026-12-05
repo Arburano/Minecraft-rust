@@ -47,6 +47,8 @@
 "settings.fps" = "Максимальна частота кадрів: {0} FPS"
 "settings.vsync" = "VSync (чекати на дисплей; без розривів)"
 "settings.show_fps" = "Показувати FPS"
+"settings.smooth_lighting" = "Плавне освітлення"
+"settings.smooth_lighting_note" = "М'яке світло й затінені кути. Вимкнене — швидше на слабких відеокартах."
 "settings.fov" = "Поле зору: {0}°"
 "settings.gpu_heading" = "Відеокарта (діє після перезапуску)"
 "settings.graphics_api" = "Графічний API"

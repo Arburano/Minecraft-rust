@@ -805,6 +805,42 @@ fn shader_pack_has_its_own_golden_images() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// Smooth light and ambient occlusion (T1-36) have their own golden images,
+/// and change the picture: corners and light edges differ from the flat
+/// light of the default golden images on every camera with geometry.
+#[test]
+fn smooth_light_has_its_own_golden_images() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let mut r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let mut failures = Vec::new();
+    let mut changed = 0;
+    for (name, eye, dir) in cameras() {
+        r.set_smooth_light(false);
+        let flat = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_smooth_light(true);
+        let smooth = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        let (d, _) = compare(&flat, &smooth);
+        println!(
+            "{name}: smooth light changes {:.1}% of the pixels",
+            d.share() * 100.0
+        );
+        if d.share() > 0.01 {
+            changed += 1;
+        }
+        let golden = format!("smooth-{name}");
+        record(check(&golden, &golden, &smooth), &mut failures);
+    }
+    assert!(
+        changed >= cameras().len() - 1,
+        "smooth light changed only {changed} cameras"
+    );
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 /// The comparison is not blind: a one-line change of the surface shading
 /// (through a shader pack, the same code path as the terrain shader) makes
 /// the white furnace fail with a readable message and artifacts.

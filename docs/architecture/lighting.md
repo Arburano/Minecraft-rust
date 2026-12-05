@@ -102,3 +102,17 @@ A dense grid of **5 × 5 columns at the full world height** stays resident in `L
 - **Reference.** `LightUpdates::without_window()` is the snapshot path alone.
 - **Test.** `window_edits_equal_fresh_lighting_and_the_snapshot_path` covers 3 seeds and 80 steps of random edits with torches, glowstone, glass, water, shafts up to 60 deep and roofs. It compares the window to fresh lighting and to the snapshot path, and checks that the edits went through the window. Mutation check: skipping the sky-floor update or the revert of pending edits makes it fail.
 
+## Smooth light and AO (T1-36)
+
+Owner decision 2026-12-05: option (b), in the fragment shader. The mesh, the quad format and greedy merging stay unchanged, and a light change still only updates the light atlas.
+
+- **Smooth light.** Each corner of a face's cell takes the average light of the four cells of the layer in front of the face that meet at that corner, per channel. This is the classic per-vertex scheme. The fragment blends the four corners bilinearly. This needs 9 cell reads (`light_at`) per fragment instead of 1.
+- **Ambient occlusion.** Each corner gets a level from 0 to 3 from its two side cells and its diagonal cell. Both sides covered gives 0; otherwise the level is 3 minus the number of covered cells. Levels map to brightness through `AO_CURVE` = 0.55 / 0.7 / 0.85 / 1.0. The engine multiplies the lit color by the blended factor before the fog.
+- **"Covered" without an occupancy volume.** A cell of the front layer counts as covered when both its light levels are 0 while the face's own front cell has 2 or more. An open cell next to it would have at least 1. This needs no new GPU data: the atlas stays `R8Uint` at 32 MB. Covered cells are left out of the light average, and a corner whose two sides are both covered ignores its diagonal.
+  - In the dark (front cell below 2) there is no occlusion; such faces are near black anyway.
+  - Blocks that let light through (leaves, glass, water) do not occlude.
+  - A true occupancy volume, for example for occluding leaves, would be a later change to the atlas format.
+- **Setting.** "Smooth lighting" sits in the Graphics tab. It is off on the Low profile and on otherwise, and applies at once (`TerrainRenderer::set_smooth_light`, flag in `camera.fog.z`). The renderer's default is off, so the reference scene's original golden images are unchanged.
+- **Test.** `smooth_light_has_its_own_golden_images` (`render` crate, lavapipe) renders every reference camera with and without smooth light. Smooth light must change the picture, and each camera is compared with its own `smooth-*` golden image.
+- **Not measured yet:** the frame cost on a real GPU (9 reads instead of 1 per fragment). It is a laptop check.
+

@@ -210,6 +210,8 @@ pub struct TerrainRenderer {
     index_dirty: u128,
     /// Culling boxes grow by this (vertex displacement of a pack).
     cull_margin: f32,
+    /// Smooth light and ambient occlusion in the fragment shader (T1-36).
+    smooth_light: bool,
     /// (slot, quad range) per draw, rebuilt by `prepare`.
     draws: Vec<(u32, Range<u32>)>,
     /// Translucent draws, batches back to front, rebuilt by `prepare`.
@@ -751,6 +753,7 @@ impl TerrainRenderer {
             index_mirror: vec![DEFAULT_LIGHT; cells],
             index_dirty: 0,
             cull_margin: 0.0,
+            smooth_light: false,
             draws: Vec::new(),
             translucent_draws: Vec::new(),
             translucent_sort: Vec::new(),
@@ -847,6 +850,13 @@ impl TerrainRenderer {
     /// `max_displacement`), so displaced geometry is not culled too early.
     pub fn set_cull_margin(&mut self, blocks: f32) {
         self.cull_margin = blocks.max(0.0);
+    }
+
+    /// Turns smooth light and ambient occlusion on or off (T1-36; off by
+    /// default: one light value per face cell, no occlusion). Applies from
+    /// the next frame; the mesh is not touched.
+    pub fn set_smooth_light(&mut self, on: bool) {
+        self.smooth_light = on;
     }
 
     /// The built-in look into a target of `format` (the render graph's
@@ -1293,7 +1303,12 @@ impl TerrainRenderer {
                 camera.position.z,
                 camera.daylight,
             ],
-            fog: [camera.fog.0, camera.fog.1, 0.0, 0.0],
+            fog: [
+                camera.fog.0,
+                camera.fog.1,
+                f32::from(u8::from(self.smooth_light)),
+                0.0,
+            ],
             sky: [camera.sky[0], camera.sky[1], camera.sky[2], 1.0],
         };
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));

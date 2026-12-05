@@ -49,6 +49,8 @@
 "settings.fps" = "Max framerate: {0} FPS"
 "settings.vsync" = "VSync (wait for the display; no tearing)"
 "settings.show_fps" = "Show FPS"
+"settings.smooth_lighting" = "Smooth lighting"
+"settings.smooth_lighting_note" = "Soft light and shaded corners. Off is faster on weak GPUs."
 "settings.fov" = "Field of view: {0}°"
 "settings.gpu_heading" = "GPU (applies after a restart)"
 "settings.graphics_api" = "Graphics API"

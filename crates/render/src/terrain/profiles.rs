@@ -41,6 +41,8 @@ pub struct RenderSettings {
     pub mipmaps: bool,
     /// Cave culling (always on; kept as a switch for profiling).
     pub cave_culling: bool,
+    /// Smooth light and ambient occlusion (T1-36).
+    pub smooth_light: bool,
 }
 
 impl QualityProfile {
@@ -53,24 +55,28 @@ impl QualityProfile {
                 fog_start: 0.6,
                 mipmaps: false,
                 cave_culling: true,
+                smooth_light: false,
             },
             Self::Default => RenderSettings {
                 render_distance: 12,
                 fog_start: 0.7,
                 mipmaps: true,
                 cave_culling: true,
+                smooth_light: true,
             },
             Self::High => RenderSettings {
                 render_distance: 16,
                 fog_start: 0.8,
                 mipmaps: true,
                 cave_culling: true,
+                smooth_light: true,
             },
             Self::Ultra => RenderSettings {
                 render_distance: 24,
                 fog_start: 0.85,
                 mipmaps: true,
                 cave_culling: true,
+                smooth_light: true,
             },
         }
     }

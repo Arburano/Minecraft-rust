@@ -7,7 +7,7 @@ struct Camera {
     view_proj: mat4x4<f32>,
     // xyz camera position, w daylight 0..1
     position: vec4<f32>,
-    // x fog start, y fog end (blocks)
+    // x fog start, y fog end (blocks), z smooth lighting on (> 0.5, T1-36)
     fog: vec4<f32>,
     sky: vec4<f32>,
 }
@@ -142,12 +142,94 @@ fn terrain_uv(n: vec3<f32>, world: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(world.x, -world.y);
 }
 
+// Brightness of a face corner by its ambient occlusion level (0 = both
+// sides covered, 3 = open).
+const AO_CURVE = array<f32, 4>(0.55, 0.7, 0.85, 1.0);
+
+/// Smooth light and ambient occlusion of a face fragment (T1-36,
+/// `docs/architecture/lighting.md`, "Smooth light and AO"): returns block
+/// light, sky light and the AO factor.
+///
+/// Each corner of the face's cell takes the average light of the four cells
+/// of the layer in front of the face that meet at that corner, and an AO
+/// level from how many of them are covered (the classic per-vertex scheme);
+/// the fragment blends the four corners bilinearly. A cell counts as covered
+/// when its light is 0 while the face's own front cell has 2 or more: an
+/// open cell next to it would have at least 1. Covered cells are left out of
+/// the average, and a corner whose two sides are both covered ignores its
+/// diagonal. Faces in the dark (front light < 2) get no occlusion.
+fn smooth_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let front = world + n * 0.5;
+    let c = vec3<i32>(floor(front));
+    // Tangent axes of the face plane and the position within the cell.
+    var t1 = vec3<i32>(1, 0, 0);
+    var t2 = vec3<i32>(0, 0, 1);
+    var f = vec2<f32>(fract(front.x), fract(front.z));
+    if (n.x != 0.0) {
+        t1 = vec3<i32>(0, 0, 1);
+        t2 = vec3<i32>(0, 1, 0);
+        f = vec2<f32>(fract(front.z), fract(front.y));
+    } else if (n.z != 0.0) {
+        t1 = vec3<i32>(1, 0, 0);
+        t2 = vec3<i32>(0, 1, 0);
+        f = vec2<f32>(fract(front.x), fract(front.y));
+    }
+    let center = light_at(c);
+    let lit = max(center.x, center.y) >= 2.0;
+    var v: array<vec2<f32>, 9>;
+    var covered: array<bool, 9>;
+    for (var j = 0; j < 3; j++) {
+        for (var i = 0; i < 3; i++) {
+            let l = light_at(c + t1 * (i - 1) + t2 * (j - 1));
+            v[j * 3 + i] = l;
+            covered[j * 3 + i] = lit && l.x == 0.0 && l.y == 0.0;
+        }
+    }
+    covered[4] = false;
+    var light: array<vec2<f32>, 4>;
+    var ao: array<f32, 4>;
+    for (var k = 0; k < 4; k++) {
+        let si = (k & 1) * 2;
+        let sj = (k >> 1u) * 2;
+        let side1 = covered[3 + si];
+        let side2 = covered[sj * 3 + 1];
+        let diag = covered[sj * 3 + si] || (side1 && side2);
+        var sum = v[4];
+        var count = 1.0;
+        if (!side1) {
+            sum += v[3 + si];
+            count += 1.0;
+        }
+        if (!side2) {
+            sum += v[sj * 3 + 1];
+            count += 1.0;
+        }
+        if (!diag) {
+            sum += v[sj * 3 + si];
+            count += 1.0;
+        }
+        light[k] = sum / count;
+        var level = 3 - select(0, 1, side1) - select(0, 1, side2) - select(0, 1, covered[sj * 3 + si]);
+        if (side1 && side2) {
+            level = 0;
+        }
+        ao[k] = AO_CURVE[level];
+    }
+    let l = mix(mix(light[0], light[1], f.x), mix(light[2], light[3], f.x), f.y);
+    let a = mix(mix(ao[0], ao[1], f.x), mix(ao[2], ao[3], f.x), f.y);
+    return vec3<f32>(l, a);
+}
+
 /// Lit and fogged color of a face fragment with albedo `color`.
 fn terrain_shade(in: VertexOutput, color: vec4<f32>) -> vec3<f32> {
     let n = in.normal;
-    // The cell in front of the face holds the light that reaches it.
-    let cell = vec3<i32>(floor(in.world + n * 0.5));
-    let light = light_at(cell);
+    var light: vec3<f32>;
+    if (camera.fog.z > 0.5) {
+        light = smooth_light(in.world, n);
+    } else {
+        // The cell in front of the face holds the light that reaches it.
+        light = vec3<f32>(light_at(vec3<i32>(floor(in.world + n * 0.5))), 1.0);
+    }
     var s: Surface;
     s.albedo = color;
     s.normal = n;
@@ -155,7 +237,7 @@ fn terrain_shade(in: VertexOutput, color: vec4<f32>) -> vec3<f32> {
     s.block_light = light.x;
     s.sky_light = light.y;
     s.daylight = camera.position.w;
-    let rgb = pack_surface(s);
+    let rgb = pack_surface(s) * light.z;
     return pack_fog(rgb, in.world, camera.position.xyz, camera.sky.rgb, camera.fog.x, camera.fog.y);
 }
 

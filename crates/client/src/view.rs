@@ -404,6 +404,7 @@ impl WorldView {
         };
         self.last_camera = Some(camera);
         let mut cost = PrepareCost::default();
+        self.terrain.set_smooth_light(settings.smooth_light);
         let t0 = Instant::now();
         let visible = if settings.cave_culling {
             self.visibility.clear();
