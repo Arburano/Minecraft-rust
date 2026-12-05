@@ -588,7 +588,12 @@ impl App {
                         gpu.config.format,
                         (gpu.config.width, gpu.config.height),
                     ) {
-                        Ok(r) => graph = Some(r),
+                        Ok(mut r) => {
+                            // GPU time per stage in the F3 overlay, when the
+                            // device has timestamp queries.
+                            r.enable_timestamps(&gpu.device, &gpu.queue);
+                            graph = Some(r);
+                        }
                         Err(e) => error = Some(format!("{}: {e}", pack.name)),
                     }
                 }
@@ -856,15 +861,23 @@ impl App {
         let raw = egui_state.take_egui_input(&window);
         let mut menu_action = MenuAction::None;
         let mut pause_action = PauseAction::None;
+        let stages_line = match &mut self.game {
+            Some(g) if g.debug => g.graph.as_mut().map(|r| stage_times_line(r.stage_times())),
+            _ => None,
+        }
+        .unwrap_or_default();
         let (menu, settings, game) = (&mut self.menu, &self.settings, &self.game);
         let textures_line = &self.textures_line;
         let full = self.egui_ctx.run_ui(raw, |ui| match game {
             None => menu_action = menu.show(ui, settings),
             Some(g) => {
                 let names: Vec<&str> = g.hotbar.iter().map(|h| h.1).collect();
-                let debug = g
-                    .debug
-                    .then(|| format!("{}\n{textures_line}", debug_text(g, &menu.gpu_line)));
+                let debug = g.debug.then(|| {
+                    format!(
+                        "{}\n{textures_line}{stages_line}",
+                        debug_text(g, &menu.gpu_line)
+                    )
+                });
                 let notice = g
                     .notice
                     .as_ref()
@@ -1093,6 +1106,9 @@ impl App {
         gpu.queue
             .submit(extra.into_iter().chain([encoder.finish()]));
         self.cost.submit = submit_start.elapsed();
+        if let Some(g) = self.game.as_mut().and_then(|g| g.graph.as_mut()) {
+            g.after_submit();
+        }
         if let (Some(path), Some(buf)) = (shot, readback) {
             save_frame(gpu, &buf, &path);
             event_loop.exit();
@@ -1635,6 +1651,19 @@ fn load_strings(menu: &mut Menu, mods: &world::ModSet, lang: &str) -> Option<Str
         }
         Err(e) => Some(e),
     }
+}
+
+/// The F3 line with the render graph's GPU time per stage (T1-41), e.g.
+/// `GPU ms: shadow 1.20 · gbuffer_opaque 3.40`; empty without timestamps.
+fn stage_times_line(times: &[render::graph::timing::StageTime]) -> String {
+    if times.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = times
+        .iter()
+        .map(|t| format!("{} {:.2}", t.stage.name(), t.ms))
+        .collect();
+    format!("\nGPU ms: {}", parts.join(" · "))
 }
 
 #[cfg(test)]
