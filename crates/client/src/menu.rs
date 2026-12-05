@@ -1066,7 +1066,7 @@ fn controls_tab(ui: &mut Ui, d: &mut Settings, t: &client::i18n::Strings) {
     ui.add_space(8.0);
     ui.label(RichText::new(t.get("controls.keys")).strong());
     egui::Grid::new("keys").num_columns(2).show(ui, |ui| {
-        for (key, what) in [
+        for key in [
             "move",
             "jump",
             "down",

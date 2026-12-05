@@ -1625,6 +1625,18 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Loads the menu strings for `lang` from `mods` into `menu` (T1-40); on an
+/// error the menu keeps its strings and the error is returned.
+fn load_strings(menu: &mut Menu, mods: &world::ModSet, lang: &str) -> Option<String> {
+    match client::i18n::Strings::load(mods, lang) {
+        Ok(s) => {
+            menu.set_strings(s);
+            None
+        }
+        Err(e) => Some(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ease_zoom, present_mode, vsync_cap, zoom_lod, zoomed_fov};
@@ -1668,17 +1680,5 @@ mod tests {
         assert_eq!(vsync_cap(0, None), 60);
         assert_eq!(vsync_cap(40, Some(144_000)), 40, "a lower user cap stays");
         assert_eq!(vsync_cap(250, Some(60_000)), 60);
-    }
-}
-
-/// Loads the menu strings for `lang` from `mods` into `menu` (T1-40); on an
-/// error the menu keeps its strings and the error is returned.
-fn load_strings(menu: &mut Menu, mods: &world::ModSet, lang: &str) -> Option<String> {
-    match client::i18n::Strings::load(mods, lang) {
-        Ok(s) => {
-            menu.set_strings(s);
-            None
-        }
-        Err(e) => Some(e),
     }
 }
