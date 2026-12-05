@@ -1,0 +1,8 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 3.52s
+     Running unittests src\bin\quad-bench.rs (target\release\deps\quad_bench-450dc7d3ffa07426.exe)
+
+running 1 test
+test tests::gpu_paths_render_identical_nonblank_images ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 1.74s
+

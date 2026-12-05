@@ -4,6 +4,14 @@ The hardware evidence is **complete** (T0-14, 2026-11-19): see
 [summary-2026-11-19.md](summary-2026-11-19.md). Both budget rows in
 `docs/process/performance-budgets.md` are Measured.
 
+The matrix was re-run on the same laptop on 2026-12-05 (same driver versions,
+same defaults) and reproduced every number within ±8 %: see
+[summary-2026-12-05.md](summary-2026-12-05.md). That run also checked the
+in-game render path of the client on the discrete GPU. The adapter order is the
+opposite of the 2026-11-19 probe, because the NVIDIA Control Panel program
+setting "Integrated graphics" was no longer active; re-check the fresh probe
+before trusting any adapter index.
+
 **Owner decision (open question No. 12):** no GTX 1050 is available. The evidence
 is taken on one laptop: Radeon RX Vega 10 as the iGPU and GTX 1660 Ti instead of
 the GTX 1050. 1660 Ti numbers do not verify GTX 1050 targets. The step-by-step

@@ -1,0 +1,13 @@
+stage 1 exit route (Fly): 20 s after a 30 s warm-up
+startup: first menu frame after 3535 ms
+stage 1 exit route: 732 frames over 20 s, GPU: AMD Radeon(TM) RX Vega 10 Graphics (Dx12), path PullingIndexed, no vsync, profile High (16 chunks)
+average FPS 36.5 (target 60)
+1% low FPS 28.0 (target >= 45)
+frame time p50 26.68 ms, p99 35.38 ms, max 35.89 ms
+frames > 33 ms: 55 (target 0)
+process memory peak 318 MiB, average 316 MiB (target <= 1536 MiB; internal budget 1024 MiB)
+route: fly, 113 blocks flown 12 blocks above the ground at ≈ 5.5 blocks/s; 20 memory samples
+spikes attributed: 55
+spike causes (longest phase): acquire 55 (avg 34.2 ms);
+mean phase over spikes, ms: generation 0.69; saved_reads 0.01; relight 0.00; saves 0.00; autosave 0.00; ticks 0.03; ui 0.16; upload_batches 0.14; upload_light 0.10; prepare 1.09; acquire 29.77; encode 0.32; submit 1.06; present 0.30; outside 0.57;
+saved C:/Users/aboba/AppData/Local/Temp/qoder-cli/client-gpu-data\bench\summary-1796496346.txt

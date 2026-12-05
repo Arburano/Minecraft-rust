@@ -1,0 +1,11 @@
+stage 1 exit route (Fly): 20 s after a 30 s warm-up
+startup: first menu frame after 3046 ms
+stage 1 exit route: 4437 frames over 20 s, GPU: NVIDIA GeForce GTX 1660 Ti (Dx12), path PullingIndexed, no vsync, profile High (16 chunks)
+average FPS 221.8 (target 60)
+1% low FPS 118.7 (target >= 45)
+frame time p50 4.48 ms, p99 7.36 ms, max 18.68 ms
+frames > 33 ms: 0 (target 0)
+process memory peak 325 MiB, average 322 MiB (target <= 1536 MiB; internal budget 1024 MiB)
+route: fly, 113 blocks flown 12 blocks above the ground at ≈ 5.5 blocks/s; 20 memory samples
+spikes attributed: 0
+saved C:/Users/aboba/AppData/Local/Temp/qoder-cli/client-gpu-data\bench\summary-1796496282.txt
