@@ -248,9 +248,16 @@ Not supported. A possible later adapter (open question 17) would read the public
 - unit tests: the translucent pass draws into the slot the deferred pass wrote, a post-only pack blends onto the built-in `colortex0`, `depth1` is refused before the translucent stage, blending onto an unwritten or history target is refused;
 - `a_translucent_pass_draws_the_water` (software Vulkan, reference scene, 320×180, `overview`): an opaque red translucent pass covers 884 of 57,600 pixels; an invisible one removes the built-in water (1.53% of pixels change); away from the water both pictures are equal.
 
+**GPU timestamps per stage:**
+
+- Device selection turns `TIMESTAMP_QUERY` on whenever the adapter has it (`render::selection::OPTIONAL_FEATURES`).
+- `GraphRenderer::enable_timestamps` adds a begin and end timestamp to every render pass of the frame (at most 48 passes); `after_submit` starts a non-blocking readback; `stage_times` gives the milliseconds per stage of the last measured frame, summed over the stage's passes (`render::graph::timing`). A frame is measured only while no readback is pending.
+- The client shows them in the F3 overlay (`GPU ms: shadow … · gbuffer_opaque … · final …`) while a version 2 pack is active. Not yet in the shader-pack menu, and no over-budget notice.
+- Test `stages_are_timed_on_the_gpu` (software Vulkan, `sunlit-shadows`, `overview`, 320×180, one run): shadow 8.7, gbuffer_opaque 0.76, deferred 0.78, composite 1.8, final 0.49 ms. Software rasterization numbers, not a budget measurement.
+
 **Still not yet:**
 
-- `setup`;
+- `setup`: the manifest cannot declare lookup textures yet (question for the owner in T1-41);
 - colored shadows;
 - more than 4 varyings, block ids and tags in `PackVertex`;
 - GPU timestamps per stage and the over-budget notice;
