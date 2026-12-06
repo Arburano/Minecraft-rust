@@ -47,6 +47,8 @@ pub struct RenderSettings {
     pub ambient_occlusion: bool,
     /// Distance fog at the edge of the loaded terrain (T1-48: can be off).
     pub fog: bool,
+    /// Translucent (blended, sorted) water; off draws it solid (T1-50).
+    pub translucent_water: bool,
     /// Brightness `0..=1`: lifts dark light levels (T1-48); 0 = unchanged.
     pub brightness: f32,
 }
@@ -64,6 +66,7 @@ impl QualityProfile {
                 smooth_light: false,
                 ambient_occlusion: false,
                 fog: true,
+                translucent_water: true,
                 brightness: 0.0,
             },
             Self::Default => RenderSettings {
@@ -74,6 +77,7 @@ impl QualityProfile {
                 smooth_light: true,
                 ambient_occlusion: true,
                 fog: true,
+                translucent_water: true,
                 brightness: 0.0,
             },
             Self::High => RenderSettings {
@@ -84,6 +88,7 @@ impl QualityProfile {
                 smooth_light: true,
                 ambient_occlusion: true,
                 fog: true,
+                translucent_water: true,
                 brightness: 0.0,
             },
             Self::Ultra => RenderSettings {
@@ -94,6 +99,7 @@ impl QualityProfile {
                 smooth_light: true,
                 ambient_occlusion: true,
                 fog: true,
+                translucent_water: true,
                 brightness: 0.0,
             },
         }

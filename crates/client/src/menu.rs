@@ -704,6 +704,7 @@ impl Menu {
             Opt::SmoothLighting,
             Opt::AmbientOcclusion,
             Opt::Fog,
+            Opt::TranslucentWater,
             Opt::LoadBudget,
             Opt::UploadBudget,
             Opt::WorkerThreads,
@@ -919,6 +920,13 @@ impl Menu {
                 }
             }
             Opt::Fog => check_row(ui, &mut d.fog, t.get("settings.fog"), cost, &t),
+            Opt::TranslucentWater => check_row(
+                ui,
+                &mut d.translucent_water,
+                t.get("settings.translucent_water"),
+                cost,
+                &t,
+            ),
             Opt::LoadBudget => {
                 let v = d.load_budget_ms;
                 slider_row(
@@ -1351,6 +1359,7 @@ enum Opt {
     SmoothLighting,
     AmbientOcclusion,
     Fog,
+    TranslucentWater,
     LoadBudget,
     UploadBudget,
     WorkerThreads,
@@ -1487,6 +1496,13 @@ const ENTRIES: &[Entry] = {
             "settings.name.fog",
             Some("settings.note.fog"),
             Some(Cost::Free),
+        ),
+        entry(
+            Opt::TranslucentWater,
+            Advanced,
+            "settings.name.translucent_water",
+            Some("settings.note.translucent_water"),
+            Some(Cost::Low),
         ),
         entry(
             Opt::LoadBudget,

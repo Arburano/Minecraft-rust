@@ -180,6 +180,10 @@ pub struct TerrainRenderer {
     pipeline: wgpu::RenderPipeline,
     /// Blended pipeline of the translucent layer (T1-41).
     translucent_pipeline: wgpu::RenderPipeline,
+    /// The translucent layer drawn solid (T1-50, translucent water off).
+    solid_water_pipeline: wgpu::RenderPipeline,
+    /// Whether the translucent layer blends (T1-50; on by default).
+    translucent: bool,
     pipeline_layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
     layout0: wgpu::BindGroupLayout,
@@ -426,18 +430,32 @@ fn create_translucent_pipeline(
     color_format: wgpu::TextureFormat,
     source: &str,
 ) -> wgpu::RenderPipeline {
+    create_water_pipeline(device, pipeline_layout, path, color_format, source, true)
+}
+
+/// The translucent layer's pipeline: blended (depth write off) or, with
+/// translucent water off (T1-50), drawn solid (no blending, depth write on,
+/// no sort needed).
+fn create_water_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    path: TerrainPath,
+    color_format: wgpu::TextureFormat,
+    source: &str,
+    blend: bool,
+) -> wgpu::RenderPipeline {
     create_pipeline_with(
         device,
         pipeline_layout,
         path,
         &[Some(wgpu::ColorTargetState {
             format: color_format,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })],
         source,
         "fs_translucent",
-        false,
+        !blend,
     )
 }
 
@@ -714,6 +732,8 @@ impl TerrainRenderer {
         let pipeline = create_pipeline(device, &pipeline_layout, path, color_format, &source);
         let translucent_pipeline =
             create_translucent_pipeline(device, &pipeline_layout, path, color_format, &source);
+        let solid_water_pipeline =
+            create_water_pipeline(device, &pipeline_layout, path, color_format, &source, false);
 
         let index_buf = (path == TerrainPath::PullingIndexed).then(|| {
             let indices: Vec<u32> = (0..INDEX_QUADS)
@@ -732,6 +752,8 @@ impl TerrainRenderer {
             path,
             pipeline,
             translucent_pipeline,
+            solid_water_pipeline,
+            translucent: true,
             pipeline_layout,
             color_format,
             layout0,
@@ -832,6 +854,14 @@ impl TerrainRenderer {
             self.color_format,
             &source,
         );
+        self.solid_water_pipeline = create_water_pipeline(
+            device,
+            &self.pipeline_layout,
+            self.path,
+            self.color_format,
+            &source,
+            false,
+        );
         Ok(())
     }
 
@@ -869,6 +899,19 @@ impl TerrainRenderer {
     /// T1-48; off by default). Works with flat light too.
     pub fn set_ambient_occlusion(&mut self, on: bool) {
         self.ambient_occlusion = on;
+    }
+
+    /// Translucent water on or off (T1-50; on by default). Off draws the
+    /// translucent layer solid, without blending and without the back to
+    /// front sort (cheaper on weak GPUs; water is not see-through).
+    pub fn set_translucent(&mut self, on: bool) {
+        self.translucent = on;
+    }
+
+    /// Whether the translucent layer blends (see [`Self::set_translucent`]).
+    #[must_use]
+    pub fn translucent(&self) -> bool {
+        self.translucent
     }
 
     /// Brightness, `0..=1` (T1-48): lifts dark light levels towards full;
@@ -1378,7 +1421,17 @@ impl TerrainRenderer {
                 self.translucent_sort.push((d2, b.slot, t));
             }
         }
-        back_to_front(&mut self.translucent_sort, &mut self.translucent_draws);
+        if self.translucent {
+            back_to_front(&mut self.translucent_sort, &mut self.translucent_draws);
+        } else {
+            // Solid water needs no order (T1-50).
+            self.translucent_draws.clear();
+            self.translucent_draws.extend(
+                self.translucent_sort
+                    .drain(..)
+                    .map(|(_, slot, r)| (slot, r)),
+            );
+        }
         for (_, r) in &self.draws {
             stats.quads_drawn += r.end - r.start;
         }
@@ -1400,12 +1453,12 @@ impl TerrainRenderer {
     /// with the blended pipeline. Call after [`Self::render`] in the same
     /// pass or a later one that loads its color and depth.
     pub fn render_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_list(
-            pass,
-            &self.translucent_pipeline,
-            &self.bind0,
-            &self.translucent_draws,
-        );
+        let pipeline = if self.translucent {
+            &self.translucent_pipeline
+        } else {
+            &self.solid_water_pipeline
+        };
+        self.draw_list(pass, pipeline, &self.bind0, &self.translucent_draws);
     }
 
     /// Records the translucent draws of the last `prepare` with another

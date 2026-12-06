@@ -38,6 +38,8 @@ pub struct Settings {
     pub ambient_occlusion: Option<bool>,
     /// Distance fog at the edge of the loaded terrain (T1-48).
     pub fog: bool,
+    /// See-through, blended water (T1-50); off draws it solid (cheaper).
+    pub translucent_water: bool,
     /// Brightness `0..=1` (T1-48): lifts dark places; 0 = the plain light curve.
     pub brightness: f32,
     /// Borderless fullscreen (T1-48; F11 toggles it too).
@@ -133,6 +135,7 @@ impl Default for Settings {
             smooth_lighting: None,
             ambient_occlusion: None,
             fog: true,
+            translucent_water: true,
             brightness: 0.0,
             fullscreen: false,
             gui_scale: 1.0,
@@ -191,6 +194,7 @@ impl Settings {
             rs.ambient_occlusion = on;
         }
         rs.fog = self.fog;
+        rs.translucent_water = self.translucent_water;
         rs.brightness = self.brightness.clamp(0.0, 1.0);
         rs
     }
@@ -214,6 +218,7 @@ impl Settings {
             smooth_lighting: draft.smooth_lighting,
             ambient_occlusion: draft.ambient_occlusion,
             fog: draft.fog,
+            translucent_water: draft.translucent_water,
             brightness: draft.brightness,
             fullscreen: draft.fullscreen,
             gui_scale: draft.gui_scale,
@@ -344,6 +349,7 @@ impl GraphicsPreset {
             smooth_lighting: None,
             ambient_occlusion: None,
             fog: true,
+            translucent_water: self != Self::WeakPc,
             load_budget_ms,
             upload_budget_mib,
             ..settings.clone()

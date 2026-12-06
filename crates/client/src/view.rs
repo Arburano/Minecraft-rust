@@ -414,6 +414,7 @@ impl WorldView {
         self.terrain.set_smooth_light(settings.smooth_light);
         self.terrain
             .set_ambient_occlusion(settings.ambient_occlusion);
+        self.terrain.set_translucent(settings.translucent_water);
         self.terrain.set_brightness(settings.brightness);
         let t0 = Instant::now();
         let visible = if settings.cave_culling {

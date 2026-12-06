@@ -1501,3 +1501,35 @@ fn stages_are_timed_on_the_gpu() {
     assert!(times.iter().all(|t| t.ms.is_finite() && t.ms >= 0.0));
     assert!(times.iter().map(|t| t.ms).sum::<f32>() > 0.0);
 }
+
+/// Translucent water off (T1-50) draws the water solid: some pixels change
+/// where water is in view, and back on gives the golden look again.
+#[test]
+fn solid_water_changes_only_the_water() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let mut r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    assert!(r.translucent(), "translucent water is on by default");
+    let mut changed = 0;
+    for (name, eye, dir) in cameras() {
+        let blended = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_translucent(false);
+        let solid = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_translucent(true);
+        let again = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        let (d, _) = compare(&blended, &solid);
+        println!(
+            "{name}: solid water changes {:.2}% of the pixels",
+            d.share() * 100.0
+        );
+        if d.share() > 0.0 {
+            changed += 1;
+        }
+        let (back, _) = compare(&blended, &again);
+        assert!(back.share() == 0.0, "{name}: back on is not the same look");
+    }
+    assert!(changed > 0, "no camera sees the water change");
+}
