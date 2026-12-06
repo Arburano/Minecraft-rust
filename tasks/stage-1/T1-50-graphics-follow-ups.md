@@ -1,6 +1,6 @@
 # T1-50. Graphics follow-ups from T1-48
 
-- **Status:** in-progress (parts 1 and 2 done 2026-12-06, cloud autopilot; part 3 open)
+- **Status:** done (2026-12-06, cloud autopilot; laptop checks listed under "Exit checks")
 - **Depends on:** T1-48
 - **Owner:** agent (cloud autopilot)
 
@@ -20,10 +20,10 @@ Three follow-ups found in T1-48, one commit each:
   - Setting `upload_budget_mib` (0–16 MiB, 0 = no limit, default 4, Weak PC 1), "Chunk uploads per frame" on the Advanced graphics page (low cost), English and Ukrainian strings.
   - `load_rate` prints the GPU bytes per frame and the `render_updates` time; `UPLOAD_MIB=x` sets the budget.
 - **Part 2 (done):** `TerrainRenderer::set_translucent(bool)`: off draws the translucent layer with `fs_translucent` through a pipeline without blending and with depth write, unsorted. `RenderSettings::translucent_water`, setting `translucent_water` (Weak PC off), "Translucent water" on the Advanced page (low cost). Shader packs' own translucent passes (render graphs) are not affected.
-- **Part 3 (open):** texture filtering.
+- **Part 3 (done):** `TerrainRenderer::set_mipmaps(device, bool)` and `mipmaps()`: off rebuilds the block sampler with `lod_max_clamp = 0` (only the full-size level is read), on is today's linear mip blend; the sampler and bind group 0 are rebuilt only on a change and the shadow cascades' bindings are dropped to be rebuilt. `RenderSettings::mipmaps` (set by the profiles) is now used; setting `texture_filtering: Option<bool>` (`None` = the profile's: off on Low and Weak PC); "Texture filtering" on the Advanced page (low cost), English and Ukrainian strings. Default look unchanged (golden images kept).
 
 ## Exit checks
 
-- Unit tests `budget_uploads_nearest_first_and_carries_the_rest`, `nearest_batch_goes_over_the_budget_and_removals_always_go`; render test `solid_water_changes_only_the_water` (skipped without a GPU adapter; it skipped on the cloud VM, so it still needs a run on a machine with Vulkan or lavapipe).
+- Unit tests `budget_uploads_nearest_first_and_carries_the_rest`, `nearest_batch_goes_over_the_budget_and_removals_always_go`; render tests `solid_water_changes_only_the_water` and `low_profile_turns_texture_filtering_off`, plus the golden images, on lavapipe; unit test `presets_set_quality_and_custom_is_detected` covers `texture_filtering`.
 - Measurements in `docs/process/performance-budgets.md` (VM).
-- Laptop: frame-time spikes with the budget at 0 (no limit) and at 4 MiB while flying over new terrain; look of solid water.
+- Laptop: frame-time spikes with the budget at 0 (no limit) and at 4 MiB while flying over new terrain; look of solid water; distant ground with texture filtering off (shimmer) and on.
