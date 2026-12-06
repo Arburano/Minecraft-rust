@@ -1,0 +1,29 @@
+# T1-52. Measurements: graphics option costs and world-map access
+
+- **Status:** in-progress (cloud autopilot)
+- **Depends on:** T1-50
+- **Owner:** agent (cloud autopilot); laptop run for part 1
+
+## Goal
+
+1. **Frame cost per graphics option.** The T1-48 / T1-50 cost labels are judgments. Add a `client` example or bench mode that renders the bench route with each Advanced-graphics option on and off and prints the CPU frame time and the GPU timestamp ms per option. Run it on lavapipe (VM numbers, marked as such) and put the table in `docs/process/performance-budgets.md`. Change a cost label only where the numbers clearly contradict it. The laptop run is an owner check.
+2. **Faster world-map `get_block` / `set_block`.** Target: within 2× of direct section `get` / `set` (performance-budgets "World map get/set"). Use a per-caller column cache or a batch API, benchmarked before and after.
+
+## Findings so far
+
+- **Baseline** (cloud VM, Intel Xeon 2.3 GHz, 4 vCPU, `cargo bench -p world --bench map -- world_map`, 3 runs, 4,096 random cells over 64 columns; VM numbers):
+  - `section_get_4096` 7.9–8.5 µs, `map_get_4096` 24.7–27.9 µs: **≈ 3.0–3.3×** (target 2×);
+  - `section_set_4096` 74–87 µs, `map_set_4096` 153–178 µs: **≈ 2.0×** (already about at the target on this VM; T1-01 measured 2.4×).
+- **Tried and reverted:** shift / mask arithmetic in `Column::get`, `WorldMap::get_block` and an unsigned-compare `WorldBounds::section_index`: map get 24.5–27.1 µs (3 runs), no change beyond VM noise. LLVM already turns the euclidean div / rem by 16 into shifts. The gap is memory, not arithmetic.
+- **Where the time goes:** the map path has one more dependent load than the direct path. The chain is `slots[i]` (the `Loaded` with the column's pos check), then `Column::sections` (`Box<[Section]>`), then the section's `Arc<SectionBlocks>`, then the palette and data. The bench's direct path indexes one flat `Vec<Section>`. The cells are random over 64 columns, so a per-caller column cache does not help this bench, and a batch API cannot remove dependent loads either.
+
+## Options for part 2 (next step)
+
+- (a) **Cursor API for real callers** (`WorldMap::reader()` keeping the last column and section): helps coherent access (mesh gather, light, physics), not random cells. Add a coherent bench case (for example a 16³ walk) and measure there. It does not move the random-cell ratio.
+- (b) **Flat section table** in `WorldMap`: `Box<[SectionRef]>` indexed by `slot * section_count + s` beside the slots. This removes the `Column::sections` hop for random cells but changes the map storage, and every `insert_column` / `remove_column` and copy-on-write `set` must keep the table in sync.
+- If neither reaches 2× for random cells, record the best result and ask the owner to accept the deviation (the owner already kept the target with "optimize later where possible", 2026-11-22).
+
+## Exit checks
+
+- Part 1: the option table (lavapipe, VM) in `performance-budgets.md`; laptop run as an owner check.
+- Part 2: `world_map` bench before / after (3 runs each, VM marked), `world` tests pass, the performance-budgets row updated.

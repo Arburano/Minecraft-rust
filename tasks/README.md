@@ -99,7 +99,8 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-49](stage-1/T1-49-hud.md) | HUD: hotbar with block icons, block names, debug screen, F1 | T1-38, T1-40 | agent (cloud) | done (owner: look check) |
 | [T1-36](stage-1/T1-36-smooth-light-and-ao.md) | Smooth light and ambient occlusion in the fragment shader | T1-35 | agent (cloud) | done (owner: look and GPU cost) |
 | [T1-48](stage-1/T1-48-graphics-settings.md) | Graphics settings for weak PCs: presets, simple and advanced pages, search, HUD scale | T1-36, T1-49 | agent (cloud) | done (owner: look check) |
-| [T1-50](stage-1/T1-50-graphics-follow-ups.md) | Graphics follow-ups: GPU upload budget, translucent water switch, texture filtering | T1-48 | agent (cloud autopilot) | done |
+| [T1-50](stage-1/T1-50-graphics-follow-ups.md) | Graphics follow-ups: GPU upload budget, translucent water switch, texture filtering | T1-48 | agent (cloud autopilot) | done (owner: laptop checks) |
+| [T1-52](stage-1/T1-52-measurements.md) | Measurements: frame cost per graphics option; faster world-map `get_block` / `set_block` | T1-50 | agent (cloud autopilot) + laptop | in-progress |
 
 ### Stage 1: order and parallel work
 
