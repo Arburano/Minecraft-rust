@@ -188,6 +188,8 @@ pub struct TerrainRenderer {
     color_format: wgpu::TextureFormat,
     layout0: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Whether `sampler` blends mip levels (T1-50; on by default).
+    mipmaps: bool,
     atlas_view: wgpu::TextureView,
     index_view: wgpu::TextureView,
     pack_buf: wgpu::Buffer,
@@ -348,6 +350,26 @@ fn create_block_textures(
         view(&block_tex, wgpu::TextureViewDimension::D2Array),
         view(&layers_tex, wgpu::TextureViewDimension::D2),
     )
+}
+
+/// The block texture sampler: nearest texels; `mipmaps` blends the mip
+/// levels by distance (less shimmer far away), off reads only the full-size
+/// level (T1-50 texture filtering: sharper and a little cheaper far away).
+fn create_block_sampler(device: &wgpu::Device, mipmaps: bool) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(if mipmaps {
+            "block sampler"
+        } else {
+            "block sampler (no mipmaps)"
+        }),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        lod_max_clamp: if mipmaps { 32.0 } else { 0.0 },
+        ..Default::default()
+    })
 }
 
 /// Bind group 0: buffers (camera, batch origins, pack params), the sampler,
@@ -564,15 +586,7 @@ impl TerrainRenderer {
         });
 
         let (block_view, layers_view) = create_block_textures(device, queue, textures, layer_table);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("block sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = create_block_sampler(device, true);
         let pack_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shader pack params"),
             // v1: 8 options and the time (48 bytes); v2 adds 24 options.
@@ -758,6 +772,7 @@ impl TerrainRenderer {
             color_format,
             layout0,
             sampler,
+            mipmaps: true,
             atlas_view,
             index_view,
             pack_buf,
@@ -912,6 +927,38 @@ impl TerrainRenderer {
     #[must_use]
     pub fn translucent(&self) -> bool {
         self.translucent
+    }
+
+    /// Texture filtering on or off (T1-50; on by default): on blends the
+    /// block textures' mip levels by distance, off always reads the
+    /// full-size level. Rebuilds the sampler and its bindings only when the
+    /// value changes.
+    pub fn set_mipmaps(&mut self, device: &wgpu::Device, on: bool) {
+        if on == self.mipmaps {
+            return;
+        }
+        self.mipmaps = on;
+        self.sampler = create_block_sampler(device, on);
+        self.bind0 = make_bind0(
+            device,
+            &self.layout0,
+            [&self.camera_buf, &self.batch_buf, &self.pack_buf],
+            &self.sampler,
+            [
+                &self.block_view,
+                &self.layers_view,
+                &self.atlas_view,
+                &self.index_view,
+            ],
+        );
+        // Rebuilt with the new sampler on the next `prepare_shadows`.
+        self.shadows.clear();
+    }
+
+    /// Whether the block textures blend mip levels (see [`Self::set_mipmaps`]).
+    #[must_use]
+    pub fn mipmaps(&self) -> bool {
+        self.mipmaps
     }
 
     /// Brightness, `0..=1` (T1-48): lifts dark light levels towards full;

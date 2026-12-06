@@ -705,6 +705,7 @@ impl Menu {
             Opt::AmbientOcclusion,
             Opt::Fog,
             Opt::TranslucentWater,
+            Opt::TextureFiltering,
             Opt::LoadBudget,
             Opt::UploadBudget,
             Opt::WorkerThreads,
@@ -920,6 +921,14 @@ impl Menu {
                 }
             }
             Opt::Fog => check_row(ui, &mut d.fog, t.get("settings.fog"), cost, &t),
+            Opt::TextureFiltering => {
+                let mut on = d.render().mipmaps;
+                let before = on;
+                check_row(ui, &mut on, t.get("settings.texture_filtering"), cost, &t);
+                if on != before {
+                    d.texture_filtering = Some(on);
+                }
+            }
             Opt::TranslucentWater => check_row(
                 ui,
                 &mut d.translucent_water,
@@ -1360,6 +1369,7 @@ enum Opt {
     AmbientOcclusion,
     Fog,
     TranslucentWater,
+    TextureFiltering,
     LoadBudget,
     UploadBudget,
     WorkerThreads,
@@ -1502,6 +1512,13 @@ const ENTRIES: &[Entry] = {
             Advanced,
             "settings.name.translucent_water",
             Some("settings.note.translucent_water"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::TextureFiltering,
+            Advanced,
+            "settings.name.texture_filtering",
+            Some("settings.note.texture_filtering"),
             Some(Cost::Low),
         ),
         entry(

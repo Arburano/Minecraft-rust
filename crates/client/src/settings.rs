@@ -36,6 +36,9 @@ pub struct Settings {
     pub smooth_lighting: Option<bool>,
     /// Ambient occlusion (T1-48); `None` = the quality profile's (off on Low).
     pub ambient_occlusion: Option<bool>,
+    /// Texture filtering: mip levels blended by distance (T1-50); `None` =
+    /// the quality profile's (off on Low).
+    pub texture_filtering: Option<bool>,
     /// Distance fog at the edge of the loaded terrain (T1-48).
     pub fog: bool,
     /// See-through, blended water (T1-50); off draws it solid (cheaper).
@@ -134,6 +137,7 @@ impl Default for Settings {
             show_fps: false,
             smooth_lighting: None,
             ambient_occlusion: None,
+            texture_filtering: None,
             fog: true,
             translucent_water: true,
             brightness: 0.0,
@@ -193,6 +197,9 @@ impl Settings {
         if let Some(on) = self.ambient_occlusion {
             rs.ambient_occlusion = on;
         }
+        if let Some(on) = self.texture_filtering {
+            rs.mipmaps = on;
+        }
         rs.fog = self.fog;
         rs.translucent_water = self.translucent_water;
         rs.brightness = self.brightness.clamp(0.0, 1.0);
@@ -217,6 +224,7 @@ impl Settings {
             show_fps: draft.show_fps,
             smooth_lighting: draft.smooth_lighting,
             ambient_occlusion: draft.ambient_occlusion,
+            texture_filtering: draft.texture_filtering,
             fog: draft.fog,
             translucent_water: draft.translucent_water,
             brightness: draft.brightness,
@@ -348,6 +356,7 @@ impl GraphicsPreset {
             far_view,
             smooth_lighting: None,
             ambient_occlusion: None,
+            texture_filtering: None,
             fog: true,
             translucent_water: self != Self::WeakPc,
             load_budget_ms,
@@ -433,6 +442,7 @@ mod tests {
         // Weak PC: everything optional off.
         let weak = GraphicsPreset::WeakPc.apply(&Settings::default()).render();
         assert!(!weak.smooth_light && !weak.ambient_occlusion);
+        assert!(!weak.mipmaps, "Weak PC: no texture filtering");
         assert_eq!(weak.render_distance, MIN_RENDER_DISTANCE);
         assert_eq!(
             GraphicsPreset::WeakPc.apply(&Settings::default()).far_view,
@@ -445,6 +455,10 @@ mod tests {
         s.ambient_occlusion = Some(false);
         assert_eq!(s.preset(), None);
         assert!(!s.render().ambient_occlusion && s.render().smooth_light);
+        // Texture filtering follows the profile until changed (T1-50).
+        assert!(s.render().mipmaps);
+        s.texture_filtering = Some(false);
+        assert!(!s.render().mipmaps);
         // Fog and brightness reach the render settings.
         s.fog = false;
         s.brightness = 3.0;

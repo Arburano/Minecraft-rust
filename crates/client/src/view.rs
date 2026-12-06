@@ -200,6 +200,11 @@ impl WorldView {
         );
     }
 
+    /// Texture filtering (mip levels) on or off (T1-50); cheap when unchanged.
+    pub fn set_mipmaps(&mut self, device: &wgpu::Device, on: bool) {
+        self.terrain.set_mipmaps(device, on);
+    }
+
     /// Uses a shader pack's terrain hooks (`None` = built-in); errors leave
     /// the current look in place.
     pub fn set_shader(&mut self, device: &wgpu::Device, shade: Option<&str>) -> Result<(), String> {

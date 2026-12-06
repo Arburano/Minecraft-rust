@@ -1022,6 +1022,7 @@ impl App {
             let mut rs = self.settings.render();
             // What the session loads (a server may allow less).
             rs.render_distance = game.session.render_distance().max(1) as u32;
+            game.view.set_mipmaps(&gpu.device, rs.mipmaps);
             game.view.prepare(
                 &gpu.queue,
                 &game.session,

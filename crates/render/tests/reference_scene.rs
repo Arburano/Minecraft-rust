@@ -1533,3 +1533,41 @@ fn solid_water_changes_only_the_water() {
     }
     assert!(changed > 0, "no camera sees the water change");
 }
+
+/// Texture filtering (T1-50): the Low profile turns the mip levels off, the
+/// renderer swaps its sampler, and back on gives the same look again.
+#[test]
+fn low_profile_turns_texture_filtering_off() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    assert!(
+        !render::terrain::profiles::QualityProfile::Low
+            .settings()
+            .mipmaps
+    );
+    assert!(
+        render::terrain::profiles::QualityProfile::Default
+            .settings()
+            .mipmaps
+    );
+    let scene = prepare_scene();
+    let t = target(&device);
+    let mut r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    assert!(r.mipmaps(), "texture filtering is on by default");
+    for (name, eye, dir) in cameras() {
+        let filtered = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_mipmaps(&device, false);
+        assert!(!r.mipmaps());
+        let sharp = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_mipmaps(&device, true);
+        let again = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        let (d, _) = compare(&filtered, &sharp);
+        println!(
+            "{name}: no mipmaps changes {:.2}% of the pixels",
+            d.share() * 100.0
+        );
+        let (back, _) = compare(&filtered, &again);
+        assert!(back.share() == 0.0, "{name}: back on is not the same look");
+    }
+}
