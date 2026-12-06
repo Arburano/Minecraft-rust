@@ -247,7 +247,14 @@ pub struct Session {
     unloaded: Vec<Column>,
     /// Columns unloaded since the last `render_updates` (their GPU light goes).
     gone: Vec<ColumnPos>,
-    light_changed: Vec<SectionPos>,
+    /// Sections whose new light is not uploaded yet (T1-50: carried over
+    /// when the upload budget runs out).
+    light_pending: HashSet<SectionPos>,
+    /// Scratch: pending light sections nearest first.
+    light_order: Vec<SectionPos>,
+    /// GPU upload bytes per [`Self::render_updates`] call (T1-50; `None`
+    /// = everything at once).
+    upload_budget: Option<usize>,
     last_save: Instant,
     config: SessionConfig,
     cost: UpdateCost,
@@ -455,7 +462,9 @@ impl Session {
             dirty: Vec::new(),
             unloaded: Vec::new(),
             gone: Vec::new(),
-            light_changed: Vec::new(),
+            light_pending: HashSet::new(),
+            light_order: Vec::new(),
+            upload_budget: None,
             last_save: Instant::now(),
             config,
             cost: UpdateCost::default(),
@@ -981,6 +990,19 @@ impl Session {
             .set_tick_budget(Duration::from_secs_f32(ms.clamp(0.5, 8.0) / 1000.0));
     }
 
+    /// GPU upload bytes per [`Self::render_updates`] call (T1-50): light
+    /// and mesh batches nearest the player go first, the rest wait for the
+    /// next frame. `None` uploads everything at once.
+    pub fn set_upload_budget(&mut self, bytes: Option<usize>) {
+        self.upload_budget = bytes;
+    }
+
+    /// Mesh batches and light sections waiting for upload (T1-50).
+    #[must_use]
+    pub fn pending_uploads(&self) -> (usize, usize) {
+        (self.sync.pending(), self.light_pending.len())
+    }
+
     /// The far view distance in chunks (T1-28; 0 turns it off). Headless
     /// sessions never show it.
     pub fn set_far_view(&mut self, chunks: u32) {
@@ -1384,15 +1406,41 @@ impl Session {
                 });
             }
         }
-        self.sync.collect(&mut self.loader);
-        self.sync.upload(&mut batch);
-        self.light_changed.clear();
-        self.light.take_changed(&mut self.light_changed);
-        for &sp in &self.light_changed {
-            if let Some(l) = self.light.get(sp) {
-                section_light(sp, l);
+        // T1-50: within the upload budget, nearest first: light before
+        // meshes (a mesh drawn before its light shows the wrong light).
+        let mut budget = self.upload_budget.unwrap_or(usize::MAX);
+        let p = self.body.pos;
+        let near_section = IVec3::new(
+            (p.x / 16.0).floor() as i32,
+            (p.y / 16.0).floor() as i32,
+            (p.z / 16.0).floor() as i32,
+        );
+        self.light_order.clear();
+        self.light.take_changed(&mut self.light_order);
+        self.light_pending.extend(self.light_order.drain(..));
+        self.light_order.extend(self.light_pending.iter().copied());
+        self.light_order.sort_unstable_by_key(|sp| {
+            let d = IVec3::new(sp.x, sp.y, sp.z) - near_section;
+            (d.length_squared(), sp.x, sp.y, sp.z)
+        });
+        let mut first = true;
+        for &sp in &self.light_order {
+            let Some(l) = self.light.get(sp) else {
+                self.light_pending.remove(&sp); // its column unloaded
+                continue;
+            };
+            let bytes = light_upload_bytes(l);
+            if !first && bytes > budget {
+                continue; // uniform sections (no bytes) still go
             }
+            first = false;
+            budget = budget.saturating_sub(bytes);
+            section_light(sp, l);
+            self.light_pending.remove(&sp);
         }
+        self.sync.collect(&mut self.loader);
+        let near_batch = near_section.div_euclid(IVec3::splat(4));
+        self.sync.upload_within(&mut budget, near_batch, &mut batch);
     }
 
     /// Writes edited columns that are still loaded and `world.toml`.
@@ -1533,5 +1581,14 @@ impl ModData {
             gravity_scales,
             swim,
         })
+    }
+}
+
+/// GPU bytes one section's light takes to upload (T1-50): a brick of
+/// 16³ texels, or next to nothing when the section is uniform.
+fn light_upload_bytes(l: &SectionLight) -> usize {
+    match (&l.block, &l.sky) {
+        (light::Nibbles::Single(_), light::Nibbles::Single(_)) => 0,
+        _ => 4096,
     }
 }

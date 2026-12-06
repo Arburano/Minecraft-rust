@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use auth::Identity;
 use client::packs::{self, ShaderPack};
 use client::settings::{
-    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, Settings, default_threads,
+    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, Settings, UPLOAD_BUDGET_MIB,
+    default_threads,
 };
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
@@ -704,6 +705,7 @@ impl Menu {
             Opt::AmbientOcclusion,
             Opt::Fog,
             Opt::LoadBudget,
+            Opt::UploadBudget,
             Opt::WorkerThreads,
         ] {
             self.option(ui, opt);
@@ -926,6 +928,25 @@ impl Menu {
                     &t,
                     egui::Slider::new(&mut d.load_budget_ms, LOAD_BUDGET_MS.0..=LOAD_BUDGET_MS.1)
                         .step_by(0.5),
+                );
+            }
+            Opt::UploadBudget => {
+                let v = d.upload_budget_mib;
+                let label = if v > 0.0 {
+                    t.fmt("settings.upload_budget", &[&format!("{v:.1}")])
+                } else {
+                    t.get("settings.upload_budget_off").to_owned()
+                };
+                slider_row(
+                    ui,
+                    &label,
+                    cost,
+                    &t,
+                    egui::Slider::new(
+                        &mut d.upload_budget_mib,
+                        UPLOAD_BUDGET_MIB.0..=UPLOAD_BUDGET_MIB.1,
+                    )
+                    .step_by(0.5),
                 );
             }
             Opt::WorkerThreads => {
@@ -1331,6 +1352,7 @@ enum Opt {
     AmbientOcclusion,
     Fog,
     LoadBudget,
+    UploadBudget,
     WorkerThreads,
     Backend,
     Gpu,
@@ -1471,6 +1493,13 @@ const ENTRIES: &[Entry] = {
             Advanced,
             "settings.name.load_budget",
             Some("settings.note.load_budget"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::UploadBudget,
+            Advanced,
+            "settings.name.upload_budget",
+            Some("settings.note.upload_budget"),
             Some(Cost::Low),
         ),
         entry(

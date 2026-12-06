@@ -218,7 +218,12 @@ pub struct BatchSync {
     dirty: HashSet<IVec3>,
     changed: Vec<MeshChunkPos>,
     packed: PackedBatch,
+    /// Scratch: dirty batches nearest first (kept so it does not allocate).
+    order: Vec<IVec3>,
 }
+
+/// Bytes one quad takes on the GPU (the 8-byte packed quad).
+pub const QUAD_BYTES: usize = 8;
 
 /// The render batch holding a mesh chunk (units of 64 blocks).
 #[must_use]
@@ -259,16 +264,103 @@ impl BatchSync {
 
     /// Packs every changed batch and hands it to `upload` (an empty packed
     /// batch means "remove"); empty batches are forgotten afterwards.
-    pub fn upload(&mut self, mut upload: impl FnMut(IVec3, &PackedBatch)) {
-        for b in self.dirty.drain() {
+    pub fn upload(&mut self, upload: impl FnMut(IVec3, &PackedBatch)) {
+        let mut unlimited = usize::MAX;
+        self.upload_within(&mut unlimited, IVec3::ZERO, upload);
+    }
+
+    /// Like [`Self::upload`], but nearest to the batch position `near`
+    /// first and only while `budget` (bytes, [`QUAD_BYTES`] per quad) lasts
+    /// (T1-50); the rest stay dirty for the next call. Removals cost
+    /// nothing and always go; the nearest batch with geometry always goes,
+    /// even over the budget, so loading never stalls. `budget` is reduced
+    /// by what was uploaded (saturating at 0).
+    pub fn upload_within(
+        &mut self,
+        budget: &mut usize,
+        near: IVec3,
+        mut upload: impl FnMut(IVec3, &PackedBatch),
+    ) {
+        if self.dirty.is_empty() {
+            return;
+        }
+        self.order.clear();
+        self.order.extend(self.dirty.iter().copied());
+        self.order
+            .sort_unstable_by_key(|b| ((*b - near).length_squared(), b.x, b.y, b.z));
+        let mut first = true;
+        for &b in &self.order {
             let Some(batch) = self.batches.get(&b) else {
+                self.dirty.remove(&b);
                 continue;
             };
+            if !batch.is_empty() {
+                let bytes = batch.len() * QUAD_BYTES;
+                if !first && bytes > *budget {
+                    continue; // only removals from here on
+                }
+                first = false;
+                *budget = budget.saturating_sub(bytes);
+            }
             batch.pack_into(&mut self.packed);
             upload(b, &self.packed);
+            self.dirty.remove(&b);
             if batch.is_empty() {
                 self.batches.remove(&b);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mesh::Quad;
+
+    /// A batch with `n` quads at batch position `b`.
+    fn put(sync: &mut BatchSync, b: IVec3, n: usize) {
+        let mut chunk = MeshChunkQuads::default();
+        chunk.quads[0] = (0..n).map(|i| Quad::pack(1, 2, 3, 1, 1, i)).collect();
+        sync.batches.entry(b).or_default().set_chunk(0, &chunk);
+        sync.dirty.insert(b);
+    }
+
+    #[test]
+    fn budget_uploads_nearest_first_and_carries_the_rest() {
+        let mut sync = BatchSync::new();
+        let far = IVec3::new(5, 0, 0);
+        let near = IVec3::new(1, 0, 0);
+        let mid = IVec3::new(0, 0, 3);
+        put(&mut sync, far, 100);
+        put(&mut sync, near, 100);
+        put(&mut sync, mid, 100);
+        // Room for two batches.
+        let mut budget = 200 * QUAD_BYTES;
+        let mut got = Vec::new();
+        sync.upload_within(&mut budget, IVec3::ZERO, |b, p| got.push((b, p.len())));
+        assert_eq!(got, vec![(near, 100), (mid, 100)]);
+        assert_eq!(budget, 0);
+        assert_eq!(sync.pending(), 1);
+        got.clear();
+        sync.upload(|b, p| got.push((b, p.len())));
+        assert_eq!(got, vec![(far, 100)]);
+        assert_eq!(sync.pending(), 0);
+    }
+
+    #[test]
+    fn nearest_batch_goes_over_the_budget_and_removals_always_go() {
+        let mut sync = BatchSync::new();
+        put(&mut sync, IVec3::ZERO, 1000);
+        put(&mut sync, IVec3::new(1, 0, 0), 10);
+        // A batch emptied (its chunks unloaded): a removal, far away.
+        let gone = IVec3::new(9, 9, 9);
+        sync.batches.insert(gone, RenderBatch::default());
+        sync.dirty.insert(gone);
+        let mut budget = 1;
+        let mut got = Vec::new();
+        sync.upload_within(&mut budget, IVec3::ZERO, |b, p| got.push((b, p.len())));
+        assert_eq!(got, vec![(IVec3::ZERO, 1000), (gone, 0)]);
+        assert_eq!(sync.pending(), 1);
+        assert!(!sync.batches.contains_key(&gone));
     }
 }

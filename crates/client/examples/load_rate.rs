@@ -10,7 +10,10 @@
 //!
 //! `cargo run --release -p client --example load_rate -- [radius] [threads] [build] [fly speed]`
 //! (`FPS=n` sets the simulated frame rate, default 60: the loader works a
-//! budget per frame, so loading follows the frame rate.)
+//! budget per frame, so loading follows the frame rate. `UPLOAD_MIB=x` sets
+//! the GPU upload budget per frame (T1-50; 0 or unset = unlimited); the
+//! bytes handed to the GPU per frame and the `render_updates` time are
+//! printed at the end.)
 
 use std::time::{Duration, Instant};
 
@@ -36,6 +39,7 @@ fn main() {
     let threads = config.threads;
     let start = Instant::now();
     let mut s = Session::open(&dir, config).expect("open");
+    let mut up = Uploads::new(&mut s);
     let want = ((2 * radius + 1) * (2 * radius + 1)) as usize;
     println!("{build}, radius {radius} ({want} columns), {threads} worker threads per pool");
     let mut next = Instant::now() + Duration::from_secs(1);
@@ -56,7 +60,7 @@ fn main() {
         submit_total += c.submit;
         submit_max = submit_max.max(c.longest_submit);
         ticks += 1;
-        s.render_updates(|_| {}, |_, _| {}, |_, _| {});
+        up.frame(&mut s);
         let p = s.player().pos;
         let center = ColumnPos {
             x: (p.x / 16.0).floor() as i32,
@@ -89,7 +93,7 @@ fn main() {
         std::thread::sleep(frame_time().saturating_sub(f.elapsed()));
     }
     if let (Some(_), Some(speed)) = (done, fly) {
-        fly_phase(&mut s, radius, speed);
+        fly_phase(&mut s, &mut up, radius, speed);
     }
     match done {
         Some(t) => println!(
@@ -113,8 +117,72 @@ fn main() {
         ms(by_kind[3]),
         ms(update_max)
     );
+    up.report(&s);
     let _ = s.close();
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// GPU upload per frame (T1-50): bytes the renderer would write (8 per
+/// quad, 4096 per non-uniform light section) and `render_updates` time.
+struct Uploads {
+    bytes: Vec<usize>,
+    times: Vec<Duration>,
+}
+
+impl Uploads {
+    fn new(s: &mut Session) -> Self {
+        let mib: f64 = std::env::var("UPLOAD_MIB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        let budget = (mib > 0.0).then(|| (mib * f64::from(1u32 << 20)) as usize);
+        s.set_upload_budget(budget);
+        println!("upload budget per frame: {budget:?} bytes");
+        Self {
+            bytes: Vec::new(),
+            times: Vec::new(),
+        }
+    }
+
+    fn frame(&mut self, s: &mut Session) {
+        let bytes = std::cell::Cell::new(0);
+        let t = Instant::now();
+        s.render_updates(
+            |_| {},
+            |_, b| bytes.set(bytes.get() + b.len() * client::edit::QUAD_BYTES),
+            |_, l| {
+                if !matches!(
+                    (&l.block, &l.sky),
+                    (light::Nibbles::Single(_), light::Nibbles::Single(_))
+                ) {
+                    bytes.set(bytes.get() + 4096);
+                }
+            },
+        );
+        self.times.push(t.elapsed());
+        self.bytes.push(bytes.get());
+    }
+
+    fn report(&self, s: &Session) {
+        let mut b = self.bytes.clone();
+        b.sort_unstable();
+        let mut t = self.times.clone();
+        t.sort_unstable();
+        let at = |q: f64| ((b.len() as f64 - 1.0) * q).round() as usize;
+        let mib = |x: usize| x as f64 / f64::from(1u32 << 20);
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let busy = b.iter().filter(|&&x| x > 0).count();
+        println!(
+            "GPU upload per frame over {} frames ({busy} with uploads): p50 {:.2} MiB, p99 {:.2} MiB, max {:.2} MiB; render_updates p99 {:.2} ms, max {:.2} ms; still pending (batches, light) {:?}",
+            b.len(),
+            mib(b[at(0.5)]),
+            mib(b[at(0.99)]),
+            mib(b[b.len() - 1]),
+            ms(t[at(0.99)]),
+            ms(t[t.len() - 1]),
+            s.pending_uploads(),
+        );
+    }
 }
 
 /// Not-ready columns within `r` of the player.
@@ -138,7 +206,7 @@ fn not_ready(s: &Session, r: i32) -> usize {
 }
 
 /// Flies straight on for 20 s at `speed` (fly speed multiplier, sprinting).
-fn fly_phase(s: &mut Session, radius: i32, speed: f64) {
+fn fly_phase(s: &mut Session, up: &mut Uploads, radius: i32, speed: f64) {
     let tick = Duration::from_millis(50);
     let start = Instant::now();
     let mut next_tick = Instant::now();
@@ -153,7 +221,7 @@ fn fly_phase(s: &mut Session, radius: i32, speed: f64) {
         toggled = true;
         s.update().expect("update");
         s.fixed_tick(&input);
-        s.render_updates(|_| {}, |_, _| {}, |_, _| {});
+        up.frame(s);
         std::thread::sleep(tick);
     }
     s.set_fly_speed(speed);
@@ -181,7 +249,7 @@ fn fly_phase(s: &mut Session, radius: i32, speed: f64) {
                 ..PlayerInput::default()
             });
         }
-        s.render_updates(|_| {}, |_, _| {}, |_, _| {});
+        up.frame(s);
         // Skip the first two seconds (speeding up).
         if fly.elapsed() > Duration::from_secs(2) {
             worst_all = worst_all.max(not_ready(s, radius));
