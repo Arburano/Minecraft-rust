@@ -1555,6 +1555,7 @@ fn low_profile_turns_texture_filtering_off() {
     let t = target(&device);
     let mut r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
     assert!(r.mipmaps(), "texture filtering is on by default");
+    let mut changed = 0;
     for (name, eye, dir) in cameras() {
         let filtered = shoot(&device, &queue, &mut r, None, &t, eye, dir);
         r.set_mipmaps(&device, false);
@@ -1567,7 +1568,11 @@ fn low_profile_turns_texture_filtering_off() {
             "{name}: no mipmaps changes {:.2}% of the pixels",
             d.share() * 100.0
         );
+        if d.share() > 0.0 {
+            changed += 1;
+        }
         let (back, _) = compare(&filtered, &again);
         assert!(back.share() == 0.0, "{name}: back on is not the same look");
     }
+    assert!(changed > 0, "no camera sees the sampler change");
 }
