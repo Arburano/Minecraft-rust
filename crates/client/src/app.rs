@@ -1176,7 +1176,8 @@ impl App {
                 p.set_params(&gpu.queue, &first, t);
             }
             self.cost.sync = game.view.sync(&gpu.queue, &mut game.session);
-            game.view.sync_far(&gpu.device, &mut game.session);
+            game.view
+                .sync_far(&gpu.device, &gpu.queue, &mut game.session);
             let prepare_start = Instant::now();
             let alpha = game.acc.as_secs_f64() / TICK.as_secs_f64();
             let mut rs = self.settings.render();
@@ -1567,6 +1568,17 @@ fn debug_text(g: &Game) -> String {
             "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
             g.session.far_view() / 16.0,
             g.view.far_tiles()
+        );
+        let a = g.view.far_arena();
+        const VERT: f64 = std::mem::size_of::<lod::LodVertex>() as f64;
+        out += &format!(
+            "\nfar arena: {} blocks, {:.1}/{:.1} MiB used, {} free ranges (largest {:.1} MiB), peak {:.1} MiB",
+            a.blocks,
+            a.used as f64 * VERT / 1048576.0,
+            (a.used + a.free) as f64 * VERT / 1048576.0,
+            a.free_ranges,
+            f64::from(a.largest_free) * VERT / 1048576.0,
+            a.high_water as f64 * VERT / 1048576.0,
         );
     }
     if let Some(n) = g.session.net_stats() {

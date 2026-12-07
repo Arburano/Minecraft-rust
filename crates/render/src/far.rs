@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use lod::{LodVertex, TileKey};
-use wgpu::util::DeviceExt;
 
 use crate::terrain::culling::Frustum;
 
@@ -121,9 +120,13 @@ fn fs_handover(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
 }
 ";
 
+/// Vertices per arena block: 2²¹ × 16 bytes = 32 MiB per vertex buffer
+/// (T1-60). A far view of 256 chunks is ≈ 2.5 M vertices (lod.md), so one
+/// or two blocks; a single tile is far smaller than a block.
+const BLOCK_VERTICES: u32 = 1 << 21;
+
 struct GpuTile {
-    buffer: wgpu::Buffer,
-    vertices: u32,
+    range: crate::arena::Range,
     min: Vec3,
     max: Vec3,
 }
@@ -147,7 +150,14 @@ pub struct LodRenderer {
     mask_bytes: Vec<u8>,
     ready: [i32; 4],
     tiles: HashMap<TileKey, GpuTile>,
-    visible: Vec<TileKey>,
+    /// Ranges of the far meshes in a few large vertex buffers (T1-60).
+    arena: crate::arena::Arena,
+    /// One vertex buffer per arena block.
+    blocks: Vec<wgpu::Buffer>,
+    /// Visible tiles' ranges, sorted by block and offset.
+    visible: Vec<crate::arena::Range>,
+    /// Tiles that did not fit in a block (never expected; counted).
+    pub rejected: u64,
 }
 
 impl LodRenderer {
@@ -326,46 +336,76 @@ impl LodRenderer {
             mask_bytes: vec![0; READY_MASK * READY_MASK],
             ready: [0; 4],
             tiles: HashMap::new(),
+            arena: crate::arena::Arena::new(BLOCK_VERTICES),
+            blocks: Vec::new(),
             visible: Vec::new(),
+            rejected: 0,
         }
     }
 
-    /// Uploads (or replaces) a tile's mesh.
-    pub fn set_tile(&mut self, device: &wgpu::Device, key: TileKey, vertices: &[LodVertex]) {
+    /// Uploads (or replaces) a tile's mesh into a free range of the arena,
+    /// adding a vertex buffer when the arena grows.
+    pub fn set_tile(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: TileKey,
+        vertices: &[LodVertex],
+    ) {
+        self.remove_tile(key);
         if vertices.is_empty() {
-            self.tiles.remove(&key);
             return;
         }
+        let Some(range) = u32::try_from(vertices.len())
+            .ok()
+            .and_then(|n| self.arena.alloc(n))
+        else {
+            self.rejected += 1;
+            return;
+        };
+        while self.blocks.len() < self.arena.blocks() as usize {
+            self.blocks
+                .push(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("far lod arena block"),
+                    size: u64::from(BLOCK_VERTICES) * std::mem::size_of::<LodVertex>() as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+        }
+        let Some(buffer) = self.blocks.get(range.block as usize) else {
+            return;
+        };
+        queue.write_buffer(
+            buffer,
+            u64::from(range.offset) * std::mem::size_of::<LodVertex>() as u64,
+            bytemuck::cast_slice(vertices),
+        );
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for v in vertices {
             let p = Vec3::from_array(v.pos);
             min = min.min(p);
             max = max.max(p);
         }
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("far lod tile"),
-            contents: bytemuck::cast_slice(vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        self.tiles.insert(
-            key,
-            GpuTile {
-                buffer,
-                vertices: vertices.len() as u32,
-                min,
-                max,
-            },
-        );
+        self.tiles.insert(key, GpuTile { range, min, max });
     }
 
     /// Drops a tile.
     pub fn remove_tile(&mut self, key: TileKey) {
-        self.tiles.remove(&key);
+        if let Some(t) = self.tiles.remove(&key) {
+            self.arena.free(t.range);
+        }
     }
 
     /// Drops every tile (far view turned off, another dimension).
     pub fn clear(&mut self) {
         self.tiles.clear();
+        self.arena.reset();
+    }
+
+    /// The far meshes' vertex arena (debug screen).
+    #[must_use]
+    pub fn arena_stats(&self) -> crate::arena::ArenaStats {
+        self.arena.stats()
     }
 
     /// Tiles resident.
@@ -477,11 +517,13 @@ impl LodRenderer {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
-        for (k, t) in &self.tiles {
+        for t in self.tiles.values() {
             if frustum.intersects(t.min, t.max) {
-                self.visible.push(*k);
+                self.visible.push(t.range);
             }
         }
+        // Each block is bound once, then its ranges are drawn in order.
+        self.visible.sort_unstable_by_key(|r| (r.block, r.offset));
     }
 
     /// Records the far pass into `target` (`width`×`height`), clearing it
@@ -593,11 +635,16 @@ impl LodRenderer {
             None => pass.set_pipeline(&self.pipeline),
         }
         pass.set_bind_group(0, &self.bind, &[]);
-        for k in &self.visible {
-            if let Some(t) = self.tiles.get(k) {
-                pass.set_vertex_buffer(0, t.buffer.slice(..));
-                pass.draw(0..t.vertices, 0..1);
+        let mut bound = None;
+        for r in &self.visible {
+            if bound != Some(r.block) {
+                let Some(b) = self.blocks.get(r.block as usize) else {
+                    continue;
+                };
+                pass.set_vertex_buffer(0, b.slice(..));
+                bound = Some(r.block);
             }
+            pass.draw(r.offset..r.offset + r.len, 0..1);
         }
     }
 }
