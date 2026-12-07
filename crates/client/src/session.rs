@@ -126,6 +126,9 @@ pub struct UpdateCost {
     pub autosave: Duration,
     /// Inside the loader tick (T1-26).
     pub loader_detail: LoaderCost,
+    /// The far view: rings, requests, handing tiles to the meshing workers
+    /// and collecting meshes (T1-60).
+    pub far: Duration,
 }
 
 /// Where the last [`Session::fixed_tick`] spent its time (T1-26).
@@ -1014,6 +1017,7 @@ impl Session {
             }
             Ok(())
         });
+        let t_far = Instant::now();
         if self.far.distance() > 0.0 && self.spawned {
             let (remote, dim) = (&self.link.remote, self.dimension);
             let cone = (self.zoom_levels > 0).then(|| {
@@ -1024,8 +1028,11 @@ impl Session {
                     levels: self.zoom_levels,
                 }
             });
-            self.far
-                .update([self.body.pos.x, self.body.pos.z], cone, |tiles| {
+            self.far.update(
+                [self.body.pos.x, self.body.pos.z],
+                cone,
+                self.pool.as_ref(),
+                |tiles| {
                     remote.send_event(protocol::ClientEvent::LodRequest {
                         dimension: dim,
                         tiles: tiles
@@ -1037,8 +1044,10 @@ impl Session {
                             })
                             .collect(),
                     });
-                });
+                },
+            );
         }
+        cost.far = t_far.elapsed();
         cost.total = t0.elapsed();
         self.cost = cost;
         result
