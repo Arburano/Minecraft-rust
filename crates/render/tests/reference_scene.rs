@@ -1576,3 +1576,54 @@ fn low_profile_turns_texture_filtering_off() {
     }
     assert!(changed > 0, "no camera sees the sampler change");
 }
+
+/// Biome tints (T1-46): a layer marked as grass in the layer table takes the
+/// tint atlas color of its block column; unmarked layers ignore the atlas.
+#[test]
+fn biome_tints_color_only_marked_layers() {
+    let Some((device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let mut scene = prepare_scene();
+    let t = target(&device);
+    let reg = registry();
+    let grass = usize::from(reg.state_id("core:grass_block").expect("grass").0);
+    let red = [[255, 0, 0, 255]; 256];
+    let paint = |r: &TerrainRenderer| {
+        for x in -3..=3 {
+            for z in -3..=3 {
+                r.upload_tints(&queue, x, z, &red, &red);
+            }
+        }
+    };
+    // Unmarked: the atlas changes nothing.
+    let mut plain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let (name, eye, dir) = cameras()[0].clone();
+    let before = shoot(&device, &queue, &mut plain, None, &t, eye, dir);
+    paint(&plain);
+    let after = shoot(&device, &queue, &mut plain, None, &t, eye, dir);
+    assert!(
+        compare(&before, &after).0.share() == 0.0,
+        "{name}: unmarked layers"
+    );
+    // Marked as grass: red tints change the grass and only make it redder.
+    for e in &mut scene.layer_table[grass * 6..grass * 6 + 6] {
+        *e |= 1 << 28;
+    }
+    let mut tinted = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let default = shoot(&device, &queue, &mut tinted, None, &t, eye, dir);
+    paint(&tinted);
+    let reds = shoot(&device, &queue, &mut tinted, None, &t, eye, dir);
+    let (d, _) = compare(&default, &reds);
+    println!(
+        "{name}: red grass tint changes {:.2}% of the pixels",
+        d.share() * 100.0
+    );
+    assert!(d.share() > 0.0, "{name}: the tint atlas is not read");
+    let greener = default
+        .chunks_exact(3)
+        .zip(reds.chunks_exact(3))
+        .filter(|(a, b)| b[1] > a[1])
+        .count();
+    assert_eq!(greener, 0, "a red tint never adds green");
+}

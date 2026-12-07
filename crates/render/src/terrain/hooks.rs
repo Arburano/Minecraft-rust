@@ -153,7 +153,7 @@ fn fs_pack(in: VertexOutput) -> PackTargets {
     } else {
         uv = vec2<f32>(in.world.x, -in.world.y);
     }
-    let color = textureSample(block_textures, block_sampler, uv, in.layer);
+    let color = biome_tint(textureSample(block_textures, block_sampler, uv, in.layer), in.tint, in.world, n);
     if (color.a < 0.5) {
         discard;
     }
@@ -204,8 +204,8 @@ fn v2_pack_params(common: &str) -> String {
 #[must_use]
 pub fn compose_geometry_v2(path: TerrainPath, pack: &str, writes: &[&str]) -> String {
     let common = v2_pack_params(include_str!("terrain-common.wgsl")).replace(
-        "    @location(2) @interpolate(flat) layer: u32,\n}",
-        "    @location(2) @interpolate(flat) layer: u32,\n    @location(3) pack0: vec4<f32>,\n    @location(4) pack1: vec4<f32>,\n    @location(5) pack2: vec4<f32>,\n    @location(6) pack3: vec4<f32>,\n}",
+        "    @location(3) @interpolate(flat) tint: u32,\n}",
+        "    @location(3) @interpolate(flat) tint: u32,\n    @location(4) pack0: vec4<f32>,\n    @location(5) pack1: vec4<f32>,\n    @location(6) pack2: vec4<f32>,\n    @location(7) pack3: vec4<f32>,\n}",
     );
     let entry = match path {
         TerrainPath::Pulling => include_str!("terrain-pulling.wgsl"),

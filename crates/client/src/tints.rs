@@ -246,3 +246,16 @@ mod tests {
         assert_eq!(t.grass[0][0], 100);
     }
 }
+
+#[cfg(test)]
+mod default_tests {
+    /// The renderer's atlas starts with the generator's default tints, so a
+    /// column looks the same before and after its tints arrive when its
+    /// biome has none of its own.
+    #[test]
+    fn renderer_and_generator_defaults_agree() {
+        use render::terrain::renderer as r;
+        assert_eq!(r::DEFAULT_GRASS_TINT, worldgen::DEFAULT_GRASS_TINT);
+        assert_eq!(r::DEFAULT_FOLIAGE_TINT, worldgen::DEFAULT_FOLIAGE_TINT);
+    }
+}

@@ -192,6 +192,9 @@ pub struct TerrainRenderer {
     mipmaps: bool,
     atlas_view: wgpu::TextureView,
     index_view: wgpu::TextureView,
+    /// Biome tints per block column (T1-46): grass and foliage layers.
+    tint_tex: wgpu::Texture,
+    tint_view: wgpu::TextureView,
     pack_buf: wgpu::Buffer,
     bind0: wgpu::BindGroup,
     bind1: Option<wgpu::BindGroup>,
@@ -352,6 +355,53 @@ fn create_block_textures(
     )
 }
 
+/// Edge of the biome tint atlas in block columns (T1-46): toroidal over world
+/// x and z, like `TINT_ATLAS` in the shader. 1,024 blocks cover a render
+/// distance of 32 chunks.
+pub const TINT_ATLAS: u32 = 1024;
+/// Grass tint before a column's tints arrive (sRGB): the generator's default
+/// (`worldgen::DEFAULT_GRASS_TINT`; the client checks they agree).
+pub const DEFAULT_GRASS_TINT: [u8; 3] = [145, 189, 89];
+/// Foliage tint before a column's tints arrive (sRGB).
+pub const DEFAULT_FOLIAGE_TINT: [u8; 3] = [119, 171, 47];
+
+/// The biome tint atlas, filled with the default tints.
+fn create_tint_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
+    let extent = wgpu::Extent3d {
+        width: TINT_ATLAS,
+        height: TINT_ATLAS,
+        depth_or_array_layers: 2,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("biome tints"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let texels = (TINT_ATLAS * TINT_ATLAS) as usize;
+    let mut data = Vec::with_capacity(texels * 8);
+    for c in [DEFAULT_GRASS_TINT, DEFAULT_FOLIAGE_TINT] {
+        for _ in 0..texels {
+            data.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    queue.write_texture(
+        tex.as_image_copy(),
+        &data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(TINT_ATLAS * 4),
+            rows_per_image: Some(TINT_ATLAS),
+        },
+        extent,
+    );
+    tex
+}
+
 /// The block texture sampler: nearest texels; `mipmaps` blends the mip
 /// levels by distance (less shimmer far away), off reads only the full-size
 /// level (T1-50 texture filtering: sharper and a little cheaper far away).
@@ -373,13 +423,14 @@ fn create_block_sampler(device: &wgpu::Device, mipmaps: bool) -> wgpu::Sampler {
 }
 
 /// Bind group 0: buffers (camera, batch origins, pack params), the sampler,
-/// and views (block textures, layer table, light atlas, light indirection).
+/// and views (block textures, layer table, light atlas, light indirection,
+/// biome tint atlas).
 fn make_bind0(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffers: [&wgpu::Buffer; 3],
     sampler: &wgpu::Sampler,
-    views: [&wgpu::TextureView; 4],
+    views: [&wgpu::TextureView; 5],
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("terrain globals"),
@@ -416,6 +467,10 @@ fn make_bind0(
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: buffers[2].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(views[4]),
             },
         ],
     })
@@ -690,6 +745,11 @@ impl TerrainRenderer {
                     wgpu::TextureViewDimension::D3,
                 ),
                 uniform_entry(7),
+                tex_entry(
+                    8,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::TextureViewDimension::D2Array,
+                ),
             ],
         });
         let view = |t: &wgpu::Texture, dim| {
@@ -700,12 +760,20 @@ impl TerrainRenderer {
         };
         let atlas_view = view(&light_atlas_tex, wgpu::TextureViewDimension::D3);
         let index_view = view(&light_index_tex, wgpu::TextureViewDimension::D3);
+        let tint_tex = create_tint_atlas(device, queue);
+        let tint_view = view(&tint_tex, wgpu::TextureViewDimension::D2Array);
         let bind0 = make_bind0(
             device,
             &layout0,
             [&camera_buf, &batch_buf, &pack_buf],
             &sampler,
-            [&block_view, &layers_view, &atlas_view, &index_view],
+            [
+                &block_view,
+                &layers_view,
+                &atlas_view,
+                &index_view,
+                &tint_view,
+            ],
         );
         let (layouts, bind1) = match path {
             TerrainPath::Pulling | TerrainPath::PullingIndexed => {
@@ -775,6 +843,8 @@ impl TerrainRenderer {
             mipmaps: true,
             atlas_view,
             index_view,
+            tint_tex,
+            tint_view,
             pack_buf,
             index_buf,
             bind0,
@@ -813,6 +883,49 @@ impl TerrainRenderer {
         self.path
     }
 
+    /// Uploads the biome tints of column `(cx, cz)` (T1-46): 16 × 16 RGBA8
+    /// sRGB texels per `(z * 16 + x)` for grass and for foliage. The atlas is
+    /// toroidal, so a column replaces whatever column was 1,024 blocks away.
+    pub fn upload_tints(
+        &self,
+        queue: &wgpu::Queue,
+        cx: i32,
+        cz: i32,
+        grass: &[[u8; 4]; 256],
+        foliage: &[[u8; 4]; 256],
+    ) {
+        let side = (TINT_ATLAS / 16) as i32;
+        let (x, z) = (
+            cx.rem_euclid(side) as u32 * 16,
+            cz.rem_euclid(side) as u32 * 16,
+        );
+        for (layer, texels) in [grass, foliage].into_iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.tint_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x,
+                        y: z,
+                        z: layer as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(16 * 4),
+                    rows_per_image: Some(16),
+                },
+                wgpu::Extent3d {
+                    width: 16,
+                    height: 16,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
     /// Replaces the block textures and the layer table (resource packs),
     /// keeping everything uploaded.
     ///
@@ -837,6 +950,7 @@ impl TerrainRenderer {
                 &layers_view,
                 &self.atlas_view,
                 &self.index_view,
+                &self.tint_view,
             ],
         );
         self.block_view = block_view;
@@ -949,6 +1063,7 @@ impl TerrainRenderer {
                 &self.layers_view,
                 &self.atlas_view,
                 &self.index_view,
+                &self.tint_view,
             ],
         );
         // Rebuilt with the new sampler on the next `prepare_shadows`.
@@ -1131,6 +1246,7 @@ impl TerrainRenderer {
                     &self.layers_view,
                     &self.atlas_view,
                     &self.index_view,
+                    &self.tint_view,
                 ],
             );
             self.shadows.push(ShadowCascade {

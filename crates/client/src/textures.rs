@@ -18,7 +18,71 @@ use world::{BlockStateId, Registry};
 /// Smallest edge of block textures (fallback textures are 16×16).
 pub const TEXTURE_SIZE: u32 = 16;
 
-/// Fixed tint colors until biome colors exist.
+/// Bit of a layer table entry where the biome tint kind starts (T1-46):
+/// bits 0–27 are the texture layer, bits 28–29 the kind.
+pub const TINT_SHIFT: u32 = 28;
+/// The layer bits of a layer table entry.
+pub const LAYER_MASK: u32 = (1 << TINT_SHIFT) - 1;
+/// Tint kind: none (the texture as stored).
+pub const TINT_NONE: u32 = 0;
+/// Tint kind: the whole texture takes the grass tint of its biome.
+pub const TINT_GRASS: u32 = 1;
+/// Tint kind: the whole texture takes the foliage tint of its biome.
+pub const TINT_FOLIAGE: u32 = 2;
+/// Tint kind: only the side overlay takes the grass tint; the texel's alpha
+/// carries the overlay's coverage (255 none … 128 full).
+pub const TINT_GRASS_OVERLAY: u32 = 3;
+
+/// The texture layer of a layer table entry.
+#[must_use]
+pub fn layer_of(entry: u32) -> u32 {
+    entry & LAYER_MASK
+}
+
+/// The biome tint kind of a layer table entry.
+#[must_use]
+pub fn tint_of(entry: u32) -> u32 {
+    entry >> TINT_SHIFT
+}
+
+/// The biome tint kind of a tint name (`None`: a fixed tint baked in).
+fn biome_tint_kind(name: &str) -> Option<u32> {
+    match name {
+        "grass" => Some(TINT_GRASS),
+        "foliage" => Some(TINT_FOLIAGE),
+        _ => None,
+    }
+}
+
+/// A texel as the shader shows it with the default biome tints (the
+/// renderer's atlas before any column arrives): for far-LOD colors and
+/// hotbar icons. Multiplies in sRGB bytes, as tints were baked before T1-46.
+#[must_use]
+pub fn default_tinted(kind: u32, p: [u8; 4]) -> [u8; 4] {
+    let m = |c: u8, t: u8| ((u16::from(c) * u16::from(t)) / 255) as u8;
+    let (tint, mask) = match kind {
+        TINT_GRASS => (render::terrain::renderer::DEFAULT_GRASS_TINT, 255),
+        TINT_FOLIAGE => (render::terrain::renderer::DEFAULT_FOLIAGE_TINT, 255),
+        TINT_GRASS_OVERLAY => (
+            render::terrain::renderer::DEFAULT_GRASS_TINT,
+            (u16::from(255 - p[3]) * 255 / 127).min(255),
+        ),
+        _ => return p,
+    };
+    let mut out = p;
+    for c in 0..3 {
+        let t = u16::from(m(p[c], tint[c]));
+        let mask = mask as u16;
+        out[c] = ((t * mask + u16::from(p[c]) * (255 - mask)) / 255) as u8;
+    }
+    if kind == TINT_GRASS_OVERLAY {
+        out[3] = 255;
+    }
+    out
+}
+
+/// Fixed tint colors (water; grass and foliage only for overlays of other
+/// kinds, biome tints are applied in the shader since T1-46).
 fn tint_color(name: &str) -> Option<[u8; 3]> {
     match name {
         "grass" => Some([145, 189, 89]),
@@ -153,10 +217,11 @@ pub fn lod_colors(textures: &BlockTextures, states: usize) -> Vec<LodColors> {
         .map(|v| srgb_to_linear(f32::from(v) / 255.0))
         .collect();
     // Alpha-weighted linear sums per face layer.
-    let sums = |layer: u32, acc: &mut [f32; 4]| {
-        let start = layer as usize * per_layer;
+    let sums = |entry: u32, acc: &mut [f32; 4]| {
+        let start = layer_of(entry) as usize * per_layer;
         if let Some(px) = level.get(start..start + per_layer) {
             for p in px.chunks_exact(4) {
+                let p = default_tinted(tint_of(entry), [p[0], p[1], p[2], p[3]]);
                 let a = f32::from(p[3]) / 255.0;
                 for c in 0..3 {
                     acc[c] += to_linear[usize::from(p[c])] * a;
@@ -214,13 +279,13 @@ pub fn block_icon(textures: &BlockTextures, state: usize, flat: bool) -> Option<
         return None;
     }
     let faces = textures.layer_table.get(state * 6..state * 6 + 6)?;
-    let texel = |layer: u32, u: f32, v: f32| -> [u8; 4] {
+    let texel = |entry: u32, u: f32, v: f32| -> [u8; 4] {
         let x = ((u * edge as f32) as usize).min(edge - 1);
         let y = ((v * edge as f32) as usize).min(edge - 1);
-        let i = layer as usize * per_layer + (y * edge + x) * 4;
-        level
-            .get(i..i + 4)
-            .map_or([0; 4], |p| [p[0], p[1], p[2], p[3]])
+        let i = layer_of(entry) as usize * per_layer + (y * edge + x) * 4;
+        level.get(i..i + 4).map_or([0; 4], |p| {
+            default_tinted(tint_of(entry), [p[0], p[1], p[2], p[3]])
+        })
     };
     let n = ICON_SIZE;
     let mut out = vec![0u8; n * n * 4];
@@ -291,6 +356,25 @@ pub fn block_icon(textures: &BlockTextures, state: usize, flat: bool) -> Option<
     Some(out)
 }
 
+/// Stores the overlay's coverage in the alpha of an opaque composited side
+/// texture (T1-46): 255 where the overlay is absent, down to 128 where it
+/// fully covers, so the opaque pass (alpha test at 0.5) still draws it.
+fn overlay_mask(mixed: &Rgba8Image, top: &Rgba8Image) -> Rgba8Image {
+    let px = mixed
+        .pixels()
+        .iter()
+        .zip(top.pixels())
+        .map(|(m, t)| {
+            if m[3] < 255 {
+                return *m;
+            }
+            let a = 255 - (u16::from(t[3]) * 127 / 255) as u8;
+            [m[0], m[1], m[2], a]
+        })
+        .collect();
+    Rgba8Image::from_pixels(mixed.width(), mixed.height(), px).unwrap_or_else(|| mixed.clone())
+}
+
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
@@ -337,6 +421,8 @@ pub fn build(
         base: Option<(usize, Rgba8Image)>,
         tint: Option<[u8; 3]>,
         overlay: Option<(Rgba8Image, Option<[u8; 3]>)>,
+        /// Biome tint kind (T1-46): the texture stays gray where it applies.
+        kind: u32,
         fallback: &'static str,
     }
     let mut resolved = Vec::with_capacity(registry.len() * 6);
@@ -352,14 +438,37 @@ pub fn build(
         let default = BlockFaces::default();
         for face in faces.get(block).unwrap_or(&default) {
             let base = face.reference.as_deref().and_then(|r| find(sources, r));
-            let overlay = face.overlay.as_ref().and_then(|(o, t)| {
-                find(sources, o).map(|(_, img)| (img, t.as_deref().and_then(tint_color)))
+            let overlay = face
+                .overlay
+                .as_ref()
+                .and_then(|(o, t)| find(sources, o).map(|(_, img)| (img, t.as_deref())));
+            // A grass-tinted overlay is drawn gray and tinted in the shader
+            // through its alpha mask; other overlays keep a baked tint.
+            let overlay_grass = overlay.as_ref().is_some_and(|(_, t)| *t == Some("grass"));
+            let base_kind = face.tint.as_deref().and_then(biome_tint_kind);
+            let kind = match (base_kind, overlay_grass) {
+                (Some(k), false) => k,
+                (_, true) => TINT_GRASS_OVERLAY,
+                (None, false) => TINT_NONE,
+            };
+            let tint = match kind {
+                TINT_GRASS | TINT_FOLIAGE => None,
+                _ => face.tint.as_deref().and_then(tint_color),
+            };
+            let overlay = overlay.map(|(img, t)| {
+                let t = if overlay_grass {
+                    None
+                } else {
+                    t.and_then(tint_color)
+                };
+                (img, t)
             });
             resolved.push(Resolved {
                 key: format!("{:?}|{:?}|{:?}", face.reference, face.tint, face.overlay),
                 base,
-                tint: face.tint.as_deref().and_then(tint_color),
+                tint,
                 overlay,
+                kind,
                 fallback,
             });
         }
@@ -375,6 +484,7 @@ pub fn build(
     let mut per_source = vec![0; sources.len()];
     let mut fallback = 0;
     for r in resolved {
+        let fallback_used = r.base.is_none();
         let loc = match r.base {
             Some((src, img)) => {
                 per_source[src] += 1;
@@ -388,7 +498,12 @@ pub fn build(
                         if let Some(c) = t {
                             top = tint(&top, *c);
                         }
-                        img = overlay(&img, &top);
+                        let mixed = overlay(&img, &top);
+                        img = if r.kind == TINT_GRASS_OVERLAY {
+                            overlay_mask(&mixed, &top)
+                        } else {
+                            mixed
+                        };
                     }
                     img
                 })
@@ -400,7 +515,9 @@ pub fn build(
                 })
             }
         };
-        layer_table.push(loc.map_or(0, |l| u32::from(l.layer)));
+        // A fallback texture is drawn as it is (it has no gray layer).
+        let kind = if fallback_used { TINT_NONE } else { r.kind };
+        layer_table.push(loc.map_or(0, |l| u32::from(l.layer)) | kind << TINT_SHIFT);
     }
     BlockTextures {
         set,
@@ -519,6 +636,88 @@ mod tests {
         assert!(
             opaque > 0 && opaque < n * n / 2,
             "a flat sprite, {opaque} opaque pixels"
+        );
+    }
+
+    /// T1-46: with a texture source, grass and leaves are stored gray with
+    /// their biome tint kind in the layer table; the grass side keeps its dirt
+    /// and marks the overlay in alpha; far-LOD colors and icons still show the
+    /// default tint.
+    #[test]
+    fn biome_tinted_faces_are_stored_gray_with_their_kind() {
+        struct Gray;
+        impl crate::packs::TextureSource for Gray {
+            fn texture(&mut self, reference: &str) -> Option<Rgba8Image> {
+                let px = if reference.ends_with("_overlay") {
+                    // Overlay on the top half only.
+                    (0..256)
+                        .map(|i| {
+                            if i < 128 {
+                                [200, 200, 200, 255]
+                            } else {
+                                [0; 4]
+                            }
+                        })
+                        .collect()
+                } else if reference.ends_with("dirt") || reference.ends_with("grass_block_side") {
+                    vec![[120, 80, 40, 255]; 256]
+                } else {
+                    vec![[200, 200, 200, 255]; 256]
+                };
+                Rgba8Image::from_pixels(16, 16, px)
+            }
+        }
+        let mods = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+        let reg = mods
+            .registry_builder()
+            .expect("blocks")
+            .build()
+            .expect("registry");
+        let mut gray = Gray;
+        let mut sources: [&mut dyn crate::packs::TextureSource; 1] = [&mut gray];
+        let t = build(&reg, &read_mod_faces(&mods), &mut sources);
+        let grass = usize::from(reg.state_id("core:grass_block").expect("grass").0);
+        let stone = usize::from(reg.state_id("core:stone").expect("stone").0);
+        let faces = &t.layer_table[grass * 6..grass * 6 + 6];
+        assert_eq!(tint_of(faces[0]), TINT_GRASS, "top");
+        assert_eq!(tint_of(faces[1]), TINT_NONE, "bottom is dirt");
+        assert_eq!(tint_of(faces[2]), TINT_GRASS_OVERLAY, "side");
+        assert_eq!(tint_of(t.layer_table[stone * 6]), TINT_NONE);
+        let level = &t.set.arrays()[0].levels()[0];
+        let texel = |entry: u32, i: usize| {
+            let at = layer_of(entry) as usize * 16 * 16 * 4 + i * 4;
+            [level[at], level[at + 1], level[at + 2], level[at + 3]]
+        };
+        assert_eq!(texel(faces[0], 0), [200, 200, 200, 255], "top stored gray");
+        assert_eq!(
+            texel(faces[2], 0),
+            [200, 200, 200, 128],
+            "overlay: gray, full mask"
+        );
+        assert_eq!(
+            texel(faces[2], 200),
+            [120, 80, 40, 255],
+            "dirt: untouched, no mask"
+        );
+        // The CPU view with the default tint.
+        let g = render::terrain::renderer::DEFAULT_GRASS_TINT;
+        let shown = default_tinted(TINT_GRASS_OVERLAY, texel(faces[2], 0));
+        assert_eq!(shown[3], 255);
+        assert_eq!(u32::from(shown[1]), u32::from(g[1]) * 200 / 255);
+        assert_eq!(
+            default_tinted(TINT_GRASS_OVERLAY, texel(faces[2], 200)),
+            [120, 80, 40, 255]
+        );
+        if let Some(leaves) = reg.state_id("core:oak_leaves") {
+            let e = t.layer_table[usize::from(leaves.0) * 6];
+            assert_eq!(tint_of(e), TINT_FOLIAGE);
+        }
+        let lod = lod_colors(&t, reg.len());
+        let top = lod[grass][0];
+        assert_eq!(
+            (top & 0xff, (top >> 8) & 0xff),
+            (u32::from(g[0]) * 200 / 255, u32::from(g[1]) * 200 / 255),
+            "LOD top is the default-tinted gray"
         );
     }
 }
