@@ -7,16 +7,21 @@
 //! between players through a bounded cache. The seed never leaves the
 //! server (ADR-0011).
 //!
-//! Not yet: edits to generated terrain are not reflected (tiles come from
-//! the generator), and requests are not checked against the player's
-//! position (a tile only holds surface heights and top blocks).
+//! Edits (T1-43, `lod.md`, "Edits in the far LOD"): the world thread hands
+//! the surface of every edited column to [`LodService::column_edited`];
+//! samples in edited columns come from that surface instead of the
+//! generator, and the tiles over the column leave the cache.
+//!
+//! Not yet: requests are not checked against the player's position (a tile
+//! only holds surface heights and top blocks).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crossbeam_channel::{Receiver, Sender};
 use protocol::{ChunkStream, LodPayload, LodTileXz, Message};
 use tokio::sync::oneshot;
+use world::{BlockStateId, Column, ColumnPos, SECTION_SIZE};
 use worldgen::GenContext;
 
 /// Encoded tiles kept for other players at most.
@@ -30,6 +35,108 @@ pub const MAX_IN_FLIGHT: usize = 64;
 pub const LOD_PRIORITY: i32 = -10_000;
 
 type Key = (u8, LodTileXz);
+
+/// The surface of a column as edits left it: per block column (`z * 16 +
+/// x`) the y of the topmost non-air block and that block. An all-air block
+/// column keeps the generator's sample (`None`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnSurface {
+    tops: Box<[Option<(i16, u16)>; 256]>,
+}
+
+impl ColumnSurface {
+    /// The surface of `column`'s current blocks; all-air sections are
+    /// skipped.
+    #[must_use]
+    pub fn of(column: &Column) -> Self {
+        let mut tops: Box<[Option<(i16, u16)>; 256]> = Box::new([None; 256]);
+        let mut left = 256usize;
+        let min_y = column.bounds().min_y();
+        for (si, section) in column.sections().iter().enumerate().rev() {
+            if left == 0 {
+                break;
+            }
+            if section.all_air() {
+                continue;
+            }
+            let base = min_y + si as i32 * SECTION_SIZE;
+            for ly in (0..SECTION_SIZE as usize).rev() {
+                for k in 0..256 {
+                    if tops[k].is_some() {
+                        continue;
+                    }
+                    let b = section.get(ly * 256 + k);
+                    if b != BlockStateId::AIR {
+                        tops[k] = Some((clamp_y(base + ly as i32), b.0));
+                        left -= 1;
+                    }
+                }
+            }
+        }
+        Self { tops }
+    }
+
+    /// The top at local `(x, z)` (`0..16`), if the block column has any
+    /// block.
+    #[must_use]
+    pub fn top(&self, x: usize, z: usize) -> Option<(i16, u16)> {
+        self.tops[(z & 15) * 16 + (x & 15)]
+    }
+}
+
+/// The tile cache and the edited surfaces, shared by the workers.
+#[derive(Default)]
+struct State {
+    cache: HashMap<Key, Arc<[u8]>>,
+    edits: HashMap<(u8, ColumnPos), Arc<ColumnSurface>>,
+    /// Counts edits: a worker that started before an edit does not cache
+    /// its (stale) bytes.
+    epoch: u64,
+}
+
+impl State {
+    /// The edited samples of a tile (`j * 32 + i`), `None` where the
+    /// generator's sample stands; empty when the dimension has no edits.
+    fn edited_samples(&self, dimension: u8, key: lod::TileKey) -> Vec<Option<(i16, u16)>> {
+        if self.edits.is_empty() {
+            return Vec::new();
+        }
+        let n = lod::TILE_SAMPLES;
+        let mut out = vec![None; n * n];
+        let mut any = false;
+        for j in 0..n {
+            for i in 0..n {
+                let (x, z) = key.sample_pos(i, j);
+                let c = ColumnPos {
+                    x: x.div_euclid(16),
+                    z: z.div_euclid(16),
+                };
+                if let Some(s) = self.edits.get(&(dimension, c)) {
+                    out[j * n + i] = s.top(x.rem_euclid(16) as usize, z.rem_euclid(16) as usize);
+                    any |= out[j * n + i].is_some();
+                }
+            }
+        }
+        if !any {
+            out.clear();
+        }
+        out
+    }
+}
+
+/// The tiles (one per level) whose square holds column `c`.
+#[must_use]
+pub fn tiles_over(c: ColumnPos) -> [LodTileXz; lod::MAX_LEVEL as usize] {
+    std::array::from_fn(|i| {
+        let level = i as u8 + 1;
+        let side = lod::tile_blocks(level);
+        LodTileXz {
+            level,
+            x: (c.x * 16).div_euclid(side),
+            z: (c.z * 16).div_euclid(side),
+        }
+    })
+}
 
 /// LOD workers for a server with `threads` generation workers (T1-34): 2,
 /// up to 4 on machines with many cores. They run at the lowest priority,
@@ -47,8 +154,12 @@ struct Job {
 /// Samples and serves far-LOD tiles of every dimension.
 pub struct LodService {
     jobs: Sender<Job>,
-    cache: Arc<Mutex<HashMap<Key, Arc<[u8]>>>>,
+    state: Arc<Mutex<State>>,
     dimensions: Vec<u8>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl LodService {
@@ -57,25 +168,50 @@ impl LodService {
     #[must_use]
     pub fn start(contexts: Vec<(u8, Arc<GenContext>)>, threads: usize) -> Arc<Self> {
         let (jobs, rx) = crossbeam_channel::unbounded::<Job>();
-        let cache: Arc<Mutex<HashMap<Key, Arc<[u8]>>>> = Arc::default();
+        let state: Arc<Mutex<State>> = Arc::default();
         let dimensions = contexts.iter().map(|(d, _)| *d).collect();
         let contexts: Arc<HashMap<u8, Arc<GenContext>>> = Arc::new(contexts.into_iter().collect());
         for i in 0..threads.max(1) {
-            let (rx, cache, contexts) = (rx.clone(), Arc::clone(&cache), Arc::clone(&contexts));
+            let (rx, state, contexts) = (rx.clone(), Arc::clone(&state), Arc::clone(&contexts));
             let _ = std::thread::Builder::new()
                 .name(format!("lod-{i}"))
                 .spawn(move || {
                     let _ = thread_priority::set_current_thread_priority(
                         thread_priority::ThreadPriority::Min,
                     );
-                    work(&rx, &cache, &contexts);
+                    work(&rx, &state, &contexts);
                 });
         }
         Arc::new(Self {
             jobs,
-            cache,
+            state,
             dimensions,
         })
+    }
+
+    /// Records the surface of an edited column of `dimension` and drops the
+    /// cached tiles over it. Returns those tiles (one per level): clients
+    /// holding them should ask again.
+    pub fn column_edited(
+        &self,
+        dimension: u8,
+        column: ColumnPos,
+        surface: ColumnSurface,
+    ) -> [LodTileXz; lod::MAX_LEVEL as usize] {
+        let tiles = tiles_over(column);
+        let mut s = lock(&self.state);
+        s.edits.insert((dimension, column), Arc::new(surface));
+        for t in tiles {
+            s.cache.remove(&(dimension, t));
+        }
+        s.epoch += 1;
+        tiles
+    }
+
+    /// The number of edited columns kept (all dimensions).
+    #[must_use]
+    pub fn edited_columns(&self) -> usize {
+        lock(&self.state).edits.len()
     }
 
     /// Asks for a tile: the encoded `ChunkStream::Lod` message, or `None`
@@ -91,12 +227,7 @@ impl LodService {
             let _ = reply.send(None);
             return rx;
         }
-        let cached = self
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .cloned();
+        let cached = lock(&self.state).cache.get(&key).cloned();
         match cached {
             Some(bytes) => {
                 let _ = reply.send(Some(bytes));
@@ -109,9 +240,21 @@ impl LodService {
     }
 }
 
-/// The encoded message of a tile of `ctx`'s world.
+/// The encoded message of a tile of `ctx`'s world as generated.
 #[must_use]
 pub fn encode_tile(ctx: &GenContext, dimension: u8, tile: LodTileXz) -> Option<Arc<[u8]>> {
+    encode_edited_tile(ctx, dimension, tile, &[])
+}
+
+/// The encoded message of a tile with `edited` samples (`j * 32 + i`, empty
+/// for none) standing for the generator's: their columns were edited.
+#[must_use]
+pub fn encode_edited_tile(
+    ctx: &GenContext,
+    dimension: u8,
+    tile: LodTileXz,
+    edited: &[Option<(i16, u16)>],
+) -> Option<Arc<[u8]>> {
     let key = lod::TileKey {
         level: tile.level,
         x: tile.x,
@@ -128,6 +271,14 @@ pub fn encode_tile(ctx: &GenContext, dimension: u8, tile: LodTileXz) -> Option<A
     });
     if exact {
         overlay_canopy(ctx, key, &mut t.heights, &mut t.blocks);
+    }
+    // The real column already has its trees: an edited sample replaces the
+    // canopy too.
+    for (k, e) in edited.iter().enumerate() {
+        if let Some((h, b)) = *e {
+            t.heights[k] = h;
+            t.blocks[k] = b;
+        }
     }
     let payload = LodPayload::encode(dimension, tile, &t.heights, &t.blocks).ok()?;
     ChunkStream::Lod(payload).encode().ok().map(Arc::from)
@@ -237,28 +388,33 @@ fn statistical_canopy(
     Some((spot.crown_top(kind.shape), kind.leaves))
 }
 
-fn work(
-    rx: &Receiver<Job>,
-    cache: &Mutex<HashMap<Key, Arc<[u8]>>>,
-    contexts: &HashMap<u8, Arc<GenContext>>,
-) {
+fn work(rx: &Receiver<Job>, state: &Mutex<State>, contexts: &HashMap<u8, Arc<GenContext>>) {
     while let Ok(job) = rx.recv() {
         if job.reply.is_closed() {
             continue;
         }
         let (dimension, tile) = job.key;
-        let hit = cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&job.key)
-            .cloned();
-        let bytes = hit.or_else(|| {
-            let bytes = encode_tile(contexts.get(&dimension)?, dimension, tile)?;
-            let mut c = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if c.len() >= CACHE_TILES {
-                c.clear();
+        let key = lod::TileKey {
+            level: tile.level,
+            x: tile.x,
+            z: tile.z,
+        };
+        let (hit, edited, epoch) = {
+            let s = lock(state);
+            match s.cache.get(&job.key) {
+                Some(b) => (Some(Arc::clone(b)), Vec::new(), s.epoch),
+                None => (None, s.edited_samples(dimension, key), s.epoch),
             }
-            c.insert(job.key, Arc::clone(&bytes));
+        };
+        let bytes = hit.or_else(|| {
+            let bytes = encode_edited_tile(contexts.get(&dimension)?, dimension, tile, &edited)?;
+            let mut s = lock(state);
+            if s.epoch == epoch {
+                if s.cache.len() >= CACHE_TILES {
+                    s.cache.clear();
+                }
+                s.cache.insert(job.key, Arc::clone(&bytes));
+            }
             Some(bytes)
         });
         let _ = job.reply.send(bytes);
@@ -381,6 +537,155 @@ mod tests {
                 t.elapsed() / tiles
             );
             assert!(found > 0, "level {level} draws no canopy");
+        }
+    }
+
+    #[test]
+    fn edited_columns_show_in_their_tiles() {
+        let mods = world::modset::source_build("classic_plus").expect("build");
+        let reg = mods.registry_builder().expect("b").build().expect("r");
+        let cfg = worldgen::WorldgenConfig::from_toml(
+            &mods.read("worldgen/overworld.toml").expect("c"),
+            &reg,
+        )
+        .expect("cfg");
+        let bounds = world::WorldBounds::default();
+        let ctx = Arc::new(GenContext::new(7, cfg, bounds));
+        let stone = reg
+            .id_table()
+            .names
+            .iter()
+            .position(|n| n.contains("stone"))
+            .expect("stone");
+        let stone = BlockStateId(u16::try_from(stone).expect("id"));
+        // A tower at y 200 over the west half of column (1, 0); the east
+        // half stays air, so the generator's samples stand there.
+        let c = ColumnPos { x: 1, z: 0 };
+        let mut column = Column::new(c, bounds);
+        for z in 0..16 {
+            for x in 0..8 {
+                column.set(x, 200, z, stone, &reg).expect("in bounds");
+                column.set(x, 150, z, stone, &reg).expect("in bounds");
+            }
+        }
+        let surface = ColumnSurface::of(&column);
+        assert_eq!(surface.top(3, 9), Some((200, stone.0)));
+        assert_eq!(surface.top(12, 9), None);
+        let tiles = tiles_over(c);
+        assert_eq!(
+            tiles[0],
+            LodTileXz {
+                level: 1,
+                x: 0,
+                z: 0
+            }
+        );
+        assert_eq!(
+            tiles[4],
+            LodTileXz {
+                level: 5,
+                x: 0,
+                z: 0
+            }
+        );
+        assert_eq!(
+            tiles_over(ColumnPos { x: -1, z: 8 })[0],
+            LodTileXz {
+                level: 1,
+                x: -1,
+                z: 1
+            }
+        );
+
+        let service = LodService::start(vec![(0, Arc::clone(&ctx))], 1);
+        let tile = tiles[0];
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        let decode = |bytes: Arc<[u8]>| {
+            let Ok(ChunkStream::Lod(p)) = ChunkStream::decode(&bytes) else {
+                panic!("a LOD message");
+            };
+            p.decode().expect("decodes")
+        };
+        rt.block_on(async {
+            let before = service
+                .request(0, tile)
+                .await
+                .expect("answer")
+                .expect("tile");
+            let t = std::time::Instant::now();
+            let dirty = service.column_edited(0, c, surface.clone());
+            println!("column_edited: {:?}", t.elapsed());
+            assert_eq!(dirty, tiles);
+            assert_eq!(service.edited_columns(), 1);
+            let after = service
+                .request(0, tile)
+                .await
+                .expect("answer")
+                .expect("tile");
+            assert!(
+                !Arc::ptr_eq(&before, &after),
+                "the edit dropped the cached tile"
+            );
+            let (old, _) = decode(before);
+            let (heights, states) = decode(after);
+            let key = lod::TileKey {
+                level: 1,
+                x: 0,
+                z: 0,
+            };
+            for j in 0..lod::TILE_SAMPLES {
+                for i in 0..lod::TILE_SAMPLES {
+                    let (x, z) = key.sample_pos(i, j);
+                    let k = j * lod::TILE_SAMPLES + i;
+                    if (16..24).contains(&x) && (0..16).contains(&z) {
+                        assert_eq!((heights[k], states[k]), (200, stone.0), "edited at {x},{z}");
+                    } else {
+                        assert_eq!(heights[k], old[k], "unchanged at {x},{z}");
+                    }
+                }
+            }
+            // Other dimensions and the generator-only path are untouched.
+            let plain = encode_tile(&ctx, 0, tile).expect("encodes");
+            assert_eq!(decode(plain).0, old);
+        });
+    }
+
+    #[test]
+    fn a_column_surface_matches_a_scan_of_every_block() {
+        let mods = world::modset::source_build("classic_plus").expect("build");
+        let reg = mods.registry_builder().expect("b").build().expect("r");
+        let cfg = worldgen::WorldgenConfig::from_toml(
+            &mods.read("worldgen/overworld.toml").expect("c"),
+            &reg,
+        )
+        .expect("cfg");
+        let bounds = world::WorldBounds::default();
+        let ctx = GenContext::new(3, cfg, bounds);
+        let pipeline = worldgen::Pipeline::overworld();
+        for (cx, cz) in [(0, 0), (5, -3), (-20, 11)] {
+            let column = pipeline
+                .generate(&ctx, ColumnPos { x: cx, z: cz })
+                .into_column(&reg)
+                .expect("column");
+            let t = std::time::Instant::now();
+            let surface = ColumnSurface::of(&column);
+            println!("surface of ({cx}, {cz}): {:?}", t.elapsed());
+            // Reference: every block from the top down.
+            for z in 0..16 {
+                for x in 0..16 {
+                    let mut want = None;
+                    for y in (bounds.min_y()..bounds.max_y()).rev() {
+                        let b = column.get(x, y, z).expect("in bounds");
+                        if b != BlockStateId::AIR {
+                            want = Some((y as i16, b.0));
+                            break;
+                        }
+                    }
+                    assert_eq!(surface.top(x, z), want, "({cx}, {cz}) at {x},{z}");
+                }
+            }
         }
     }
 }

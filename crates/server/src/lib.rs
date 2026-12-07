@@ -500,6 +500,13 @@ impl Server {
             .local_addr()
             .map_err(|e| ServerError::Net(e.to_string()))?;
 
+        // Far LOD (T1-28): tiles for every dimension; the worlds hand it the
+        // surfaces of edited columns (T1-43).
+        let lod_service = lod::LodService::start(lod_contexts, lod::worker_threads(config.threads));
+        world.set_lod(Arc::clone(&lod_service));
+        for w in &mut others {
+            w.set_lod(Arc::clone(&lod_service));
+        }
         let (world_tx, world_rx) = crossbeam_channel::unbounded();
         let control = world_tx.clone();
         let dimension_ids: Vec<String> = dimensions.keys().cloned().collect();
@@ -510,7 +517,7 @@ impl Server {
             motd: config.motd.clone(),
             block_states: Arc::new(registry.id_table().names),
             capabilities: active.names(),
-            lod: lod::LodService::start(lod_contexts, lod::worker_threads(config.threads)),
+            lod: Arc::clone(&lod_service),
         });
         let accept = endpoint.clone();
         runtime.spawn(async move {

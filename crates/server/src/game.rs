@@ -301,6 +301,11 @@ pub struct World {
     /// `moving_grids`, T4-03); `None` unless [`World::enable_grids`] ran.
     #[cfg(feature = "moving_grids")]
     grids: Option<crate::grids::NodeGrids>,
+    /// The far-LOD service that learns the surfaces of edited columns
+    /// (T1-43); `None` until [`World::set_lod`].
+    lod: Option<Arc<crate::lod::LodService>>,
+    /// LOD tiles dirtied by edits since they were last announced.
+    lod_dirty: HashSet<protocol::LodTileXz>,
 }
 
 /// A player's saved state in dimension `dim` (T4-02).
@@ -404,7 +409,20 @@ impl World {
             dimension: setup.dimension,
             #[cfg(feature = "moving_grids")]
             grids: None,
+            lod: None,
+            lod_dirty: HashSet::new(),
         })
+    }
+
+    /// Hands the surfaces of edited columns to `lod` from now on, so far
+    /// tiles show edits (T1-43).
+    pub fn set_lod(&mut self, lod: Arc<crate::lod::LodService>) {
+        self.lod = Some(lod);
+    }
+
+    /// LOD tiles dirtied by edits since the last call (T1-43).
+    pub fn take_lod_dirty(&mut self) -> Vec<protocol::LodTileXz> {
+        std::mem::take(&mut self.lod_dirty).into_iter().collect()
     }
 
     /// Records every tick into `log` from now on.
@@ -1274,6 +1292,11 @@ impl World {
                 && let Ok(bytes) = encode(col, self.dimension.0)
             {
                 self.cache.insert(c, bytes);
+                if let Some(lod) = &self.lod {
+                    let surface = crate::lod::ColumnSurface::of(col);
+                    let tiles = lod.column_edited(self.dimension.0, c, surface);
+                    self.lod_dirty.extend(tiles);
+                }
             }
         }
         if !all_changes.is_empty() {
