@@ -106,6 +106,11 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-53](stage-1/T1-53-shadows-switch-for-packs.md) | Shadows and anti-aliasing switches for shader packs | T1-48 | agent (cloud autopilot) | todo (ADR-0021 accepted) |
 | [T1-57](stage-1/T1-57-crlf-shader-composition.md) | Shader composition must not depend on the checkout's line endings (Windows: the pack fails to load) | — | agent (laptop) | done |
 | [T1-58](stage-1/T1-58-inventory-and-game-modes.md) | Inventory, items (blocks), survival and creative game modes, F4 switcher | T1-38, T1-49, T2-08 | agent (cloud) | done (owner: look and feel check) |
+| [T1-59](stage-1/T1-59-voxel-lod-and-mips.md) | Voxel LOD sections and mips: real 3D far shapes, server pyramid L1–L4 (ADR first) | T1-43 | agent (cloud autopilot) + owner decision | todo (part 1: ADR "Proposed") |
+| [T1-60](stage-1/T1-60-async-lod-geometry-and-buffer-arena.md) | Async far geometry: one GPU buffer arena, meshing on workers, never a hole, client disk cache | — | agent (cloud autopilot) | todo |
+| [T1-61](stage-1/T1-61-gpu-driven-far-rendering.md) | GPU-driven far rendering: screen-space-error hierarchy, compute traversal, indirect draws | T1-60 | agent (cloud autopilot) + laptop | todo |
+| [T1-62](stage-1/T1-62-hiz-occlusion-culling.md) | Hierarchical-Z occlusion culling for the far view | T1-61 | agent (cloud autopilot) + laptop | todo |
+| [T1-63](stage-1/T1-63-ssao.md) | Screen-space ambient occlusion, a visual-only setting | — | agent (cloud autopilot) | todo |
 
 ### Stage 1: order and parallel work
 

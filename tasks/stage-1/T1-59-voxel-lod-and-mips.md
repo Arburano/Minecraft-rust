@@ -1,0 +1,48 @@
+# T1-59. Voxel LOD sections and mips (hierarchical voxelization)
+
+- **Status:** todo (part 1 is an ADR "Proposed": the owner accepts it before part 2)
+- **Depends on:** T1-43
+- **Owner:** agent (cloud autopilot) + owner decision
+
+## Goal
+
+The far view shows real 3D shapes (cliffs, overhangs, arches, bridges, buildings, tree trunks), not 2.5D height tiles. The world is merged into larger voxels level by level, with colors averaged, as in our first LOD design (`lod.md`, "Model": LOD *n* is a 16³ palette section of 2ⁿ-block voxels).
+
+Owner request (2026-12-07), from the [Voxy review](../../docs/research/voxy-review-2026-12-07.md): hierarchical voxelization and mipmapping. Voxy is All-Rights-Reserved: ideas only, never code (`docs/legal.md`).
+
+## Design (part 1: ADR "Proposed" + `lod.md`)
+
+- **Source stays the server (ADR-0011).** The server builds the pyramid from the columns it has: generated and edited ones. Columns that are not generated yet keep the height tiles (T1-28), so the far view still reaches 1024 chunks.
+- **Levels:** L1 = 2 blocks per voxel, L2 = 4, L3 = 8, L4 = 16. A level-*n* section is 16³ voxels and covers (16·2ⁿ)³ blocks. It is built from 8 children of level *n − 1* (a mip step), never from blocks directly above L1.
+- **Mip rule per voxel:**
+  - **Solidity:** a voxel is solid if a share of its 2³ children is solid. The ADR fixes the share and how thin features survive: a 1-block wall or trunk must not vanish at L1.
+  - **State:** the voxel's state is the dominant opaque state, with priority for the surface (grass stays grass, not dirt).
+  - **Light:** sky and block light are the maximum of the children, so far torches and lava still show.
+- **Colors (MipGen idea):** per state and face, an average color in linear light, alpha-weighted as in T1-33, plus a small per-face mip chain of the block's texture (4×4, 2×2, 1×1). The far shader picks a chain level by voxel size. This joins T1-44.
+- **Format and protocol:** the column palette section format (same mesher, same gather). A new `ChunkStream::LodSection` (level, section position, zstd), requested like tiles. Protocol version bump.
+- **Edits:** an edit dirties at most one ancestor per level (≤ 4). They are rebuilt in batches off the tick (target ≤ 1 ms per edit in total, `lod.md` "Where LOD comes from"). Clients learn of them through `LodChanged` (T1-43).
+- **Memory and disk:** about +14% of the generated volume. The ADR states the numbers per 1,000 columns, measured.
+- **Hand-over with tiles:** voxel levels near, height tiles beyond them. No double drawing: one owner per area.
+
+## Deliverables (part 2, after the ADR is accepted)
+
+- **Server:** `lod` / `server::lod` pyramid; reference (slow, obvious) and optimized mip implementations, compared in tests; serving the new stream; edit invalidation; persistence next to the world.
+- **Client:**
+  - receiving the sections;
+  - meshing them with the existing mesher, on workers (T1-60);
+  - drawing them in the far pass;
+  - light baked like near terrain.
+- **Tests:**
+  - mip rule cases: a thin wall, a tree trunk, a floating island, an overhang, a water surface;
+  - edit invalidation;
+  - protocol bounds;
+  - screenshot route of 8 viewpoints (`lod.md`): 0 holes.
+- **Benchmarks:** mip build per section, ancestors rebuilt per edit, bytes per section on the wire; far-view frame time before and after on the bench route at far view 256. VM numbers marked as such.
+- **Docs:** `lod.md`, `networking-protocol.md`, `performance-budgets.md`.
+- **Report:** `task-reports/t1-59-voxel-lod-and-mips.md`.
+
+## Out of scope
+
+- GPU-driven drawing (T1-61), occlusion (T1-62).
+- Client-side LOD from loaded chunks (would need an ADR changing ADR-0011).
+- Non-cube models baked to per-face images (fences, torches): a follow-up.
