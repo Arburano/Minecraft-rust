@@ -43,6 +43,70 @@ pub struct DimensionPhysics {
     pub drag: f64,
     /// For buoyancy of grids.
     pub fluid_density: f64,
+    /// Point gravity sources (planets, moons) in a space dimension (T4-07):
+    /// `[[physics.sources]]`. Added to `gravity`.
+    pub sources: Vec<GravitySource>,
+}
+
+/// A planet's pull in a space dimension (T4-07): towards `center`,
+/// `surface_gravity` at `radius`, falling with the square of the distance
+/// outside it and linearly to zero inside it (a uniform ball).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GravitySource {
+    /// Center, in blocks.
+    pub center: [f64; 3],
+    /// Radius, in blocks.
+    pub radius: f64,
+    /// Gravity at the radius, m/s².
+    pub surface_gravity: f64,
+}
+
+impl GravitySource {
+    /// The pull of this source at `pos` (m/s²).
+    #[must_use]
+    pub fn at(&self, pos: [f64; 3]) -> [f64; 3] {
+        let d = [
+            self.center[0] - pos[0],
+            self.center[1] - pos[1],
+            self.center[2] - pos[2],
+        ];
+        let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if r <= f64::EPSILON {
+            return [0.0; 3];
+        }
+        let g = if r < self.radius {
+            self.surface_gravity * r / self.radius
+        } else {
+            self.surface_gravity * (self.radius / r).powi(2)
+        };
+        [d[0] / r * g, d[1] / r * g, d[2] / r * g]
+    }
+}
+
+/// An approach zone (T4-07): a body whose center enters the box
+/// `min..max` (blocks) travels to dimension `to`, arriving with its center
+/// at `at`, keeping its velocity and orientation. `[[transition]]`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    /// Lowest corner, blocks.
+    pub min: [f64; 3],
+    /// Highest corner, blocks.
+    pub max: [f64; 3],
+    /// Target dimension id.
+    pub to: String,
+    /// Arrival position in the target, blocks; must lie outside the
+    /// target's own transitions.
+    pub at: [f64; 3],
+}
+
+impl Transition {
+    /// Whether `pos` lies in the zone.
+    #[must_use]
+    pub fn contains(&self, pos: [f64; 3]) -> bool {
+        (0..3).all(|i| pos[i] >= self.min[i] && pos[i] < self.max[i])
+    }
 }
 
 impl Default for DimensionPhysics {
@@ -54,11 +118,25 @@ impl Default for DimensionPhysics {
             pressure_by_altitude: Vec::new(),
             drag: 0.09,
             fluid_density: 1.0,
+            sources: Vec::new(),
         }
     }
 }
 
 impl DimensionPhysics {
+    /// Gravity at `pos` (m/s²): the uniform part plus every source.
+    #[must_use]
+    pub fn gravity_at(&self, pos: [f64; 3]) -> [f64; 3] {
+        let mut g = self.gravity;
+        for s in &self.sources {
+            let a = s.at(pos);
+            for i in 0..3 {
+                g[i] += a[i];
+            }
+        }
+        g
+    }
+
     /// Air pressure at height `y` (piecewise linear between the points, flat
     /// beyond them; the sea-level value without points).
     #[must_use]
@@ -97,6 +175,9 @@ pub struct DimensionDef {
     /// Physics.
     #[serde(default)]
     pub physics: DimensionPhysics,
+    /// Approach zones into other dimensions (T4-07; capability `space`).
+    #[serde(default, rename = "transition")]
+    pub transitions: Vec<Transition>,
 }
 
 fn default_height() -> [i32; 2] {
@@ -146,6 +227,27 @@ impl DimensionDef {
             .any(|w| w[1][0] <= w[0][0])
         {
             return bad("pressure_by_altitude heights must increase".into());
+        }
+        if p.sources.iter().any(|s| {
+            !(s.radius > 0.0 && s.radius.is_finite())
+                || !(0.0..=1000.0).contains(&s.surface_gravity)
+                || s.center.iter().any(|c| !c.is_finite())
+        }) {
+            return bad("gravity sources need a positive radius and 0..=1000 m/s²".into());
+        }
+        for t in &self.transitions {
+            let finite = t
+                .min
+                .iter()
+                .chain(&t.max)
+                .chain(&t.at)
+                .all(|c| c.is_finite());
+            if !finite || (0..3).any(|i| t.min[i] >= t.max[i]) {
+                return bad(format!("transition to {}: min must be below max", t.to));
+            }
+            if t.to == self.id {
+                return bad("a transition must lead to another dimension".into());
+            }
         }
         if self.generator.contains("..") || !self.generator.ends_with(".toml") {
             return bad("generator must be a .toml file inside the module".into());
@@ -197,6 +299,24 @@ pub fn from_mods(mods: &ModSet) -> Result<BTreeMap<String, DimensionDef>, Dimens
                 )));
             }
             out.insert(d.id.clone(), (d, m.id.clone()));
+        }
+    }
+    // Transitions lead to dimensions of the build, and arrive outside the
+    // target's own zones (no ping-pong).
+    for (id, (d, _)) in &out {
+        for t in &d.transitions {
+            let Some((target, _)) = out.get(&t.to) else {
+                return Err(DimensionError(format!(
+                    "dimension {id}: transition to {:?}, which the build does not define",
+                    t.to
+                )));
+            };
+            if target.transitions.iter().any(|z| z.contains(t.at)) {
+                return Err(DimensionError(format!(
+                    "dimension {id}: the transition to {} arrives inside one of {}'s own transitions",
+                    t.to, t.to
+                )));
+            }
         }
     }
     for (id, (d, owner)) in &out {
@@ -267,6 +387,57 @@ fluid_density = 1.0
         let d = DimensionDef::from_toml(base).expect("ok");
         assert_eq!(d.physics, DimensionPhysics::default());
         assert_eq!(d.sky, Sky::DayNight);
+    }
+
+    #[test]
+    fn gravity_sources_and_transitions_parse_and_pull() {
+        let d = DimensionDef::from_toml(
+            r#"
+id = "space"
+generator = "worldgen/space.toml"
+sky = "fixed"
+[physics]
+gravity = [0.0, 0.0, 0.0]
+pressure = 0.0
+[[physics.sources]]
+center = [0.0, 0.0, 1000.0]
+radius = 100.0
+surface_gravity = 9.8
+[[transition]]
+min = [-50.0, -50.0, 850.0]
+max = [50.0, 50.0, 900.0]
+to = "mars"
+at = [0.0, 300.0, 0.0]
+"#,
+        )
+        .expect("parses");
+        let p = &d.physics;
+        // At the surface: 9.8 towards the center; twice the radius: a quarter.
+        let at = |z: f64| p.gravity_at([0.0, 0.0, z]);
+        assert!((at(900.0)[2] - 9.8).abs() < 1e-9);
+        assert!((at(800.0)[2] - 9.8 / 4.0).abs() < 1e-9);
+        // Inside: linear to zero at the center; beyond: pulls the other way.
+        assert!((at(950.0)[2] - 4.9).abs() < 1e-9);
+        assert_eq!(at(1000.0), [0.0; 3]);
+        assert!(at(1200.0)[2] < 0.0);
+        assert!(d.transitions[0].contains([0.0, 0.0, 860.0]));
+        assert!(!d.transitions[0].contains([0.0, 0.0, 900.0]));
+        // Refused: an empty zone, a zone into itself, a zero radius.
+        let bad = |extra: &str| {
+            DimensionDef::from_toml(&format!(
+                "id = \"space\"\ngenerator = \"worldgen/space.toml\"\n{extra}"
+            ))
+            .is_err()
+        };
+        assert!(bad(
+            "[[transition]]\nmin = [0.0, 0.0, 0.0]\nmax = [0.0, 1.0, 1.0]\nto = \"mars\"\nat = [0.0, 0.0, 0.0]\n"
+        ));
+        assert!(bad(
+            "[[transition]]\nmin = [0.0, 0.0, 0.0]\nmax = [1.0, 1.0, 1.0]\nto = \"space\"\nat = [0.0, 0.0, 0.0]\n"
+        ));
+        assert!(bad(
+            "[[physics.sources]]\ncenter = [0.0, 0.0, 0.0]\nradius = 0.0\nsurface_gravity = 1.0\n"
+        ));
     }
 
     #[test]

@@ -9,6 +9,12 @@
 //! whose `Spawn` tells the client to start its world again. Player files
 //! record the dimension, so a returning player joins where it left.
 //!
+//! Approach zones (T4-07, capability `space`): after the worlds tick, a
+//! player or a grid whose center lies in one of its dimension's
+//! `[[transition]]` boxes travels to the target dimension, arriving with its
+//! center at the zone's `at`, keeping velocity and orientation. A grid gets
+//! a new id in the target world ([`Node::grid_travels`] records both).
+//!
 //! A build with one dimension runs the world directly, without the node.
 
 use std::collections::HashMap;
@@ -18,6 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
+
+use world::dimension::{DimensionDef, Transition};
 
 use crate::game::{TICK_RATE, ToConn, ToWorld, World};
 use crate::players;
@@ -36,6 +44,18 @@ pub struct Node {
     /// Whether players may travel with [`TRAVEL_COMMAND`].
     commands: bool,
     travels: u64,
+    /// Approach zones of each world, in the order of `worlds` (T4-07).
+    transitions: Vec<Vec<Transition>>,
+    grid_travels: Vec<GridTravel>,
+}
+
+/// A grid that went through an approach zone (T4-07).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GridTravel {
+    /// Where it was, and its id there.
+    pub from: (String, u64),
+    /// Where it is now, and its new id there.
+    pub to: (String, u64),
 }
 
 impl Node {
@@ -48,6 +68,55 @@ impl Node {
             dir,
             commands,
             travels: 0,
+            transitions: Vec::new(),
+            grid_travels: Vec::new(),
+        }
+    }
+
+    /// Takes the approach zones of every world from the build's dimension
+    /// definitions (T4-07).
+    #[must_use]
+    pub fn with_transitions(
+        mut self,
+        dimensions: &std::collections::BTreeMap<String, DimensionDef>,
+    ) -> Self {
+        self.transitions = self
+            .worlds
+            .iter()
+            .map(|w| {
+                dimensions
+                    .get(w.dimension())
+                    .map(|d| d.transitions.clone())
+                    .unwrap_or_default()
+            })
+            .collect();
+        self
+    }
+
+    /// Grids moved through approach zones so far.
+    #[must_use]
+    pub fn grid_travels(&self) -> &[GridTravel] {
+        &self.grid_travels
+    }
+
+    /// The worlds, to change (tests: grids and players without connections).
+    #[doc(hidden)]
+    pub fn worlds_mut(&mut self) -> &mut [World] {
+        &mut self.worlds
+    }
+
+    /// Adds a spawned player without a connection to `dimension` (tests).
+    #[doc(hidden)]
+    pub fn insert_player_for_test(
+        &mut self,
+        id: &str,
+        dimension: &str,
+        pos: glam::DVec3,
+        out: tokio::sync::mpsc::UnboundedSender<ToConn>,
+    ) {
+        if let Some(i) = self.index_of(dimension) {
+            self.worlds[i].insert_player_for_test(id, pos, out);
+            self.at.insert(id.to_owned(), i);
         }
     }
 
@@ -117,7 +186,64 @@ impl Node {
         for w in &mut self.worlds {
             w.step(start);
         }
+        self.cross_transitions();
         true
+    }
+
+    /// Players and grids in an approach zone travel (T4-07).
+    fn cross_transitions(&mut self) {
+        if self.transitions.iter().all(Vec::is_empty) {
+            return;
+        }
+        let mut players = Vec::new();
+        for (id, &i) in &self.at {
+            let Some(pos) = self.worlds[i].player_pos(id) else {
+                continue;
+            };
+            let zones = self.transitions.get(i).map_or(&[][..], Vec::as_slice);
+            if let Some(t) = zones.iter().find(|t| t.contains(pos.to_array())) {
+                players.push((id.clone(), t.to.clone(), t.at));
+            }
+        }
+        for (id, to, at) in players {
+            if let Err(e) = self.travel(&id, &to, Some(at)) {
+                eprintln!("server: {id} at an approach zone to {to}: {e}");
+            }
+        }
+        #[cfg(feature = "moving_grids")]
+        self.move_grids();
+    }
+
+    #[cfg(feature = "moving_grids")]
+    fn move_grids(&mut self) {
+        for i in 0..self.worlds.len() {
+            let zones = self.transitions.get(i).cloned().unwrap_or_default();
+            for (mut grid, k) in self.worlds[i].take_grids_in(&zones) {
+                let t = &zones[k];
+                let from = (self.worlds[i].dimension().to_owned(), grid.id().0);
+                let kept = grid.clone();
+                let com = crate::grids::center_of(&grid);
+                grid.pose.position += glam::DVec3::from_array(t.at) - com;
+                let entered = match self.index_of(&t.to) {
+                    Some(to) => self.worlds[to].insert_grid(grid.with_id(sim::grids::GridId(0))),
+                    None => Err("no such dimension".into()),
+                };
+                match entered {
+                    Ok(new) => self.grid_travels.push(GridTravel {
+                        from,
+                        to: (t.to.clone(), new.0),
+                    }),
+                    Err(e) => {
+                        // Never lose a grid: it stays where it was (dormant).
+                        eprintln!(
+                            "server: grid {} of {} could not enter {}: {e}",
+                            from.1, from.0, t.to
+                        );
+                        let _ = self.worlds[i].insert_grid(kept);
+                    }
+                }
+            }
+        }
     }
 
     fn route(&mut self, msg: ToWorld) {

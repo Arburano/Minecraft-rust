@@ -118,6 +118,33 @@ fn lift_raises_a_balloon_grid_but_not_in_vacuum() {
 }
 
 #[test]
+fn a_gravity_source_pulls_a_grid_in_vacuum() {
+    // T4-07: no uniform gravity, no air; a planet 100 blocks along +x.
+    let reg = registry();
+    let terrain = MapTerrain::default();
+    let space = DimensionPhysics {
+        gravity: [0.0; 3],
+        pressure: 0.0,
+        sources: vec![world::dimension::GravitySource {
+            center: [100.0, 50.0, 0.0],
+            radius: 50.0,
+            surface_gravity: 9.8,
+        }],
+        ..DimensionPhysics::default()
+    };
+    let mut w = world(&reg, space);
+    let g = cube(&reg, 1, "t:stone", 2, DVec3::new(-1.0, 49.0, -1.0));
+    w.insert(g).expect("insert");
+    for _ in 0..20 {
+        w.step(&terrain, &[DVec3::ZERO]);
+    }
+    let v = w.grid(GridId(1)).expect("grid").velocity.linear;
+    // 1 s at 9.8 × (50 / 100)² ≈ 2.45 m/s towards the source, nothing else.
+    assert!((v.x - 2.45).abs() < 0.2, "{v:?}");
+    assert!(v.y.abs() < 0.05 && v.z.abs() < 0.05, "{v:?}");
+}
+
+#[test]
 fn light_wood_floats_in_water() {
     let reg = registry();
     let mut terrain = floor(&reg);

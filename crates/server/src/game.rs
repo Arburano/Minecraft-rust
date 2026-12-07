@@ -1706,6 +1706,50 @@ impl World {
         Ok(id)
     }
 
+    /// Takes out every grid whose center of mass lies in one of `zones`
+    /// (T4-07 approach zones), simulated or dormant, with the index of the
+    /// zone. Called by the node between ticks, which puts them in the
+    /// target dimension.
+    pub fn take_grids_in(
+        &mut self,
+        zones: &[world::dimension::Transition],
+    ) -> Vec<(sim::grids::Grid, usize)> {
+        let mut out = Vec::new();
+        let Some(node) = self.grids.as_mut() else {
+            return out;
+        };
+        if zones.is_empty() {
+            return out;
+        }
+        let zone_of = |com: DVec3| zones.iter().position(|z| z.contains(com.to_array()));
+        for r in &mut self.regions {
+            let Some(gw) = r.grids.as_mut() else {
+                continue;
+            };
+            let leaving: Vec<(sim::grids::GridId, usize)> = gw
+                .ids()
+                .filter_map(|id| Some((id, zone_of(gw.center_of_mass(id)?)?)))
+                .collect();
+            for (id, k) in leaving {
+                if let Some(g) = gw.remove(id) {
+                    node.owner.remove(&id);
+                    out.push((g, k));
+                }
+            }
+        }
+        let dormant: Vec<(sim::grids::GridId, usize)> = node
+            .dormant
+            .iter()
+            .filter_map(|(&id, g)| Some((id, zone_of(crate::grids::center_of(g))?)))
+            .collect();
+        for (id, k) in dormant {
+            if let Some(g) = node.dormant.remove(&id) {
+                out.push((g, k));
+            }
+        }
+        out
+    }
+
     /// Every grid id of this world, sorted.
     #[must_use]
     pub fn grid_ids(&self) -> Vec<sim::grids::GridId> {

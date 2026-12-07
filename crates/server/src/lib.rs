@@ -369,6 +369,19 @@ impl Server {
                 dimensions.keys().cloned().collect::<Vec<_>>().join(", ")
             )));
         }
+        // Gravity sources and approach zones are the `space` capability (T4-07).
+        let spatial: Vec<&str> = dimensions
+            .values()
+            .filter(|d| !d.transitions.is_empty() || !d.physics.sources.is_empty())
+            .map(|d| d.id.as_str())
+            .collect();
+        if !spatial.is_empty() && !mods.capabilities().contains(world::Capability::Space) {
+            return Err(data(&format!(
+                "build {}: dimensions {} have gravity sources or approach zones; a mod must require the `space` capability",
+                mods.build(),
+                spatial.join(", ")
+            )));
+        }
         let storage = Storage::start(
             store,
             Arc::clone(&registry),
@@ -540,7 +553,9 @@ impl Server {
                 } else {
                     let mut worlds = vec![world];
                     worlds.extend(others);
-                    node::Node::new(worlds, dir, commands).run(world_rx, world_stop);
+                    node::Node::new(worlds, dir, commands)
+                        .with_transitions(&dimensions)
+                        .run(world_rx, world_stop);
                 }
             })
             .map_err(|e| ServerError::World(e.to_string()))?;
