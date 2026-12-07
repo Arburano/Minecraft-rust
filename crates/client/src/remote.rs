@@ -431,7 +431,9 @@ fn decode_payload(
             s.remap(table, registry.missing());
         }
     }
-    Column::from_sections(record.pos, bounds, record.sections, registry)
+    let mut column = Column::from_sections(record.pos, bounds, record.sections, registry)?;
+    column.set_biomes(&record.biomes);
+    Some(column)
 }
 
 /// A far-LOD tile in this client's block IDs (unknown states become the

@@ -248,6 +248,7 @@ fn stage_1_saves_open_on_the_embedded_server() {
                 sections,
                 light: Vec::new(),
                 entities: Vec::new(),
+                biomes: Vec::new(),
             })
             .expect("save");
     }

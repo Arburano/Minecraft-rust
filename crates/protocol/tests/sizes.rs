@@ -81,6 +81,7 @@ fn generated_columns_compress_as_expected() {
                 sections: column.sections().to_vec(),
                 light: Vec::new(),
                 entities: Vec::new(),
+                biomes: Vec::new(),
             };
             raw.push(world::storage::encode_column(&record, 0).len());
             let msg = ChunkStream::Column(ColumnPayload::encode(&record, 0).expect("payload"));

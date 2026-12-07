@@ -39,6 +39,7 @@ fn bench_storage(c: &mut Criterion) {
             sections: col.sections().to_vec(),
             light: Vec::new(),
             entities: Vec::new(),
+            biomes: Vec::new(),
         })
         .collect();
     let raw: usize = records.iter().map(|r| encode_column(r, 0).len()).sum();

@@ -1,0 +1,28 @@
+# T1-46. Biome tints for grass and leaves
+
+- **Status:** in-progress (cloud autopilot)
+- **Depends on:** — (follow-up of T1-38)
+- **Owner:** agent (cloud autopilot) + laptop look check
+
+## Goal
+
+Grass and leaves take the color of the biome they grow in, with smooth borders, without breaking greedy merging. Design: [T1-38, "Design: biome tints"](T1-38-gameplay-polish-part-1.md#design-biome-tints-for-t1-46).
+
+## Plan
+
+1. **Biome index in the column, the store and the stream.** `Column` keeps a 16 × 16 `u8` biome index (`biome(x, z)`, `biomes()`, `set_biomes`); the generator fills it from the surface pass; column record version 2 appends it as a blob (version 1 records still decode, biomes 0); `PROTOCOL_VERSION` 8 → 9.
+2. **Tints in the data.** `grass_tint` / `foliage_tint` per biome in the worldgen data (sRGB hex); a biome without them takes today's fixed colors (`textures.rs::tint_color`). The client gets the dimension's biome tint list from the same mod data.
+3. **Untinted texture layers + a tint kind per layer.** The texture array stores tinted textures gray; a per-layer `tint: none | grass | foliage` flag reaches the shader.
+4. **Tint atlas.** A 2D RGBA8 atlas around the camera (one texel per block column, grass and foliage), each texel the 5 × 5 average (smooth borders), filled on the client when a column and its neighbours are present, uploaded like the light atlas.
+5. **Shader.** The terrain fragment shader multiplies tinted layers by the atlas texel; validation test; golden images.
+6. **Docs + laptop look check** (`needs-owner`).
+
+## Deliverables
+
+- Part 1 (done): `world::Column::{biome, biomes, set_biomes}`, `world::storage::{RECORD_VERSION = 2, OLDEST_RECORD_VERSION = 1}`, `ColumnRecord::{biomes, of_column}`; `ProtoColumn::into_column` keeps the biome index; server and client decode it; `PROTOCOL_VERSION = 9` (golden `header.bin` regenerated). The committed v1 region golden file still decodes (biomes empty).
+
+## Exit checks
+
+- Tests: `biome_index_round_trips_and_old_records_decode`, `golden_region_file_decodes` (v1 compatibility), `random_columns_round_trip` (biomes), `generated_columns_keep_their_biome_index`, protocol round trips with a biome index.
+- Blend on a two-biome border (unit test), shader validation, golden images.
+- Laptop: the look of tinted grass and leaves at biome borders.

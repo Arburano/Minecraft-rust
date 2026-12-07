@@ -410,7 +410,8 @@ impl ProtoColumn {
         }
     }
 
-    /// Packs into palette sections and computes the heightmap.
+    /// Packs into palette sections, computes the heightmap and keeps the
+    /// biome index of every block column (T1-46).
     #[must_use]
     pub fn into_column(self, registry: &Registry) -> Option<Column> {
         let sections = self
@@ -422,7 +423,10 @@ impl ProtoColumn {
                 Section::from_blocks(&arr)
             })
             .collect();
-        Column::from_sections(self.pos, self.bounds, sections, registry)
+        let mut column = Column::from_sections(self.pos, self.bounds, sections, registry)?;
+        let biomes: [u8; 256] = std::array::from_fn(|i| self.surface[i].biome);
+        column.set_biomes(&biomes);
+        Some(column)
     }
 
     /// FNV-1a hash of every block in YZX order (the determinism check).

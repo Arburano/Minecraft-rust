@@ -492,3 +492,28 @@ fn the_top_block_matches_the_generated_column() {
     }
     assert!(matched * 10 >= checked * 9, "{matched} of {checked} match");
 }
+
+/// T1-46: a finished column keeps the biome of every block column, as the
+/// cheap surface pass picks it.
+#[test]
+fn generated_columns_keep_their_biome_index() {
+    let reg = registry();
+    let ctx = context(&reg, 2026);
+    let pipeline = Pipeline::overworld();
+    let mut seen = HashSet::new();
+    for (cx, cz) in [(0, 0), (40, -7), (-90, 130), (300, 300)] {
+        let pos = ColumnPos { x: cx, z: cz };
+        let column = pipeline
+            .generate(&ctx, pos)
+            .into_column(&reg)
+            .expect("column");
+        for z in 0..16 {
+            for x in 0..16 {
+                let s = ctx.surface(cx * 16 + x as i32, cz * 16 + z as i32);
+                assert_eq!(column.biome(x, z), s.biome, "({cx}, {cz}) local ({x}, {z})");
+                seen.insert(s.biome);
+            }
+        }
+    }
+    assert!(!seen.is_empty());
+}

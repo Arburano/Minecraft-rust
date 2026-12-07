@@ -247,5 +247,6 @@ pub fn small_record() -> ColumnRecord {
         sections,
         light: Vec::new(),
         entities: Vec::new(),
+        biomes: (0..=255).collect(),
     }
 }

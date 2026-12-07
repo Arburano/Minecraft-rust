@@ -54,6 +54,7 @@ fn corpus_records() -> Vec<ColumnRecord> {
             sections: c.sections().to_vec(),
             light: vec![(c.x + c.z) as u8; 7],
             entities: Vec::new(),
+            biomes: Vec::new(),
         })
         .collect()
 }
@@ -121,9 +122,11 @@ fn ids_are_remapped_when_the_mod_set_changes() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The committed region file (written by format v1 from the T0-12 corpus)
-/// still decodes to the corpus. Regenerate after an intended format change
-/// (and a FORMAT_VERSION bump) with `UPDATE_GOLDEN=1`.
+/// The committed region file (written by format v1 with version 1 column
+/// records, no biomes, from the T0-12 corpus) still decodes to the corpus:
+/// the backward-compatibility check for record version 2 (T1-46).
+/// Regenerate only after an intended break (a FORMAT_VERSION bump) with
+/// `UPDATE_GOLDEN=1`.
 #[test]
 fn golden_region_file_decodes() {
     let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/r.0.0.bin");
@@ -146,6 +149,7 @@ fn golden_region_file_decodes() {
         let (back, table) = decode_column(&bytes).expect("decodes");
         assert_eq!(table, 0);
         assert!(same_blocks(&back.sections, &r.sections));
+        assert!(back.biomes.is_empty(), "version 1 records carry no biomes");
     }
     let _ = std::fs::remove_file(copy);
 }
@@ -153,10 +157,15 @@ fn golden_region_file_decodes() {
 #[test]
 fn other_format_versions_are_rejected() {
     let mut bytes = world::storage::encode_column(&corpus_records()[0], 0);
-    bytes[..4].copy_from_slice(&2u32.to_le_bytes());
+    bytes[..4].copy_from_slice(&3u32.to_le_bytes());
     assert!(matches!(
         decode_column(&bytes),
-        Err(StorageError::Version(2))
+        Err(StorageError::Version(3))
+    ));
+    bytes[..4].copy_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(
+        decode_column(&bytes),
+        Err(StorageError::Version(0))
     ));
     let wrong = WorldBounds {
         min_section_y: -4,
@@ -222,7 +231,8 @@ proptest! {
         let dir = temp(&format!("prop-{x}-{z}"));
         let reg = corpus_registry(false, None);
         let sections: Vec<Section> = params.iter().map(|&(d, seed)| make_section(d, seed)).collect();
-        let rec = ColumnRecord { pos: ColumnPos { x, z }, bounds: BOUNDS, sections, light, entities: vec![1] };
+        let biomes = vec![(x ^ z) as u8; 256];
+        let rec = ColumnRecord { pos: ColumnPos { x, z }, bounds: BOUNDS, sections, light, entities: vec![1], biomes };
         let mut store = WorldStore::open(&dir, &reg, BOUNDS).expect("open");
         store.save(&rec).expect("save");
         store.save(&rec).expect("save twice (copy-on-write)");
@@ -230,6 +240,36 @@ proptest! {
         prop_assert!(same_blocks(&back.sections, &rec.sections));
         prop_assert_eq!(&back.light, &rec.light);
         prop_assert_eq!(&back.entities, &rec.entities);
+        prop_assert_eq!(&back.biomes, &rec.biomes);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// T1-46: record version 2 carries the biome index; a version 1 record (no
+/// biome blob) still decodes with an empty index, and a wrong-sized index is
+/// refused.
+#[test]
+fn biome_index_round_trips_and_old_records_decode() {
+    let mut rec = corpus_records()[0].clone();
+    rec.biomes = (0..=255u8).collect();
+    let bytes = world::storage::encode_column(&rec, 0);
+    let (back, _) = decode_column(&bytes).expect("decodes");
+    assert_eq!(back.biomes, rec.biomes);
+
+    // The same record as version 1: no biome blob at the end.
+    let mut v1 = bytes[..bytes.len() - 4 - 256].to_vec();
+    v1[..4].copy_from_slice(&1u32.to_le_bytes());
+    let (old, _) = decode_column(&v1).expect("version 1 decodes");
+    assert!(old.biomes.is_empty());
+    assert!(same_blocks(&old.sections, &rec.sections));
+
+    rec.biomes = vec![1; 10];
+    assert!(decode_column(&world::storage::encode_column(&rec, 0)).is_err());
+
+    // A live column takes the index (or zeros for an old record).
+    let mut column = world::Column::new(rec.pos, BOUNDS);
+    assert!(column.set_biomes(&back.biomes));
+    assert_eq!(column.biome(5, 7), 7 * 16 + 5);
+    assert!(!column.set_biomes(&[]));
+    assert_eq!(column.biome(5, 7), 0);
 }
