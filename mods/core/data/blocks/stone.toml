@@ -6,3 +6,4 @@ hardness = 1.5
 tool = "pickaxe"
 opaque = true
 light_emission = 0
+drop = "core:cobblestone"          # T1-58: what digging gives in survival

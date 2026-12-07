@@ -184,7 +184,27 @@ pub fn client_events() -> Vec<ClientEvent> {
             dimension: 1,
             pos: BlockXyz { x: 1, y: 70, z: 3 },
             state: 2,
+            slot: 4,
         },
+        ClientEvent::Inventory {
+            seq: 3,
+            action: InventoryAction::Move {
+                from: 0,
+                to: 9,
+                count: 32,
+            },
+        },
+        ClientEvent::Inventory {
+            seq: 4,
+            action: InventoryAction::Set {
+                slot: 2,
+                stack: WireStack {
+                    state: 5,
+                    count: 64,
+                },
+            },
+        },
+        ClientEvent::SetGameMode { mode: 1 },
     ]
 }
 
@@ -194,6 +214,16 @@ pub fn server_events() -> Vec<ServerEvent> {
             from: "Alex_42".into(),
             text: "hi all".into(),
         },
+        ServerEvent::Inventory {
+            ack: 4,
+            slots: (0..INVENTORY_SLOTS as u16)
+                .map(|i| WireStack {
+                    state: i,
+                    count: (i % 3) as u8,
+                })
+                .collect(),
+        },
+        ServerEvent::GameMode { mode: 0 },
         ServerEvent::BlockChanges {
             dimension: 0,
             changes: vec![

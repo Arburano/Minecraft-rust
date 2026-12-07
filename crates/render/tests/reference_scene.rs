@@ -36,7 +36,7 @@ use render::graph::{BUILTIN_DEFAULT, GraphLimits, GraphManifest, SUPPORTED_STAGE
 use render::terrain::camera::{look_to, perspective};
 use render::terrain::post::PostPass;
 use render::terrain::renderer::{
-    CameraParams, DEPTH_FORMAT, TerrainPath, TerrainRenderer, TerrainTextures,
+    CameraParams, DEPTH_FORMAT, RelativeView, TerrainPath, TerrainRenderer, TerrainTextures,
 };
 use world::coords::{BlockPos, MeshChunkPos, SectionPos};
 use world::{
@@ -518,23 +518,43 @@ fn shoot(
     eye: Vec3,
     dir: Vec3,
 ) -> Vec<u8> {
-    let view_proj: Mat4 = perspective(
-        70f32.to_radians(),
-        WIDTH as f32 / HEIGHT as f32,
-        0.05,
-        256.0,
-    ) * look_to(eye, dir.normalize(), Vec3::Y);
-    r.prepare(
+    let view_proj: Mat4 = projection() * look_to(eye, dir.normalize(), Vec3::Y);
+    shoot_camera(
+        device,
         queue,
+        r,
+        post,
+        t,
         &CameraParams {
+            relative: None,
             view_proj,
             position: eye,
             daylight: 1.0,
             fog: (160.0, 240.0),
             sky: SKY,
         },
-        None,
-    );
+    )
+}
+
+fn projection() -> Mat4 {
+    perspective(
+        70f32.to_radians(),
+        WIDTH as f32 / HEIGHT as f32,
+        0.05,
+        256.0,
+    )
+}
+
+/// Renders `camera`; returns RGB8 pixels, top row first.
+fn shoot_camera(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    r: &mut TerrainRenderer,
+    post: Option<&PostPass>,
+    t: &Target,
+    camera: &CameraParams,
+) -> Vec<u8> {
+    r.prepare(queue, camera, None);
     let mut enc = device.create_command_encoder(&Default::default());
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -823,6 +843,88 @@ fn shader_pack_has_its_own_golden_images() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// Camera-relative drawing (T4-07): the scene moved 10⁶ blocks along x and
+/// z draws as at the origin. Drawn from the world origin in `f32` instead,
+/// the same scene there is visibly wrong.
+#[test]
+fn the_scene_far_from_the_origin_draws_as_at_the_origin() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    // 10⁶ blocks = 15 625 batches of 64 = 62 500 sections of 16.
+    const FAR: i32 = 1_000_000;
+    let scene = prepare_scene();
+    let mut far = prepare_scene();
+    for (p, _) in &mut far.batches {
+        *p += IVec3::new(FAR / 64, 0, FAR / 64);
+    }
+    for (p, _) in &mut far.lights {
+        *p += IVec3::new(FAR / 16, 0, FAR / 16);
+    }
+    let t = target(&device);
+    let mut near_r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let mut far_r = renderer(&device, &queue, TerrainPath::PullingIndexed, &far);
+    let offset = glam::DVec3::new(f64::from(FAR), 0.0, f64::from(FAR));
+    let camera = |eye: glam::DVec3, dir: Vec3, relative: bool| {
+        let dir = dir.normalize();
+        CameraParams {
+            relative: relative.then(|| RelativeView::new(projection(), eye, dir)),
+            view_proj: projection() * look_to(eye.as_vec3(), dir, Vec3::Y),
+            position: eye.as_vec3(),
+            daylight: 1.0,
+            fog: (160.0, 240.0),
+            sky: SKY,
+        }
+    };
+    let mut failures = Vec::new();
+    let mut worse = 0;
+    for (name, eye, dir) in cameras() {
+        let eye = eye.as_dvec3();
+        let near = shoot_camera(
+            &device,
+            &queue,
+            &mut near_r,
+            None,
+            &t,
+            &camera(eye, dir, true),
+        );
+        let at_far = shoot_camera(
+            &device,
+            &queue,
+            &mut far_r,
+            None,
+            &t,
+            &camera(eye + offset, dir, true),
+        );
+        let absolute = shoot_camera(
+            &device,
+            &queue,
+            &mut far_r,
+            None,
+            &t,
+            &camera(eye + offset, dir, false),
+        );
+        let (d, _) = compare(&at_far, &near);
+        let (a, _) = compare(&absolute, &near);
+        println!(
+            "{name}: relative at 10^6 differs in {:.2}% of the pixels, absolute f32 in {:.2}%",
+            d.share() * 100.0,
+            a.share() * 100.0
+        );
+        if !d.passes() {
+            failures.push(format!("{name}: {:.2}% different", d.share() * 100.0));
+        }
+        if a.share() > d.share() {
+            worse += 1;
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    assert!(
+        worse > cameras().len() / 2,
+        "absolute f32 drawing at 10^6 should be visibly worse ({worse} cameras)"
+    );
+}
+
 /// Smooth light and ambient occlusion (T1-36) have their own golden images,
 /// and change the picture: corners and light edges differ from the flat
 /// light of the default golden images on every camera with geometry.
@@ -914,6 +1016,7 @@ const SUN: Vec3 = Vec3::new(0.45, 0.8, 0.35);
 
 fn camera_params(eye: Vec3, dir: Vec3) -> CameraParams {
     CameraParams {
+        relative: None,
         view_proj: perspective(
             70f32.to_radians(),
             WIDTH as f32 / HEIGHT as f32,

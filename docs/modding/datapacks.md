@@ -36,6 +36,10 @@ states = { facing = ["north", "south", "east", "west", "up", "down"], waterlogge
 components = ["copper_pipes:flow"]      # behavior from WASM
 tick = "none"                           # none | random | scheduled
 tags = ["physics:structural"]           # namespace:path; the engine reads only physics:* (below)
+drop = "copper_pipes:copper_pipe"       # what digging gives in survival (T1-58): omitted = the block
+                                        # itself, "" = nothing, "ns:block" = another block's item
+item = true                             # false: not an item (not in the creative catalog, never
+                                        # held or dropped), e.g. water
 
 # Rigid-body data for moving grids (ADR-0019; read only with the `moving_grids`
 # capability). Every value is optional; defaults come from `collision`

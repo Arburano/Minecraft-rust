@@ -12,7 +12,7 @@ use render::terrain::camera::{look_to, perspective};
 use render::terrain::culling::{Frustum, cave_visible};
 use render::terrain::profiles::RenderSettings;
 use render::terrain::renderer::{
-    CameraParams, FrameStats, TerrainPath, TerrainRenderer, TerrainTextures,
+    CameraParams, FrameStats, RelativeView, TerrainPath, TerrainRenderer, TerrainTextures,
 };
 
 /// Quads the shared buffer holds (8 bytes each, 96 MiB). Measured need
@@ -366,8 +366,8 @@ impl WorldView {
         aspect: f32,
         alpha: f64,
     ) -> FrameStats {
-        let (eye, dir) = session.camera(alpha);
-        let (eye, dir) = (eye.as_vec3(), dir.as_vec3());
+        let (eye_f64, dir) = session.camera(alpha);
+        let (eye, dir) = (eye_f64.as_vec3(), dir.as_vec3());
         let far = settings.render_distance as f32 * 16.0;
         // The far plane reaches every loaded block: the render distance
         // horizontally and the whole world height vertically, so the terrain
@@ -381,8 +381,10 @@ impl WorldView {
             .abs()
             .max((eye.y - bounds.max_y() as f32).abs());
         let terrain_far = (far + 32.0).hypot(height);
-        let view_proj = perspective(fov_degrees.to_radians(), aspect, 0.1, terrain_far)
-            * look_to(eye, dir, Vec3::Y);
+        let proj = perspective(fov_degrees.to_radians(), aspect, 0.1, terrain_far);
+        let view_proj = proj * look_to(eye, dir, Vec3::Y);
+        // Camera-relative drawing (T4-07): precise far from the origin.
+        let relative = RelativeView::new(proj, eye_f64, dir);
         // With the far view on, the fog moves out to its end: the terrain
         // edge meets the LOD instead of fading into the sky (T1-28).
         let lod_far = session.far_view() as f32;
@@ -410,6 +412,7 @@ impl WorldView {
             (terrain_far * 4.0, terrain_far * 4.0 + 1.0)
         };
         let camera = CameraParams {
+            relative: Some(relative),
             view_proj,
             position: eye,
             daylight: 1.0,

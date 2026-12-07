@@ -1,6 +1,7 @@
 //! The window, the frame loop, input, and the switch between the menu and a
 //! running world.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use client::session::{Session, SessionConfig};
 use client::settings::{GUI_SCALE, Settings};
 use render::selection::select_for_surface;
 use render::terrain::renderer::{DEPTH_FORMAT, TerrainPath};
+use sim::inventory::{GameMode, ItemStack};
 use sim::physics::PlayerInput;
 use winit::application::ApplicationHandler;
 use winit::event::{
@@ -187,10 +189,17 @@ struct Game {
     keys: Keys,
     paused: bool,
     acc: Duration,
-    hotbar: Vec<(world::BlockStateId, &'static str)>,
-    /// Hotbar icons, in hotbar order (T1-49).
-    icons: Vec<Option<egui::TextureHandle>>,
+    /// Icons of every item (T1-49, T1-58).
+    icons: HashMap<world::BlockStateId, egui::TextureHandle>,
     selected: usize,
+    /// The inventory screen is open (E, T1-58).
+    inv_open: bool,
+    /// Items picked up in the inventory screen.
+    cursor: Option<Cursor>,
+    /// F4 held: the mode releasing it chooses (T1-58).
+    switcher: Option<GameMode>,
+    /// The game mode last shown, to announce a change.
+    shown_mode: Option<GameMode>,
     /// The slot whose name shows over the hotbar, and since when.
     name_shown: (usize, Instant),
     debug: bool,
@@ -214,17 +223,21 @@ struct Game {
     playing_since: Option<Instant>,
 }
 
-const HOTBAR: [&str; 9] = [
-    "stone",
-    "dirt",
-    "grass_block",
-    "cobblestone",
-    "oak_planks",
-    "oak_log",
-    "glass",
-    "torch",
-    "glowstone",
-];
+/// Where the items on the inventory cursor come from (T1-58).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CursorFrom {
+    /// An inventory slot: the items stay there until put down.
+    Slot(u8),
+    /// The creative catalog: endless.
+    Catalog,
+}
+
+/// Items picked up in the inventory screen (T1-58).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cursor {
+    from: CursorFrom,
+    stack: ItemStack,
+}
 
 /// The application.
 pub struct App {
@@ -241,6 +254,8 @@ pub struct App {
     first_frame_done: bool,
     grabbed: bool,
     textures_line: String,
+    /// The creative catalog's search text (T1-58).
+    inv_search: String,
     bench: Option<crate::bench::Bench>,
     bench_world: Option<PathBuf>,
     /// Where the current frame's time goes (T1-25 spike attribution).
@@ -286,6 +301,7 @@ impl App {
             first_frame_done: false,
             grabbed: false,
             textures_line: String::new(),
+            inv_search: String::new(),
             bench: None,
             bench_world: None,
             cost: crate::bench::FrameCost::default(),
@@ -537,25 +553,19 @@ impl App {
                     gpu.config.format,
                     &textures,
                 );
-                let hotbar: Vec<_> = HOTBAR
-                    .iter()
-                    .filter_map(|n| {
-                        session
-                            .registry()
-                            .state_id(&format!("core:{n}"))
-                            .map(|id| (id, *n))
-                    })
-                    .collect();
-                let icons = hotbar_icons(&self.egui_ctx, &textures, session.registry(), &hotbar);
+                let icons = item_icons(&self.egui_ctx, &textures, session.registry());
                 self.game = Some(Game {
                     session,
                     view,
                     keys: Keys::default(),
                     paused: false,
                     acc: Duration::ZERO,
-                    hotbar,
                     icons,
                     selected: 0,
+                    inv_open: false,
+                    cursor: None,
+                    switcher: None,
+                    shown_mode: None,
                     name_shown: (0, Instant::now()),
                     debug: false,
                     hud_hidden: false,
@@ -716,12 +726,7 @@ impl App {
             game.session.registry(),
         );
         game.view.set_textures(&gpu.device, &gpu.queue, &textures);
-        game.icons = hotbar_icons(
-            &self.egui_ctx,
-            &textures,
-            game.session.registry(),
-            &game.hotbar,
-        );
+        game.icons = item_icons(&self.egui_ctx, &textures, game.session.registry());
         game.session.set_lod_colors(client::textures::lod_colors(
             &textures,
             game.session.registry().len(),
@@ -756,8 +761,22 @@ impl App {
         }
     }
 
+    /// The world takes the mouse: not paused, no inventory screen open.
     fn playing(&self) -> bool {
-        self.game.as_ref().is_some_and(|g| !g.paused)
+        self.game.as_ref().is_some_and(|g| !g.paused && !g.inv_open)
+    }
+
+    /// Opens or closes the inventory screen (T1-58).
+    fn set_inventory(&mut self, open: bool) {
+        let Some(g) = &mut self.game else { return };
+        if open && g.paused {
+            return;
+        }
+        g.inv_open = open;
+        g.cursor = None;
+        g.keys = Keys::default();
+        let grab = !open && !g.paused;
+        self.set_grab(grab);
     }
 
     fn game_key(&mut self, code: KeyCode, down: bool) {
@@ -772,8 +791,38 @@ impl App {
             }
             return;
         }
+        // The inventory screen (T1-58): E or Esc closes it; while the
+        // search field has the keyboard only Esc does.
+        if self.game.as_ref().is_some_and(|g| g.inv_open) {
+            let typing = self.egui_ctx.egui_wants_keyboard_input();
+            if down && (code == KeyCode::Escape || (code == KeyCode::KeyE && !typing)) {
+                self.set_inventory(false);
+            }
+            return;
+        }
+        if code == KeyCode::KeyE && down && self.game.as_ref().is_some_and(|g| !g.paused) {
+            self.set_inventory(true);
+            return;
+        }
         let Some(game) = &mut self.game else { return };
         match code {
+            // The game mode switcher (T1-58): hold F4, F5 (or the wheel or
+            // a click) moves on, releasing F4 chooses.
+            KeyCode::F4 => {
+                if down && !game.paused {
+                    game.switcher = Some(game.session.game_mode().next());
+                } else if !down
+                    && let Some(m) = game.switcher.take()
+                    && m != game.session.game_mode()
+                {
+                    game.session.set_game_mode(m);
+                }
+            }
+            KeyCode::F5 if down => {
+                if let Some(m) = &mut game.switcher {
+                    *m = m.next();
+                }
+            }
             KeyCode::KeyW => game.keys.forward = down,
             KeyCode::KeyS => game.keys.back = down,
             KeyCode::KeyA => game.keys.left = down,
@@ -797,6 +846,7 @@ impl App {
             KeyCode::AltLeft | KeyCode::AltRight => game.keys.zoom = down,
             KeyCode::Escape if down => {
                 game.paused = !game.paused;
+                game.switcher = None;
                 game.keys = Keys::default();
                 let grab = !game.paused;
                 self.set_grab(grab);
@@ -815,9 +865,7 @@ impl App {
                 ]
                 .iter()
                 .position(|&k| k == code);
-                if let Some(i) = digit
-                    && i < game.hotbar.len()
-                {
+                if let Some(i) = digit {
                     game.selected = i;
                 }
             }
@@ -912,24 +960,73 @@ impl App {
         {
             g.name_shown = (g.selected, Instant::now());
         }
+        // A changed game mode is announced over the hotbar (T1-58).
+        if let Some(g) = &mut self.game
+            && g.session.is_playing()
+        {
+            let mode = g.session.game_mode();
+            if g.shown_mode.is_some_and(|m| m != mode) {
+                let name = self
+                    .menu
+                    .strings()
+                    .get(&format!("game_mode.{}", mode.name()))
+                    .to_owned();
+                g.notice = Some((
+                    self.menu.strings().fmt("hud.game_mode", &[&name]),
+                    Instant::now(),
+                ));
+                if !mode.is_creative() {
+                    g.cursor = None;
+                }
+            }
+            g.shown_mode = Some(mode);
+        }
+        let mut inv_click = None;
         let (menu, settings, game) = (&mut self.menu, &self.settings, &self.game);
+        let search = &mut self.inv_search;
         let textures_line = &self.textures_line;
         let full = self.egui_ctx.run_ui(raw, |ui| match game {
             None => menu_action = menu.show(ui, settings),
             Some(g) => {
-                let names: Vec<String> = g
-                    .hotbar
-                    .iter()
-                    .map(|h| block_name(menu.strings(), h.1))
-                    .collect();
-                let slots: Vec<menu::HudSlot<'_>> = names
-                    .iter()
-                    .zip(&g.icons)
-                    .map(|(name, icon)| menu::HudSlot {
-                        name,
-                        icon: icon.as_ref().map(egui::TextureHandle::id),
+                let registry = g.session.registry();
+                let inv = g.session.inventory();
+                // Slot contents as shown: without the items on the cursor.
+                let shown = |i: usize| {
+                    let st = inv.get(i)?;
+                    let held = match g.cursor {
+                        Some(Cursor {
+                            from: CursorFrom::Slot(j),
+                            stack,
+                        }) if usize::from(j) == i => stack.count,
+                        _ => 0,
+                    };
+                    (st.count > held).then_some(ItemStack {
+                        count: st.count - held,
+                        ..st
+                    })
+                };
+                let names: Vec<String> = (0..sim::inventory::SLOTS)
+                    .map(|i| {
+                        shown(i).map_or_else(String::new, |s| {
+                            item_name(menu.strings(), registry, s.item)
+                        })
                     })
                     .collect();
+                let all_slots: Vec<menu::HudSlot<'_>> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let st = shown(i);
+                        menu::HudSlot {
+                            name,
+                            icon: st
+                                .and_then(|s| g.icons.get(&s.item))
+                                .map(egui::TextureHandle::id),
+                            count: st.map_or(0, |s| s.count),
+                        }
+                    })
+                    .collect();
+                let slots = &all_slots[..sim::inventory::HOTBAR_SLOTS];
                 let debug = g.debug.then(|| {
                     (
                         debug_text(g),
@@ -964,7 +1061,7 @@ impl App {
                     &mut menu::layer(ui),
                     &menu::HudView {
                         fps,
-                        slots: &slots,
+                        slots,
                         selected: g.selected,
                         name_alpha: (1.0 - (since - 2.0) / 0.5).clamp(0.0, 1.0),
                         debug: debug.as_ref().map(|(l, r)| (l.as_str(), r.as_str())),
@@ -975,6 +1072,66 @@ impl App {
                         scale: settings.hud_scale,
                     },
                 );
+                if g.inv_open && !g.paused {
+                    let creative = g.session.game_mode().is_creative();
+                    let catalog_ids = catalog(menu.strings(), registry, search);
+                    let catalog_names: Vec<String> = catalog_ids
+                        .iter()
+                        .map(|&id| item_name(menu.strings(), registry, id))
+                        .collect();
+                    let catalog_slots: Vec<menu::HudSlot<'_>> = catalog_ids
+                        .iter()
+                        .zip(&catalog_names)
+                        .map(|(id, name)| menu::HudSlot {
+                            name,
+                            icon: g.icons.get(id).map(egui::TextureHandle::id),
+                            count: 0,
+                        })
+                        .collect();
+                    let cursor_name = g
+                        .cursor
+                        .map(|c| item_name(menu.strings(), registry, c.stack.item))
+                        .unwrap_or_default();
+                    let cursor = g.cursor.map(|c| menu::HudSlot {
+                        name: &cursor_name,
+                        icon: g.icons.get(&c.stack.item).map(egui::TextureHandle::id),
+                        count: c.stack.count,
+                    });
+                    inv_click = menu::inventory_screen(
+                        &mut menu::layer(ui),
+                        &menu::InventoryView {
+                            slots: &all_slots,
+                            catalog: creative.then_some(catalog_slots.as_slice()),
+                            cursor,
+                            selected: g.selected,
+                            scale: settings.hud_scale,
+                        },
+                        menu.strings(),
+                        search,
+                    )
+                    .map(|c| (c, catalog_ids));
+                }
+                if let Some(h) = g.switcher {
+                    let owned: Vec<String> = GameMode::ALL
+                        .iter()
+                        .map(|m| {
+                            menu.strings()
+                                .get(&format!("game_mode.{}", m.name()))
+                                .to_owned()
+                        })
+                        .collect();
+                    let names: Vec<&str> = owned.iter().map(String::as_str).collect();
+                    let index =
+                        |m: GameMode| GameMode::ALL.iter().position(|&x| x == m).unwrap_or(0);
+                    menu::mode_switcher(
+                        &mut menu::layer(ui),
+                        &names,
+                        index(g.session.game_mode()),
+                        index(h),
+                        menu.strings(),
+                        settings.hud_scale,
+                    );
+                }
                 if g.paused {
                     if menu.in_game_screen() {
                         menu_action = menu.show(&mut menu::layer(ui), settings);
@@ -984,6 +1141,9 @@ impl App {
                 }
             }
         });
+        if let (Some((click, ids)), Some(g)) = (inv_click, &mut self.game) {
+            inventory_click(g, click, &ids);
+        }
         egui_state.handle_platform_output(&window, full.platform_output);
         self.cost.ui = ui_start.elapsed();
 
@@ -1444,28 +1604,186 @@ fn block_name(strings: &client::i18n::Strings, name: &str) -> String {
         .join(" ")
 }
 
-/// The hotbar's icons as egui textures (nearest filtering, so pixel art
-/// stays sharp).
-fn hotbar_icons(
+/// Every item's icon as an egui texture (nearest filtering, so pixel art
+/// stays sharp; T1-49, T1-58).
+fn item_icons(
     ctx: &egui::Context,
     textures: &client::textures::BlockTextures,
     registry: &world::Registry,
-    hotbar: &[(world::BlockStateId, &'static str)],
-) -> Vec<Option<egui::TextureHandle>> {
+) -> HashMap<world::BlockStateId, egui::TextureHandle> {
     let n = client::textures::ICON_SIZE;
-    hotbar
+    registry
+        .items()
         .iter()
-        .map(|(id, name)| {
-            let flat = registry.props(*id).collision == world::registry::Collision::None;
-            client::textures::block_icon(textures, usize::from(id.0), flat).map(|rgba| {
-                ctx.load_texture(
-                    format!("icon:{name}"),
-                    egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba),
-                    egui::TextureOptions::NEAREST,
-                )
-            })
+        .filter_map(|&id| {
+            let flat = registry.props(id).collision == world::registry::Collision::None;
+            let rgba = client::textures::block_icon(textures, usize::from(id.0), flat)?;
+            let tex = ctx.load_texture(
+                format!("icon:{}", id.0),
+                egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba),
+                egui::TextureOptions::NEAREST,
+            );
+            Some((id, tex))
         })
         .collect()
+}
+
+/// An item's display name: `block.<mod>.<block>` from the string tables,
+/// else the block's path in title case (T1-58).
+fn item_name(
+    strings: &client::i18n::Strings,
+    registry: &world::Registry,
+    id: world::BlockStateId,
+) -> String {
+    let full = registry.name(id).unwrap_or("?");
+    let block = full.split_once('[').map_or(full, |(b, _)| b);
+    let (ns, path) = block.split_once(':').unwrap_or(("core", block));
+    let key = format!("block.{ns}.{path}");
+    let text = strings.get(&key);
+    if text != key {
+        return text.to_owned();
+    }
+    block_name(strings, path)
+}
+
+/// The creative catalog (T1-58): every item whose name or id contains
+/// `search` (case ignored), in registry order.
+fn catalog(
+    strings: &client::i18n::Strings,
+    registry: &world::Registry,
+    search: &str,
+) -> Vec<world::BlockStateId> {
+    let q = search.trim().to_lowercase();
+    registry
+        .items()
+        .iter()
+        .copied()
+        .filter(|&id| {
+            q.is_empty()
+                || item_name(strings, registry, id).to_lowercase().contains(&q)
+                || registry.name(id).is_some_and(|n| n.contains(&q))
+        })
+        .collect()
+}
+
+/// What a click in the inventory screen does (T1-58): pick up, put down,
+/// split, swap; in creative take from or throw onto the catalog. `catalog`
+/// is the catalog as shown.
+fn inventory_click(g: &mut Game, click: menu::InventoryClick, catalog: &[world::BlockStateId]) {
+    use sim::inventory::{Action, MAX_STACK};
+    let creative = g.session.game_mode().is_creative();
+    let inv = g.session.inventory().clone();
+    match (g.cursor, click) {
+        // Pick up: the whole stack, or half with the right button.
+        (None, menu::InventoryClick::Slot { index, right }) => {
+            if let (Some(st), Ok(from)) = (inv.get(index), u8::try_from(index)) {
+                let count = if right {
+                    st.count.div_ceil(2)
+                } else {
+                    st.count
+                };
+                g.cursor = Some(Cursor {
+                    from: CursorFrom::Slot(from),
+                    stack: ItemStack { count, ..st },
+                });
+            }
+        }
+        (
+            None,
+            menu::InventoryClick::Catalog {
+                index: Some(k),
+                right,
+            },
+        ) if creative => {
+            if let Some(&item) = catalog.get(k) {
+                g.cursor = Some(Cursor {
+                    from: CursorFrom::Catalog,
+                    stack: ItemStack {
+                        item,
+                        count: if right { 1 } else { MAX_STACK },
+                    },
+                });
+            }
+        }
+        (Some(c), menu::InventoryClick::Slot { index, right }) => {
+            let Ok(to) = u8::try_from(index) else { return };
+            let n = if right { 1 } else { c.stack.count };
+            match c.from {
+                CursorFrom::Slot(from) if from == to => g.cursor = None,
+                CursorFrom::Slot(from) => {
+                    let moved = match inv.get(index) {
+                        None => Some(n),
+                        Some(t) if t.item == c.stack.item => {
+                            Some(n.min(MAX_STACK.saturating_sub(t.count)))
+                        }
+                        // Another item: whole stacks swap.
+                        Some(_) => inv
+                            .get(usize::from(from))
+                            .filter(|s| s.count == n)
+                            .map(|_| n),
+                    };
+                    let Some(moved) = moved.filter(|&m| m > 0) else {
+                        return;
+                    };
+                    if g.session
+                        .inventory_action(Action::Move { from, to, count: n })
+                    {
+                        let left = c.stack.count - moved;
+                        g.cursor = (left > 0
+                            && inv.get(index).is_none_or(|t| t.item == c.stack.item))
+                        .then_some(Cursor {
+                            stack: ItemStack {
+                                count: left,
+                                ..c.stack
+                            },
+                            ..c
+                        });
+                    }
+                }
+                CursorFrom::Catalog => {
+                    let count = match inv.get(index) {
+                        Some(t) if t.item == c.stack.item => {
+                            t.count.saturating_add(n).min(MAX_STACK)
+                        }
+                        _ => n,
+                    };
+                    g.session.inventory_action(Action::Set {
+                        slot: to,
+                        stack: Some(ItemStack { count, ..c.stack }),
+                    });
+                    if !right {
+                        g.cursor = None;
+                    }
+                }
+            }
+        }
+        // Creative: items put on the catalog are gone.
+        (Some(c), menu::InventoryClick::Catalog { index, right }) if creative => match c.from {
+            CursorFrom::Slot(from) => {
+                let left = inv
+                    .get(usize::from(from))
+                    .map_or(0, |s| s.count.saturating_sub(c.stack.count));
+                g.session.inventory_action(Action::Set {
+                    slot: from,
+                    stack: (left > 0).then_some(ItemStack {
+                        count: left,
+                        ..c.stack
+                    }),
+                });
+                g.cursor = None;
+            }
+            CursorFrom::Catalog => {
+                g.cursor = index.and_then(|k| catalog.get(k)).map(|&item| Cursor {
+                    from: CursorFrom::Catalog,
+                    stack: ItemStack {
+                        item,
+                        count: if right { 1 } else { MAX_STACK },
+                    },
+                });
+            }
+        },
+        _ => {}
+    }
 }
 
 /// Copies the frame for a screenshot (the surface allows `COPY_SRC`).
@@ -1653,6 +1971,9 @@ impl ApplicationHandler for App {
                     && !g.paused
                 {
                     g.paused = true;
+                    g.inv_open = false;
+                    g.cursor = None;
+                    g.switcher = None;
                     g.keys = Keys::default();
                     self.set_grab(false);
                 }
@@ -1684,15 +2005,21 @@ impl ApplicationHandler for App {
                     self.set_grab(true);
                 }
                 if let Some(g) = &mut self.game {
+                    // While F4 is held a click moves the switcher on.
+                    if let Some(m) = &mut g.switcher {
+                        *m = m.next();
+                        return;
+                    }
                     match button {
                         MouseButton::Left => {
                             // Hold to dig (T1-38): the frame loop digs.
                             g.keys.dig = true;
                         }
                         MouseButton::Right => {
-                            if let Some(&(id, _)) = g.hotbar.get(g.selected) {
-                                g.session.place(id);
-                            }
+                            g.session.place_from(g.selected);
+                        }
+                        MouseButton::Middle => {
+                            g.selected = g.session.pick_block(g.selected);
                         }
                         _ => {}
                     }
@@ -1713,6 +2040,10 @@ impl ApplicationHandler for App {
                         MouseScrollDelta::LineDelta(_, y) => y > 0.0,
                         MouseScrollDelta::PixelDelta(p) => p.y > 0.0,
                     };
+                    if let Some(m) = &mut g.switcher {
+                        *m = m.next();
+                        return;
+                    }
                     // Zooming: the wheel sets the magnification.
                     if g.keys.zoom {
                         let f = if up { 2f32.sqrt() } else { 0.5f32.sqrt() };
@@ -1724,7 +2055,7 @@ impl ApplicationHandler for App {
                         g.session.adjust_fly_speed(if up { 1 } else { -1 });
                         return;
                     }
-                    let n = g.hotbar.len().max(1);
+                    let n = sim::inventory::HOTBAR_SLOTS;
                     g.selected = if up {
                         (g.selected + n - 1) % n
                     } else {

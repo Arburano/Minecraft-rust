@@ -150,7 +150,7 @@
 "controls.key.move" = "W A S D"
 "controls.action.move" = "Рух"
 "controls.key.jump" = "Пробіл"
-"controls.action.jump" = "Стрибок; двічі — політ"
+"controls.action.jump" = "Стрибок; двічі — політ (креатив)"
 "controls.key.down" = "Shift"
 "controls.action.down" = "Вниз у польоті"
 "controls.key.sprint" = "Ctrl"
@@ -171,6 +171,24 @@
 "hud.loading_world" = "Завантаження світу…"
 "hud.loading_terrain" = "Завантаження місцевості…"
 "hud.flying" = "Політ — швидкість ×{0} (коліщатко миші)"
+
+# Inventory and game modes (T1-58).
+"worlds.game_mode" = "Режим гри"
+"game_mode.survival" = "Виживання"
+"game_mode.creative" = "Креатив"
+"inventory.title" = "Інвентар"
+"inventory.catalog" = "Усі предмети"
+"inventory.search" = "Пошук предметів"
+"inventory.delete_hint" = "Покладіть предмет на каталог, щоб видалити його."
+"mode_switch.title" = "Режим гри"
+"mode_switch.hint" = "F5, коліщатко або клік — далі · відпустіть F4 — вибрати"
+"hud.game_mode" = "Режим гри: {0}"
+"controls.key.pick" = "Середня кнопка"
+"controls.action.pick" = "Взяти блок"
+"controls.key.inventory" = "E"
+"controls.action.inventory" = "Інвентар"
+"controls.key.game_mode" = "Тримати F4, потім F5"
+"controls.action.game_mode" = "Змінити режим гри"
 
 # Block names (T1-49): `block.<mod>.<block>`.
 "block.core.stone" = "Камінь"

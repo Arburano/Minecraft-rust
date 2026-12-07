@@ -63,6 +63,11 @@ mod imp {
         sc.bounds = config.bounds;
         sc.lan_announce = false;
         sc.server_name = info.name.clone();
+        // T1-58: the world's mode for new players; the owner may switch.
+        sc.game_modes = server::game::GameModeRules {
+            default: info.game_mode(),
+            allow_switch: true,
+        };
         let server = Server::start(sc).map_err(|e| SessionError::Data(e.to_string()))?;
         let addr = server.local_addr();
         Ok((EmbeddedServer(server), addr))
@@ -91,6 +96,8 @@ mod imp {
                     flying: info.player.flying,
                     fly_speed: info.player.fly_speed,
                     dimension: None,
+                    game_mode: None,
+                    inventory: Vec::new(),
                 },
             )
             .map_err(|e| SessionError::Data(format!("player file: {e}")))?;

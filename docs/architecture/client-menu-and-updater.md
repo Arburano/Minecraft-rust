@@ -91,6 +91,7 @@ Menu responsibilities (formerly the launcher's responsibilities):
   - holding the left button digs: the block breaks after `1.5 s × hardness` (open question 24; no hardness breaks at once, then one block per 0.25 s while held; `client::digging`, T1-38); right click places the selected block;
   - the targeted block has a thin dark outline (`render::outline`, T1-38);
   - 1–9 and the mouse wheel pick from the hotbar; while flying the wheel sets the fly speed instead, shown above the hotbar; F3 shows the debug screen; F1 hides the HUD;
+  - inventory and game modes (T1-58, [inventory.md](inventory.md)): E opens the inventory (36 slots, hotbar at the bottom; in creative also the catalog of every item with a search box); middle click picks the targeted block into the hotbar; holding F4 opens the game mode switcher, F5, the wheel or a click moves to the next mode, releasing F4 switches. Flight (double-tap Space) only works in creative; the hotbar shows item counts;
   - Esc pauses ("Back to game", "Save and quit to title"), and losing focus pauses too.
   
   Rendering is the T1-11 terrain renderer with cave culling and the profile's distance and fog.

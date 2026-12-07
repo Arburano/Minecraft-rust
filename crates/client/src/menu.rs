@@ -61,6 +61,8 @@ pub struct Menu {
     worlds: Vec<(PathBuf, WorldInfo)>,
     new_name: String,
     new_seed: String,
+    /// Game mode of a new world (T1-58).
+    new_mode: sim::inventory::GameMode,
     draft: Settings,
     name: String,
     confirm_delete: Option<PathBuf>,
@@ -207,6 +209,7 @@ impl Menu {
             worlds_root,
             new_name: "New world".into(),
             new_seed: String::new(),
+            new_mode: sim::inventory::GameMode::Survival,
             draft: settings.clone(),
             name: settings.offline_name.clone().unwrap_or_default(),
             confirm_delete: None,
@@ -537,6 +540,14 @@ impl Menu {
             ui.label(t.get("worlds.seed_hint"));
             ui.text_edit_singleline(&mut self.new_seed);
             ui.end_row();
+            ui.label(t.get("worlds.game_mode"));
+            ui.horizontal(|ui| {
+                for m in sim::inventory::GameMode::ALL {
+                    let label = t.get(&format!("game_mode.{}", m.name())).to_owned();
+                    ui.selectable_value(&mut self.new_mode, m, label);
+                }
+            });
+            ui.end_row();
             if self.builds.len() > 1 {
                 // The world keeps this build (its generator and content).
                 ui.label(t.get("worlds.build_label"));
@@ -558,11 +569,12 @@ impl Menu {
         if ui.button(t.get("worlds.create")).clicked() {
             let seed = worlds::seed_from_text(&self.new_seed);
             let made = worlds::create(&self.worlds_root, &self.new_name, seed).and_then(|dir| {
+                let mut info = WorldInfo::load(&dir)?;
                 if !self.new_build.is_empty() {
-                    let mut info = WorldInfo::load(&dir)?;
                     info.build = Some(self.new_build.clone());
-                    info.save(&dir)?;
                 }
+                info.game_mode = Some(self.new_mode.name().to_owned());
+                info.save(&dir)?;
                 Ok(dir)
             });
             match made {
@@ -1656,7 +1668,10 @@ fn controls_tab(ui: &mut Ui, d: &mut Settings, t: &client::i18n::Strings) {
             "sprint",
             "fly_speed",
             "use",
+            "pick",
             "hotbar",
+            "inventory",
+            "game_mode",
             "debug",
             "menu",
         ] {
@@ -1759,6 +1774,8 @@ pub struct HudSlot<'a> {
     pub name: &'a str,
     /// Its icon, if built (`textures::block_icon`).
     pub icon: Option<egui::TextureId>,
+    /// Items in the slot (T1-58); drawn when more than one.
+    pub count: u8,
 }
 
 /// What the HUD shows in a frame (T1-49).
@@ -1850,27 +1867,7 @@ pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
                 egui::Stroke::new(1.0, Color32::from_gray(110)),
                 egui::StrokeKind::Inside,
             );
-            let inner = r.shrink(4.0 * k);
-            match slot.icon {
-                Some(id) => {
-                    p.image(
-                        id,
-                        inner,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                None => {
-                    let short: String = slot.name.chars().take(3).collect();
-                    p.text(
-                        r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        short,
-                        egui::FontId::proportional(13.0 * k),
-                        Color32::WHITE,
-                    );
-                }
-            }
+            item_in(p, r, slot, k);
             p.text(
                 r.left_top() + egui::vec2(3.0, 1.0) * k,
                 egui::Align2::LEFT_TOP,
@@ -1943,6 +1940,281 @@ pub fn hud(ui: &mut Ui, v: &HudView<'_>) {
     });
 }
 
+/// A slot's item: its icon (or the first letters of its name) and, for
+/// more than one, the count in the corner.
+fn item_in(p: &egui::Painter, r: egui::Rect, slot: &HudSlot<'_>, k: f32) {
+    let inner = r.shrink(4.0 * k);
+    match slot.icon {
+        Some(id) => {
+            p.image(
+                id,
+                inner,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        None => {
+            let short: String = slot.name.chars().take(3).collect();
+            p.text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                short,
+                egui::FontId::proportional(13.0 * k),
+                Color32::WHITE,
+            );
+        }
+    }
+    if slot.count > 1 {
+        shadowed(
+            p,
+            r.right_bottom() - egui::vec2(3.0, 1.0) * k,
+            egui::Align2::RIGHT_BOTTOM,
+            &slot.count.to_string(),
+            13.0 * k,
+            Color32::WHITE,
+        );
+    }
+}
+
+/// What the inventory screen shows (T1-58).
+pub struct InventoryView<'a> {
+    /// All [`sim::inventory::SLOTS`] slots, the hotbar first (counts
+    /// already without the items on the cursor).
+    pub slots: &'a [HudSlot<'a>],
+    /// Creative: every item of the build, filtered by the search.
+    pub catalog: Option<&'a [HudSlot<'a>]>,
+    /// The items on the cursor.
+    pub cursor: Option<HudSlot<'a>>,
+    /// The selected hotbar slot.
+    pub selected: usize,
+    /// Size, × (the HUD scale).
+    pub scale: f32,
+}
+
+/// A click in the inventory screen (T1-58).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryClick {
+    /// On inventory slot `index`; `right` for the right button.
+    Slot {
+        /// The slot.
+        index: usize,
+        /// Right button.
+        right: bool,
+    },
+    /// On the catalog's item `index` (or its empty space: `None`).
+    Catalog {
+        /// The item, in the filtered catalog.
+        index: Option<usize>,
+        /// Right button.
+        right: bool,
+    },
+}
+
+/// Draws one clickable slot; returns the click on it.
+fn inventory_slot(
+    ui: &mut Ui,
+    slot: &HudSlot<'_>,
+    size: f32,
+    k: f32,
+    selected: bool,
+) -> Option<bool> {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let p = ui.painter();
+    let hover = resp.hovered();
+    p.rect_filled(
+        r,
+        0.0,
+        if hover {
+            Color32::from_gray(95)
+        } else {
+            Color32::from_gray(55)
+        },
+    );
+    p.rect_stroke(
+        r.shrink(0.5),
+        0.0,
+        egui::Stroke::new(1.0, Color32::from_gray(25)),
+        egui::StrokeKind::Inside,
+    );
+    if selected {
+        p.rect_stroke(
+            r,
+            0.0,
+            egui::Stroke::new(2.0 * k, Color32::WHITE),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if !slot.name.is_empty() {
+        item_in(p, r, slot, k);
+    }
+    if !slot.name.is_empty() {
+        resp.clone().on_hover_text(slot.name);
+    }
+    if resp.clicked() {
+        Some(false)
+    } else if resp.secondary_clicked() {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// The inventory screen (E, T1-58): in creative the catalog of every item
+/// with a search field over the player's three rows and hotbar. Returns the
+/// click of this frame.
+pub fn inventory_screen(
+    ui: &mut Ui,
+    v: &InventoryView<'_>,
+    t: &client::i18n::Strings,
+    search: &mut String,
+) -> Option<InventoryClick> {
+    let k = v.scale.clamp(HUD_SCALE.0, HUD_SCALE.1);
+    let size = SLOT * k;
+    let mut click = None;
+    // Dim the world behind.
+    let screen = ui.ctx().content_rect();
+    ui.painter()
+        .rect_filled(screen, 0.0, Color32::from_black_alpha(110));
+    egui::Window::new(t.get("inventory.title"))
+        .id(egui::Id::unique("inventory"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ui.ctx(), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+            if let Some(catalog) = v.catalog {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t.get("inventory.catalog")).strong());
+                    ui.add(
+                        egui::TextEdit::singleline(search)
+                            .hint_text(t.get("inventory.search"))
+                            .desired_width(size * 5.0),
+                    );
+                });
+                let rows = catalog.len().div_ceil(9).max(1);
+                let (area, resp) = ui.allocate_exact_size(
+                    egui::vec2(size * 9.0 + 16.0, size * rows.min(5) as f32 + 4.0),
+                    egui::Sense::click(),
+                );
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                egui::ScrollArea::vertical()
+                    .id_salt("catalog")
+                    .max_height(area.height())
+                    .show(&mut child, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        for (row, items) in catalog.chunks(9).enumerate() {
+                            ui.horizontal(|ui| {
+                                for (col, slot) in items.iter().enumerate() {
+                                    if let Some(right) = inventory_slot(ui, slot, size, k, false) {
+                                        click = Some(InventoryClick::Catalog {
+                                            index: Some(row * 9 + col),
+                                            right,
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    });
+                if click.is_none() && (resp.clicked() || resp.secondary_clicked()) {
+                    click = Some(InventoryClick::Catalog {
+                        index: None,
+                        right: resp.secondary_clicked(),
+                    });
+                }
+                ui.small(t.get("inventory.delete_hint"));
+                ui.add_space(6.0 * k);
+            }
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            let row = |ui: &mut Ui,
+                       range: std::ops::Range<usize>,
+                       click: &mut Option<InventoryClick>| {
+                ui.horizontal(|ui| {
+                    for i in range {
+                        let Some(slot) = v.slots.get(i) else { continue };
+                        if let Some(right) = inventory_slot(ui, slot, size, k, i == v.selected) {
+                            *click = Some(InventoryClick::Slot { index: i, right });
+                        }
+                    }
+                });
+            };
+            for r in 1..4 {
+                row(ui, r * 9..r * 9 + 9, &mut click);
+            }
+            ui.add_space(6.0 * k);
+            row(ui, 0..9, &mut click);
+        });
+    // The items on the cursor follow the pointer, over everything.
+    if let (Some(c), Some(pos)) = (v.cursor, ui.ctx().pointer_latest_pos()) {
+        let p = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("inventory_cursor"),
+        ));
+        let r = egui::Rect::from_center_size(pos, egui::vec2(size, size));
+        item_in(&p, r, &c, k);
+    }
+    click
+}
+
+/// The game mode switcher (hold F4, T1-58): the modes in a row, the one
+/// releasing F4 chooses framed.
+pub fn mode_switcher(
+    ui: &mut Ui,
+    names: &[&str],
+    current: usize,
+    highlighted: usize,
+    t: &client::i18n::Strings,
+    scale: f32,
+) {
+    let k = scale.clamp(HUD_SCALE.0, HUD_SCALE.1);
+    egui::Area::new(egui::Id::unique("mode_switcher"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0 * k))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style())
+                .fill(Color32::from_black_alpha(190))
+                .inner_margin(12.0 * k)
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(t.get("mode_switch.title"))
+                                .size(16.0 * k)
+                                .color(Color32::WHITE),
+                        );
+                        ui.add_space(6.0 * k);
+                        ui.horizontal(|ui| {
+                            for (i, name) in names.iter().enumerate() {
+                                let mut text = RichText::new(*name).size(18.0 * k);
+                                text = if i == highlighted {
+                                    text.strong().color(Color32::WHITE)
+                                } else {
+                                    text.color(Color32::from_gray(150))
+                                };
+                                if i == current {
+                                    text = text.underline();
+                                }
+                                let frame = egui::Frame::new()
+                                    .inner_margin(egui::vec2(14.0, 8.0) * k)
+                                    .stroke(egui::Stroke::new(
+                                        2.0 * k,
+                                        if i == highlighted {
+                                            Color32::WHITE
+                                        } else {
+                                            Color32::from_gray(70)
+                                        },
+                                    ));
+                                frame.show(ui, |ui| ui.label(text));
+                            }
+                        });
+                        ui.add_space(6.0 * k);
+                        ui.label(
+                            RichText::new(t.get("mode_switch.hint"))
+                                .size(12.0 * k)
+                                .color(Color32::from_gray(200)),
+                        );
+                    });
+                });
+        });
+}
+
 /// Text with a one-pixel dark shadow.
 fn shadowed(
     p: &egui::Painter,
@@ -1996,6 +2268,7 @@ mod tests {
         const SLOTS: [HudSlot<'static>; 1] = [HudSlot {
             name: "Stone",
             icon: None,
+            count: 12,
         }];
         HudView {
             slots: &SLOTS,
@@ -2230,7 +2503,10 @@ mod tests {
             .iter()
             .map(|b| menu.strings().get(&format!("block.core.{b}")).to_owned())
             .collect();
-        let scenes: [(&str, Option<SettingsTab>); 10] = [
+        let scenes: [(&str, Option<SettingsTab>); 13] = [
+            ("inventory-creative", None),
+            ("inventory-survival", None),
+            ("mode-switcher", None),
             ("hud", None),
             ("hud-debug", None),
             ("hud-large", None),
@@ -2242,6 +2518,7 @@ mod tests {
             ("settings-shaders", Some(SettingsTab::Shaders)),
             ("settings-search", Some(SettingsTab::Graphics)),
         ];
+        let mut clock = 0.0_f64;
         for (name, tab) in scenes {
             if let Some(t) = tab {
                 menu.open_settings_from_game(&settings, t);
@@ -2251,21 +2528,86 @@ mod tests {
             }
             let mut full = None;
             for _ in 0..3 {
+                // Time moves on, so window fade-ins finish.
+                clock += 1.0;
                 let raw = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(W as f32, H as f32),
                     )),
+                    time: Some(clock),
                     ..Default::default()
                 };
                 let f = ctx.run_ui(raw, |ui| {
+                    if name.starts_with("inventory") || name == "mode-switcher" {
+                        // T1-58: the inventory screen and the F4 switcher.
+                        let hotbar: Vec<HudSlot<'_>> = names
+                            .iter()
+                            .zip(&icons)
+                            .enumerate()
+                            .map(|(k, (name, i))| HudSlot {
+                                name,
+                                icon: Some(i.id()),
+                                count: [1, 64, 12, 1, 33, 7, 1, 16, 2][k],
+                            })
+                            .collect();
+                        let mut all = hotbar.clone();
+                        for i in 9..36 {
+                            all.push(if i % 4 == 0 {
+                                hotbar[i % 9]
+                            } else {
+                                HudSlot {
+                                    name: "",
+                                    icon: None,
+                                    count: 0,
+                                }
+                            });
+                        }
+                        hud(
+                            &mut layer(ui),
+                            &HudView {
+                                slots: &hotbar,
+                                selected: 2,
+                                ..HudView::default()
+                            },
+                        );
+                        if name == "mode-switcher" {
+                            let modes = [
+                                menu.strings().get("game_mode.survival"),
+                                menu.strings().get("game_mode.creative"),
+                            ];
+                            mode_switcher(&mut layer(ui), &modes, 0, 1, menu.strings(), 1.0);
+                            return;
+                        }
+                        let catalog: Vec<HudSlot<'_>> = hotbar
+                            .iter()
+                            .chain(hotbar.iter())
+                            .map(|h| HudSlot { count: 0, ..*h })
+                            .collect();
+                        let mut search = String::new();
+                        let _ = inventory_screen(
+                            &mut layer(ui),
+                            &InventoryView {
+                                slots: &all,
+                                catalog: (name == "inventory-creative").then_some(&catalog[..]),
+                                cursor: None,
+                                selected: 2,
+                                scale: 1.0,
+                            },
+                            menu.strings(),
+                            &mut search,
+                        );
+                        return;
+                    }
                     if name.starts_with("hud") {
                         let slots: Vec<HudSlot<'_>> = names
                             .iter()
                             .zip(&icons)
-                            .map(|(name, i)| HudSlot {
+                            .enumerate()
+                            .map(|(k, (name, i))| HudSlot {
                                 name,
                                 icon: Some(i.id()),
+                                count: [1, 64, 12, 1, 33, 7, 1, 16, 2][k],
                             })
                             .collect();
                         let left = "60 FPS (16.7 ms/frame)\n\nXYZ: 12.500 / 71.000 / -40.250\nBlock: 12 71 -41\nChunk: 12 7 7 in column 0 -3\nFacing: north (−Z) (yaw 3.0°, pitch -20.0°)\nLight: 0 block, 15 sky\nLooking at: core:grass_block at 12 70 -44";
@@ -2287,7 +2629,11 @@ mod tests {
                         return;
                     }
                     let slots =
-                        ["Stone", "Dirt", "Planks"].map(|name| HudSlot { name, icon: None });
+                        ["Stone", "Dirt", "Planks"].map(|name| HudSlot {
+                            name,
+                            icon: None,
+                            count: 1,
+                        });
                     hud(
                         &mut layer(ui),
                         &HudView {

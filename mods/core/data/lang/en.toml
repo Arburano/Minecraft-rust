@@ -152,7 +152,7 @@
 "controls.key.move" = "W A S D"
 "controls.action.move" = "Move"
 "controls.key.jump" = "Space"
-"controls.action.jump" = "Jump; twice to fly"
+"controls.action.jump" = "Jump; twice to fly (creative)"
 "controls.key.down" = "Shift"
 "controls.action.down" = "Down while flying"
 "controls.key.sprint" = "Ctrl"
@@ -173,6 +173,24 @@
 "hud.loading_world" = "Loading world…"
 "hud.loading_terrain" = "Loading terrain…"
 "hud.flying" = "Flying — speed ×{0} (mouse wheel)"
+
+# Inventory and game modes (T1-58).
+"worlds.game_mode" = "Game mode"
+"game_mode.survival" = "Survival"
+"game_mode.creative" = "Creative"
+"inventory.title" = "Inventory"
+"inventory.catalog" = "All items"
+"inventory.search" = "Search items"
+"inventory.delete_hint" = "Put an item on the catalog to delete it."
+"mode_switch.title" = "Game mode"
+"mode_switch.hint" = "F5, mouse wheel or click: next · release F4: choose"
+"hud.game_mode" = "Game mode: {0}"
+"controls.key.pick" = "Middle click"
+"controls.action.pick" = "Pick block"
+"controls.key.inventory" = "E"
+"controls.action.inventory" = "Inventory"
+"controls.key.game_mode" = "Hold F4, then F5"
+"controls.action.game_mode" = "Switch game mode"
 
 # Block names (T1-49): `block.<mod>.<block>`.
 "block.core.stone" = "Stone"

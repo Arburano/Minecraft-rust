@@ -63,6 +63,7 @@ fn render(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut TerrainRenderer) -
     r.prepare(
         queue,
         &CameraParams {
+            relative: None,
             view_proj,
             position: Vec3::new(8.5, 12.0, 14.0),
             daylight: 1.0,

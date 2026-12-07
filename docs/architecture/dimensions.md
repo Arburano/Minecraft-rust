@@ -57,8 +57,37 @@ A **dimension** is a world of its own: its own columns, its own generator (a wor
 
 Space is a dimension with `pressure = 0` and a very large horizontal extent. Two engine needs come with it:
 
-- **Large coordinates.** Block positions are `i32` (±2 billion blocks is enough); entity and grid positions are `f64` in the simulation; the renderer works relative to the camera (camera-relative coordinates, already needed for far LOD) so precision does not degrade far from the origin.
+- **Large coordinates.** Block positions are `i32` (±2 billion blocks is enough); entity and grid positions are `f64` in the simulation; the renderer works relative to the camera (camera-relative coordinates, already needed for far LOD) so precision does not degrade far from the origin (done for terrain in T4-07, see below).
 - **Orbit-scale travel.** Planets are separate dimensions; "flying to a planet" is a transition (an approach zone at the edge of a space dimension leads into the planet's dimension at its top), not a continuous 10⁶-block flight. True orbital mechanics, if wanted, are gameplay in a mod using the grid force API; the engine gives gravity per dimension and per zone (a gravity source list in the space dimension: point masses with a radius, so a ship near a planet is pulled towards it).
+
+## Implementation (T4-07)
+
+Status: implemented in the engine; no shipped build uses it yet. A build whose dimensions declare gravity sources or approach zones must have a mod that requires the `space` capability, or the server refuses to start.
+
+```toml
+# dimensions/space.toml
+id = "space"
+generator = "worldgen/space.toml"
+sky = "fixed"
+[physics]
+gravity = [0.0, 0.0, 0.0]
+player_gravity_scale = 0.0
+pressure = 0.0
+[[physics.sources]]          # a point mass: pulls grids towards `center`
+center = [0.0, 250.0, 3000.0]
+radius = 100.0               # inside: the pull falls linearly to 0 at the center
+surface_gravity = 30.0       # m/s² at `radius`; outside: inverse square
+[[transition]]               # an approach zone: a box in this dimension
+min = [-1000.0, -1000.0, 2000.0]
+max = [1000.0, 1000.0, 2400.0]
+to = "mars"                  # the dimension it leads into
+at = [0.0, 260.0, 0.0]       # where a body's center arrives there
+```
+
+- **Gravity sources** (`world::dimension::GravitySource`, `DimensionPhysics::gravity_at`): the grid physics adds the sources' pull at a grid's center of mass every step (it does not wake a sleeping grid). Players do not feel sources yet (follow-up): their gravity is the dimension's uniform gravity times `player_gravity_scale`.
+- **Approach zones** (`world::dimension::Transition`): after each world step the node moves every player and every grid whose center is inside a zone of its dimension into the target dimension, with its center at `at`, keeping velocity and orientation. A grid gets a new id in the target world (`Node::grid_travels` records both); if the target refuses it, it goes back where it was. Loading `from_mods` checks that the target exists, that a zone does not lead into its own dimension and that an arrival point is not inside one of the target's zones (no ping-pong).
+- **Large coordinates in the renderer:** the terrain is drawn camera-relative. The camera uniform has `view_proj_rel` (projection × view with the eye relative to `origin`) and `origin` (the whole block under the eye, `vec4<i32>`); the vertex shader subtracts `origin` from the batch position in integers before converting to `f32`, and the built-in fragment shading (texture coordinates, light lookups, smooth light, biome tint) uses the relative position. `view_proj` and the pack-facing `world` stay absolute, so the pack contract is unchanged. Test `render/tests/reference_scene.rs::the_scene_far_from_the_origin_draws_as_at_the_origin`: every reference scene moved by 10⁶ blocks draws like the original (0.00 % of pixels differ; the same scene drawn with absolute `f32` differs in 6–90 %).
+- **Test:** `server/tests/space.rs`: a grid lifts off planet `alpha`, arrives in `space`, a gravity source pulls it into the zone of planet `beta`, where it arrives with its velocity and falls; a player goes through the same zones.
 
 ## Open
 

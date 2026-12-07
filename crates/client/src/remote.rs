@@ -109,6 +109,17 @@ pub enum RemoteEvent {
         /// Whether it was applied.
         accepted: bool,
     },
+    /// The player's whole inventory (T1-58), items in this client's block
+    /// IDs, and the `seq` of the last own edit or inventory change the
+    /// server handled.
+    Inventory {
+        /// The last handled `seq`.
+        ack: u32,
+        /// [`sim::inventory::SLOTS`] slots.
+        slots: Vec<Option<sim::inventory::ItemStack>>,
+    },
+    /// The player's game mode (T1-58).
+    GameMode(sim::inventory::GameMode),
     /// The session ended; the text is for the player.
     Ended(String),
 }
@@ -549,6 +560,27 @@ async fn receive_events(
                             })
                             .collect(),
                     ),
+                    ServerEvent::Inventory { ack, slots } => RemoteEvent::Inventory {
+                        ack,
+                        slots: slots
+                            .iter()
+                            .map(|s| {
+                                (s.count > 0).then(|| sim::inventory::ItemStack {
+                                    item: table
+                                        .get(usize::from(s.state))
+                                        .copied()
+                                        .unwrap_or(missing),
+                                    count: s.count,
+                                })
+                            })
+                            .collect(),
+                    },
+                    ServerEvent::GameMode { mode } => {
+                        match sim::inventory::GameMode::from_wire(mode) {
+                            Some(m) => RemoteEvent::GameMode(m),
+                            None => continue,
+                        }
+                    }
                     ServerEvent::Chat { .. } => continue,
                 };
                 if events.send(out).is_err() {
