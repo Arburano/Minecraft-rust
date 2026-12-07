@@ -172,7 +172,7 @@
 "hud.loading_terrain" = "Завантаження місцевості…"
 "hud.flying" = "Політ — швидкість ×{0} (коліщатко миші)"
 
-# Inventory and game modes (T1-57).
+# Inventory and game modes (T1-58).
 "worlds.game_mode" = "Режим гри"
 "game_mode.survival" = "Виживання"
 "game_mode.creative" = "Креатив"

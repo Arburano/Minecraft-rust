@@ -1,0 +1,11 @@
+# The repository's text files are stored with LF endings and are checked out
+# with LF on every platform. The engine composes its terrain shader by
+# replacing multi-line patterns in the .wgsl sources of this repository, and a
+# CRLF checkout misses every such pattern: the replacement silently does
+# nothing, the shader keeps referring to a field that was never added, and
+# naga rejects the result. See task-reports/t1-50-crlf-shader-pack.md.
+* text=auto eol=lf
+
+# Windows batch files still need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf

@@ -351,7 +351,7 @@ fn holding_the_dig_button_breaks_the_block_after_its_break_time() {
     let dir = worlds::create(&root, "Dig world", 7).expect("create");
     let mut s = Session::open(&dir, config()).expect("open");
     run(&mut s, PlayerInput::default(), |s, _| s.is_playing());
-    // Break times apply in survival; creative digs at once (T1-57).
+    // Break times apply in survival; creative digs at once (T1-58).
     s.set_game_mode(sim::inventory::GameMode::Survival);
     run(&mut s, PlayerInput::default(), |s, _| {
         s.game_mode() == sim::inventory::GameMode::Survival

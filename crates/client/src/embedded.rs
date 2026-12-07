@@ -63,7 +63,7 @@ mod imp {
         sc.bounds = config.bounds;
         sc.lan_announce = false;
         sc.server_name = info.name.clone();
-        // T1-57: the world's mode for new players; the owner may switch.
+        // T1-58: the world's mode for new players; the owner may switch.
         sc.game_modes = server::game::GameModeRules {
             default: info.game_mode(),
             allow_switch: true,

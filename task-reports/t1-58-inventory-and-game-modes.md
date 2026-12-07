@@ -1,4 +1,4 @@
-# T1-57. Inventory, items and game modes — report
+# T1-58. Inventory, items and game modes — report
 
 ## What was done
 
@@ -16,6 +16,7 @@
 - `water.toml`'s `item = false` was first appended inside its `[physics]` table, where it was ignored; moved above the table.
 - The open question was first numbered 37 in the code; renumbered to 26, the next free number.
 - Two existing tests broke and were fixed: the client's break-time test now switches to survival (new worlds are creative, where digging is instant), and the server's streaming test stopped reading its events stream at the first event that was not `ForgetColumn` — the game mode and inventory now come first, the closed stream ended the connection. It now skips other events.
+- The task was first numbered T1-57, but T1-57 was taken in `main` by the shader line-endings fix (PR #58) at the same time; renumbered to T1-58 when merging `main`. The first commits on the branch still say T1-57.
 - Small compile errors on the way (a `?` inside a closure, a test variable named `drop` shadowing `drop()`, a borrowed temporary from `format!`), and one clippy `collapsible_if`. All fixed.
 
 ## Issues encountered

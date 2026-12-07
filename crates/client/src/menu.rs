@@ -61,7 +61,7 @@ pub struct Menu {
     worlds: Vec<(PathBuf, WorldInfo)>,
     new_name: String,
     new_seed: String,
-    /// Game mode of a new world (T1-57).
+    /// Game mode of a new world (T1-58).
     new_mode: sim::inventory::GameMode,
     draft: Settings,
     name: String,
@@ -1774,7 +1774,7 @@ pub struct HudSlot<'a> {
     pub name: &'a str,
     /// Its icon, if built (`textures::block_icon`).
     pub icon: Option<egui::TextureId>,
-    /// Items in the slot (T1-57); drawn when more than one.
+    /// Items in the slot (T1-58); drawn when more than one.
     pub count: u8,
 }
 
@@ -1976,7 +1976,7 @@ fn item_in(p: &egui::Painter, r: egui::Rect, slot: &HudSlot<'_>, k: f32) {
     }
 }
 
-/// What the inventory screen shows (T1-57).
+/// What the inventory screen shows (T1-58).
 pub struct InventoryView<'a> {
     /// All [`sim::inventory::SLOTS`] slots, the hotbar first (counts
     /// already without the items on the cursor).
@@ -1991,7 +1991,7 @@ pub struct InventoryView<'a> {
     pub scale: f32,
 }
 
-/// A click in the inventory screen (T1-57).
+/// A click in the inventory screen (T1-58).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InventoryClick {
     /// On inventory slot `index`; `right` for the right button.
@@ -2059,7 +2059,7 @@ fn inventory_slot(
     }
 }
 
-/// The inventory screen (E, T1-57): in creative the catalog of every item
+/// The inventory screen (E, T1-58): in creative the catalog of every item
 /// with a search field over the player's three rows and hotbar. Returns the
 /// click of this frame.
 pub fn inventory_screen(
@@ -2155,7 +2155,7 @@ pub fn inventory_screen(
     click
 }
 
-/// The game mode switcher (hold F4, T1-57): the modes in a row, the one
+/// The game mode switcher (hold F4, T1-58): the modes in a row, the one
 /// releasing F4 chooses framed.
 pub fn mode_switcher(
     ui: &mut Ui,
@@ -2540,7 +2540,7 @@ mod tests {
                 };
                 let f = ctx.run_ui(raw, |ui| {
                     if name.starts_with("inventory") || name == "mode-switcher" {
-                        // T1-57: the inventory screen and the F4 switcher.
+                        // T1-58: the inventory screen and the F4 switcher.
                         let hotbar: Vec<HudSlot<'_>> = names
                             .iter()
                             .zip(&icons)

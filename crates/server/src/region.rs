@@ -70,9 +70,9 @@ pub struct Player {
     /// Columns streamed around this player: the client's render distance
     /// + 2 (`ClientEvent::ViewDistance`, T1-30), at most the world's view.
     pub(crate) view: i32,
-    /// Game mode (T1-57).
+    /// Game mode (T1-58).
     pub(crate) mode: GameMode,
-    /// Items (T1-57).
+    /// Items (T1-58).
     pub(crate) inventory: Inventory,
     /// `seq` of the last `Dig`, `Place` or `Inventory` event handled.
     pub(crate) inv_ack: u32,
@@ -81,7 +81,7 @@ pub struct Player {
 }
 
 /// The intent as the server applies it: no flight toggle in a mode without
-/// flight (T1-57; the client masks the same bit before predicting).
+/// flight (T1-58; the client masks the same bit before predicting).
 pub(crate) fn mode_intent(i: &Intent, mode: GameMode) -> Intent {
     let mut i = *i;
     if !mode.may_fly() {
@@ -90,7 +90,7 @@ pub(crate) fn mode_intent(i: &Intent, mode: GameMode) -> Intent {
     i
 }
 
-/// The wire form of an inventory (server state numbers, T1-57).
+/// The wire form of an inventory (server state numbers, T1-58).
 pub(crate) fn wire_slots(inv: &Inventory) -> Vec<WireStack> {
     inv.slots()
         .iter()
@@ -742,7 +742,7 @@ impl Region {
             let mut accepted = r.allowed && self.check_edit(&r.id, r.pos, r.edit, sh);
             if let Some(mut p) = self.player_mut(&r.id) {
                 let p = &mut *p;
-                // Survival (T1-57): a placed block uses an item of its slot.
+                // Survival (T1-58): a placed block uses an item of its slot.
                 if accepted && let Edit::Place(s, slot) = r.edit {
                     accepted = p.inventory.apply(
                         &Action::Use {

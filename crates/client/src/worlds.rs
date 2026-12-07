@@ -44,14 +44,14 @@ pub struct WorldInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
     /// The game mode new players start in, `survival` or `creative`
-    /// (T1-57). Absent in worlds from before game modes: creative, what
+    /// (T1-58). Absent in worlds from before game modes: creative, what
     /// those worlds played like.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<String>,
 }
 
 impl WorldInfo {
-    /// The game mode new players start in (T1-57).
+    /// The game mode new players start in (T1-58).
     #[must_use]
     pub fn game_mode(&self) -> sim::inventory::GameMode {
         self.game_mode

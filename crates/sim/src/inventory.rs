@@ -1,4 +1,4 @@
-//! Game modes and the player inventory (T1-57, `docs/architecture/inventory.md`).
+//! Game modes and the player inventory (T1-58, `docs/architecture/inventory.md`).
 //!
 //! The server owns every inventory; the client predicts its own by applying
 //! the same [`Action`]s with the same [`Inventory::apply`], then replaying
@@ -17,7 +17,7 @@ pub const SLOTS: usize = 36;
 /// Most items in one slot.
 pub const MAX_STACK: u8 = 64;
 
-/// How a player plays (T1-57).
+/// How a player plays (T1-58).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GameMode {
     /// Items run out and are gained by digging; blocks take time to dig;

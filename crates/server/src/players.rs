@@ -21,17 +21,17 @@ pub struct SavedPlayer {
     /// The dimension the player is in (T4-02; absent: the overworld).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimension: Option<String>,
-    /// Game mode, `survival` or `creative` (T1-57; absent: the server's
+    /// Game mode, `survival` or `creative` (T1-58; absent: the server's
     /// default for new players).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<String>,
-    /// Non-empty inventory slots (T1-57), by block name so the file survives
+    /// Non-empty inventory slots (T1-58), by block name so the file survives
     /// changes to the build's numbering.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventory: Vec<SavedStack>,
 }
 
-/// One saved inventory slot (T1-57).
+/// One saved inventory slot (T1-58).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedStack {
     /// Slot index, `0..36` (the hotbar is `0..9`).

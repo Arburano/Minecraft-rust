@@ -1,4 +1,4 @@
-//! T1-57: game modes and the server-owned inventory on the real world.
+//! T1-58: game modes and the server-owned inventory on the real world.
 //!
 //! In survival, digging gives the block's drop and placing uses an item of
 //! the slot; an empty slot places nothing and the inventory screen cannot

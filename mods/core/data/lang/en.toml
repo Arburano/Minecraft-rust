@@ -174,7 +174,7 @@
 "hud.loading_terrain" = "Loading terrain…"
 "hud.flying" = "Flying — speed ×{0} (mouse wheel)"
 
-# Inventory and game modes (T1-57).
+# Inventory and game modes (T1-58).
 "worlds.game_mode" = "Game mode"
 "game_mode.survival" = "Survival"
 "game_mode.creative" = "Creative"

@@ -213,7 +213,7 @@ struct Link {
     acked_tick: Option<u32>,
     /// Our edits and inventory changes the server's inventory does not
     /// include yet, oldest first, with what each does to the inventory
-    /// (T1-57): replayed on top of every inventory the server sends.
+    /// (T1-58): replayed on top of every inventory the server sends.
     inv_pending: VecDeque<(u32, Option<Action>)>,
 }
 
@@ -280,7 +280,7 @@ pub struct Session {
     zoom_half_angle: f64,
     /// Hold to dig (T1-38).
     digging: crate::digging::Digging,
-    /// Game mode (T1-57), as the server last said.
+    /// Game mode (T1-58), as the server last said.
     mode: GameMode,
     /// The server's last inventory.
     server_inventory: Inventory,
@@ -1151,7 +1151,7 @@ impl Session {
             // on the wire (quantized yaw, wheel steps applied at the tick).
             let mut i = intent(link.tick, input, self.yaw, self.pitch, link.fly_steps);
             if !self.mode.may_fly() {
-                // Survival (T1-57): no flight; the server masks the same bit.
+                // Survival (T1-58): no flight; the server masks the same bit.
                 i.buttons.0 &= !protocol::Buttons::FLY_TOGGLE;
             }
             link.fly_steps = 0;
@@ -1323,7 +1323,7 @@ impl Session {
         let old = self.map.get_block(hit.block);
         let done = dig(&mut self.editor, &mut self.map, &mut self.loader, &hit).is_ok();
         if done && let Some(old) = old {
-            // Survival (T1-57): the block's drop, predicted.
+            // Survival (T1-58): the block's drop, predicted.
             let gain = (!self.mode.is_creative())
                 .then(|| self.registry.drop_of(old))
                 .flatten()
@@ -1343,7 +1343,7 @@ impl Session {
         let target = if held {
             self.target().and_then(|hit| {
                 let state = self.map.get_block(hit.block)?;
-                // Creative digs at once (T1-57).
+                // Creative digs at once (T1-58).
                 let hardness = if creative {
                     None
                 } else {
@@ -1411,7 +1411,7 @@ impl Session {
     }
 
     /// Records our change `seq` and applies its inventory effect to the
-    /// predicted inventory (T1-57).
+    /// predicted inventory (T1-58).
     fn pend(&mut self, seq: u32, action: Option<Action>) {
         if let Some(a) = &action {
             let registry = &self.registry;
@@ -1424,7 +1424,7 @@ impl Session {
         }
     }
 
-    /// The game mode (T1-57).
+    /// The game mode (T1-58).
     #[must_use]
     pub fn game_mode(&self) -> GameMode {
         self.mode
@@ -1440,13 +1440,13 @@ impl Session {
             });
     }
 
-    /// The predicted inventory (T1-57).
+    /// The predicted inventory (T1-58).
     #[must_use]
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
     }
 
-    /// Changes the inventory (the inventory screen, T1-57): applied at once
+    /// Changes the inventory (the inventory screen, T1-58): applied at once
     /// if valid and sent to the server, which has the last word. Returns
     /// whether it was valid here.
     pub fn inventory_action(&mut self, action: Action) -> bool {
@@ -1482,7 +1482,7 @@ impl Session {
     }
 
     /// Picks the targeted block into hotbar slot `selected` (the middle
-    /// button, T1-57): selects a hotbar slot that holds its item; else in
+    /// button, T1-58): selects a hotbar slot that holds its item; else in
     /// creative fills `selected` with a stack of it, in survival swaps a
     /// stack of it from the main inventory into `selected`. Returns the slot
     /// to select.
@@ -1557,7 +1557,7 @@ impl Session {
     }
 
     /// Places the item of hotbar slot `slot` against the targeted face
-    /// (T1-57): survival uses one of its items; an empty slot places
+    /// (T1-58): survival uses one of its items; an empty slot places
     /// nothing.
     pub fn place_from(&mut self, slot: usize) -> bool {
         let (Some(st), Ok(s)) = (self.inventory.get(slot), u8::try_from(slot)) else {

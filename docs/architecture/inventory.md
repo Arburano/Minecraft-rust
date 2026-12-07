@@ -1,4 +1,4 @@
-# Inventory, items and game modes (T1-57)
+# Inventory, items and game modes (T1-58)
 
 The player has an inventory of item stacks and plays in one of two game modes. The server owns both; the client predicts them with the same code (`sim::inventory`), like movement.
 
@@ -24,7 +24,7 @@ The player has an inventory of item stacks and plays in one of two game modes. T
 
 - `GameMode::{Survival, Creative}`. Creative: flight (double-tap Space), instant digging, any item from the catalog, placing uses nothing, digging gives nothing. Survival: no flight, digging takes `1.5 s × hardness` (T1-38), placing needs the item and uses one, digging gives the drop.
 - The server masks the flight toggle in survival, and switching to survival ends flight; the client's prediction does the same, and a mismatch is corrected through the usual state-hash check.
-- `GameModeRules { default, allow_switch }` on the server (`ServerConfig::game_modes`): the mode of a new player and whether players may switch themselves. Default: creative, switching allowed (what servers did before T1-57). Single-player passes the world's mode: the create-world screen offers survival (default) or creative and saves it in `world.toml` (`game_mode`); older worlds without it are creative. Who may switch on public servers is open question 26.
+- `GameModeRules { default, allow_switch }` on the server (`ServerConfig::game_modes`): the mode of a new player and whether players may switch themselves. Default: creative, switching allowed (what servers did before T1-58). Single-player passes the world's mode: the create-world screen offers survival (default) or creative and saves it in `world.toml` (`game_mode`); older worlds without it are creative. Who may switch on public servers is open question 26.
 - Mode and inventory are saved in the player file (`game_mode`, `inventory` as `{ slot, item = "ns:block", count }`), so they survive a restart and a registry change.
 
 ## Protocol (version 11)

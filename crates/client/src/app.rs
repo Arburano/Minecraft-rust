@@ -189,14 +189,14 @@ struct Game {
     keys: Keys,
     paused: bool,
     acc: Duration,
-    /// Icons of every item (T1-49, T1-57).
+    /// Icons of every item (T1-49, T1-58).
     icons: HashMap<world::BlockStateId, egui::TextureHandle>,
     selected: usize,
-    /// The inventory screen is open (E, T1-57).
+    /// The inventory screen is open (E, T1-58).
     inv_open: bool,
     /// Items picked up in the inventory screen.
     cursor: Option<Cursor>,
-    /// F4 held: the mode releasing it chooses (T1-57).
+    /// F4 held: the mode releasing it chooses (T1-58).
     switcher: Option<GameMode>,
     /// The game mode last shown, to announce a change.
     shown_mode: Option<GameMode>,
@@ -223,7 +223,7 @@ struct Game {
     playing_since: Option<Instant>,
 }
 
-/// Where the items on the inventory cursor come from (T1-57).
+/// Where the items on the inventory cursor come from (T1-58).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CursorFrom {
     /// An inventory slot: the items stay there until put down.
@@ -232,7 +232,7 @@ enum CursorFrom {
     Catalog,
 }
 
-/// Items picked up in the inventory screen (T1-57).
+/// Items picked up in the inventory screen (T1-58).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cursor {
     from: CursorFrom,
@@ -254,7 +254,7 @@ pub struct App {
     first_frame_done: bool,
     grabbed: bool,
     textures_line: String,
-    /// The creative catalog's search text (T1-57).
+    /// The creative catalog's search text (T1-58).
     inv_search: String,
     bench: Option<crate::bench::Bench>,
     bench_world: Option<PathBuf>,
@@ -766,7 +766,7 @@ impl App {
         self.game.as_ref().is_some_and(|g| !g.paused && !g.inv_open)
     }
 
-    /// Opens or closes the inventory screen (T1-57).
+    /// Opens or closes the inventory screen (T1-58).
     fn set_inventory(&mut self, open: bool) {
         let Some(g) = &mut self.game else { return };
         if open && g.paused {
@@ -791,7 +791,7 @@ impl App {
             }
             return;
         }
-        // The inventory screen (T1-57): E or Esc closes it; while the
+        // The inventory screen (T1-58): E or Esc closes it; while the
         // search field has the keyboard only Esc does.
         if self.game.as_ref().is_some_and(|g| g.inv_open) {
             let typing = self.egui_ctx.egui_wants_keyboard_input();
@@ -806,7 +806,7 @@ impl App {
         }
         let Some(game) = &mut self.game else { return };
         match code {
-            // The game mode switcher (T1-57): hold F4, F5 (or the wheel or
+            // The game mode switcher (T1-58): hold F4, F5 (or the wheel or
             // a click) moves on, releasing F4 chooses.
             KeyCode::F4 => {
                 if down && !game.paused {
@@ -960,7 +960,7 @@ impl App {
         {
             g.name_shown = (g.selected, Instant::now());
         }
-        // A changed game mode is announced over the hotbar (T1-57).
+        // A changed game mode is announced over the hotbar (T1-58).
         if let Some(g) = &mut self.game
             && g.session.is_playing()
         {
@@ -1605,7 +1605,7 @@ fn block_name(strings: &client::i18n::Strings, name: &str) -> String {
 }
 
 /// Every item's icon as an egui texture (nearest filtering, so pixel art
-/// stays sharp; T1-49, T1-57).
+/// stays sharp; T1-49, T1-58).
 fn item_icons(
     ctx: &egui::Context,
     textures: &client::textures::BlockTextures,
@@ -1629,7 +1629,7 @@ fn item_icons(
 }
 
 /// An item's display name: `block.<mod>.<block>` from the string tables,
-/// else the block's path in title case (T1-57).
+/// else the block's path in title case (T1-58).
 fn item_name(
     strings: &client::i18n::Strings,
     registry: &world::Registry,
@@ -1646,7 +1646,7 @@ fn item_name(
     block_name(strings, path)
 }
 
-/// The creative catalog (T1-57): every item whose name or id contains
+/// The creative catalog (T1-58): every item whose name or id contains
 /// `search` (case ignored), in registry order.
 fn catalog(
     strings: &client::i18n::Strings,
@@ -1666,7 +1666,7 @@ fn catalog(
         .collect()
 }
 
-/// What a click in the inventory screen does (T1-57): pick up, put down,
+/// What a click in the inventory screen does (T1-58): pick up, put down,
 /// split, swap; in creative take from or throw onto the catalog. `catalog`
 /// is the catalog as shown.
 fn inventory_click(g: &mut Game, click: menu::InventoryClick, catalog: &[world::BlockStateId]) {

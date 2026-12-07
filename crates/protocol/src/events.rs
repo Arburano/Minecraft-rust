@@ -35,12 +35,12 @@ pub struct BlockChange {
     pub state: u16,
 }
 
-/// Inventory slots (T1-57): the hotbar's 9, then three rows of 9.
+/// Inventory slots (T1-58): the hotbar's 9, then three rows of 9.
 pub const INVENTORY_SLOTS: usize = 36;
 /// Most items in one inventory slot.
 pub const MAX_STACK: u8 = 64;
 
-/// One inventory slot on the wire (T1-57): an item as a state number of
+/// One inventory slot on the wire (T1-58): an item as a state number of
 /// [`crate::RegistrySync`] and a count; `count == 0` is an empty slot.
 #[derive(Encode, Decode, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct WireStack {
@@ -50,7 +50,7 @@ pub struct WireStack {
     pub count: u8,
 }
 
-/// A change the player makes in the inventory screen (T1-57).
+/// A change the player makes in the inventory screen (T1-58).
 #[derive(Encode, Decode, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InventoryAction {
     /// Move `count` items from slot `from` to slot `to` (merge, split, or
@@ -100,11 +100,11 @@ pub enum ClientEvent {
         pos: BlockXyz,
         /// The placed state.
         state: u16,
-        /// The hotbar slot the block comes from (T1-57): survival uses one
+        /// The hotbar slot the block comes from (T1-58): survival uses one
         /// of its items.
         slot: u8,
     },
-    /// An inventory change (T1-57). `seq` shares the numbering of `Dig`
+    /// An inventory change (T1-58). `seq` shares the numbering of `Dig`
     /// and `Place`: [`ServerEvent::Inventory`] acknowledges the last one.
     Inventory {
         /// Client sequence number.
@@ -112,7 +112,7 @@ pub enum ClientEvent {
         /// The change.
         action: InventoryAction,
     },
-    /// Switch to game mode `mode` (0 survival, 1 creative; T1-57), if the
+    /// Switch to game mode `mode` (0 survival, 1 creative; T1-58), if the
     /// server allows it.
     SetGameMode {
         /// The mode.
@@ -175,7 +175,7 @@ pub enum ServerEvent {
         /// The tiles, at most [`MAX_LOD_CHANGED`].
         tiles: Vec<LodTileXz>,
     },
-    /// The player's whole inventory (T1-57): after a join or travel, and in
+    /// The player's whole inventory (T1-58): after a join or travel, and in
     /// each tick that changed it or handled one of the client's `Dig`,
     /// `Place` or `Inventory` events.
     Inventory {
@@ -185,7 +185,7 @@ pub enum ServerEvent {
         /// [`INVENTORY_SLOTS`] slots.
         slots: Vec<WireStack>,
     },
-    /// The player's game mode (0 survival, 1 creative; T1-57): after a join
+    /// The player's game mode (0 survival, 1 creative; T1-58): after a join
     /// or travel and on every change.
     GameMode {
         /// The mode.

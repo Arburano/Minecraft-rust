@@ -94,7 +94,7 @@ pub struct ServerConfig {
     /// Factories of the optional subsystems (ADR-0018); only those of the
     /// build's capabilities start.
     pub subsystems: capabilities::SubsystemRegistry,
-    /// Game mode of new players and whether players may switch (T1-57).
+    /// Game mode of new players and whether players may switch (T1-58).
     pub game_modes: game::GameModeRules,
 }
 

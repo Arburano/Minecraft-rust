@@ -147,7 +147,7 @@ pub enum ToWorld {
         /// Requested radius in columns (kept within the world's view).
         columns: i32,
     },
-    /// The player asks for another game mode (T1-57).
+    /// The player asks for another game mode (T1-58).
     SetGameMode {
         /// The player.
         id: String,
@@ -170,7 +170,7 @@ pub enum Edit {
     Dig,
     /// Place this state (server numbering) from this hotbar slot.
     Place(u16, u8),
-    /// An inventory change (T1-57; `pos` is unused).
+    /// An inventory change (T1-58; `pos` is unused).
     Inventory(protocol::InventoryAction),
 }
 
@@ -318,11 +318,11 @@ pub struct World {
     lod_dirty: HashSet<protocol::LodTileXz>,
     /// Edited surfaces changed since the last save.
     lod_unsaved: bool,
-    /// Game mode rules (T1-57).
+    /// Game mode rules (T1-58).
     modes: GameModeRules,
 }
 
-/// Game mode rules of a world (T1-57).
+/// Game mode rules of a world (T1-58).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameModeRules {
     /// The mode of a player without a saved one.
@@ -333,7 +333,7 @@ pub struct GameModeRules {
 }
 
 impl Default for GameModeRules {
-    /// Creative with switching: what every server did before T1-57 (fly,
+    /// Creative with switching: what every server did before T1-58 (fly,
     /// place any block), so existing worlds, bots and tests keep working.
     fn default() -> Self {
         Self {
@@ -454,7 +454,7 @@ impl World {
         })
     }
 
-    /// Sets the game mode rules (T1-57; default: [`GameModeRules::default`]).
+    /// Sets the game mode rules (T1-58; default: [`GameModeRules::default`]).
     pub fn set_game_modes(&mut self, rules: GameModeRules) {
         self.modes = rules;
     }

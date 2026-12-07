@@ -109,7 +109,7 @@ pub enum RemoteEvent {
         /// Whether it was applied.
         accepted: bool,
     },
-    /// The player's whole inventory (T1-57), items in this client's block
+    /// The player's whole inventory (T1-58), items in this client's block
     /// IDs, and the `seq` of the last own edit or inventory change the
     /// server handled.
     Inventory {
@@ -118,7 +118,7 @@ pub enum RemoteEvent {
         /// [`sim::inventory::SLOTS`] slots.
         slots: Vec<Option<sim::inventory::ItemStack>>,
     },
-    /// The player's game mode (T1-57).
+    /// The player's game mode (T1-58).
     GameMode(sim::inventory::GameMode),
     /// The session ended; the text is for the player.
     Ended(String),

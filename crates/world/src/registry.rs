@@ -121,14 +121,14 @@ pub struct BlockDef {
     /// `None` when the file gives none. Kept out of [`BlockProps`], which is
     /// `Eq + Hash` and read in hot loops.
     pub hardness: Option<f32>,
-    /// What digging the block gives in survival (T1-57).
+    /// What digging the block gives in survival (T1-58).
     pub drop: BlockDrop,
     /// Whether the block is an item: in the creative catalog and storable in
     /// an inventory (`item = false` in the block file hides it, e.g. fluids).
     pub item: bool,
 }
 
-/// What digging a block gives in survival (`drop` in the block file, T1-57).
+/// What digging a block gives in survival (`drop` in the block file, T1-58).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum BlockDrop {
     /// The block itself (no `drop` in the file).
@@ -426,7 +426,7 @@ impl RegistryBuilder {
         for def in &all {
             registry.push_block(def)?;
         }
-        // Drops resolve once every block has its numbers (T1-57).
+        // Drops resolve once every block has its numbers (T1-58).
         for (i, def) in all.iter().enumerate() {
             let first = registry.by_name_block(&def.id);
             let drop = match &def.drop {
@@ -465,7 +465,7 @@ pub struct Registry {
     physics: Vec<BlockPhysics>,
     hardness: Vec<Option<f32>>,
     by_name: HashMap<String, BlockStateId>,
-    /// What digging each state gives (air = nothing), T1-57.
+    /// What digging each state gives (air = nothing), T1-58.
     drops: Vec<BlockStateId>,
     /// The first state of every block that is an item, in registry order.
     items: Vec<BlockStateId>,
@@ -491,7 +491,7 @@ impl Registry {
             .map_or(BlockStateId::AIR, BlockStateId)
     }
 
-    /// What digging `id` gives in survival (T1-57): the item's state (the
+    /// What digging `id` gives in survival (T1-58): the item's state (the
     /// first state of the dropped block), or `None` for nothing.
     #[must_use]
     pub fn drop_of(&self, id: BlockStateId) -> Option<BlockStateId> {
@@ -502,14 +502,14 @@ impl Registry {
     }
 
     /// Every item of the build, in registry order: the first state of each
-    /// block that is an item (T1-57, the creative catalog).
+    /// block that is an item (T1-58, the creative catalog).
     #[must_use]
     pub fn items(&self) -> &[BlockStateId] {
         &self.items
     }
 
     /// The item of state `id` (its block's first state), `None` when the
-    /// block is not an item (picking a block in creative, T1-57).
+    /// block is not an item (picking a block in creative, T1-58).
     #[must_use]
     pub fn item_of(&self, id: BlockStateId) -> Option<BlockStateId> {
         self.item_of

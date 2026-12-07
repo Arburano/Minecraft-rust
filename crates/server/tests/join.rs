@@ -203,7 +203,7 @@ fn streaming_follows_the_player_and_forgets_behind() {
         let counter = std::sync::Arc::clone(&forgot);
         tokio::spawn(async move {
             let (_, mut recv) = conn.accept_bi().await?;
-            // Other events (the game mode and inventory, T1-57) come too.
+            // Other events (the game mode and inventory, T1-58) come too.
             while let Some(e) = read_message::<ServerEvent>(&mut recv).await? {
                 if matches!(e, ServerEvent::ForgetColumn { .. }) {
                     counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

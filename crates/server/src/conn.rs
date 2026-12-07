@@ -319,7 +319,7 @@ async fn read_client_events(
                         slot,
                     } => Some((seq, pos, Edit::Place(state, slot), dimension)),
                     // Inventory changes share the edits' order and acks
-                    // (T1-57), not their rate limit.
+                    // (T1-58), not their rate limit.
                     ClientEvent::Inventory { seq, action } => {
                         let _ = world.send(ToWorld::Edit {
                             id: id.clone(),

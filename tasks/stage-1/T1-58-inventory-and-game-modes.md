@@ -1,4 +1,4 @@
-# T1-57. Inventory, items and game modes
+# T1-58. Inventory, items and game modes
 
 - **Status:** done (2026-12-07, cloud; owner: look and feel check in the game)
 - **Depends on:** T1-38, T1-49, T2-08

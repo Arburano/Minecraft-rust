@@ -186,6 +186,17 @@ fn targets_struct(writes: &[&str]) -> String {
     s
 }
 
+/// Normalizes the line endings of a shader source to LF.
+///
+/// The engine composes its terrain shader by replacing multi-line patterns
+/// in the sources of this repository. A source with CRLF endings (a Windows
+/// checkout with `core.autocrlf=true`) misses every such pattern: the
+/// replacement does nothing, and the shader keeps referring to a field that
+/// was never added.
+fn lf(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
 /// The 32-option uniform of hook version 2 (the v1 layout, extended).
 fn v2_pack_params(common: &str) -> String {
     common
@@ -199,16 +210,33 @@ fn v2_pack_params(common: &str) -> String {
         )
 }
 
+/// The shared source of a version 2 geometry pass: the engine's common
+/// terrain shader with the extended pack uniform and the pack varyings.
+fn v2_common(common: &str) -> String {
+    v2_pack_params(&lf(common)).replace(
+        "    @location(3) @interpolate(flat) tint: u32,\n}",
+        "    @location(3) @interpolate(flat) tint: u32,\n    @location(4) pack0: vec4<f32>,\n    @location(5) pack1: vec4<f32>,\n    @location(6) pack2: vec4<f32>,\n    @location(7) pack3: vec4<f32>,\n}",
+    )
+}
+
 /// The full shader of a version 2 geometry pass on `path`: the engine's
 /// vertex pulling with the pack's `pack_vertex` (identity if absent), its
 /// `pack_fragment(f: PackFragment) -> PackTargets` writing `writes`, and the
 /// version 1 hooks (the pack's or built-in) available to call.
 #[must_use]
 pub fn compose_geometry_v2(path: TerrainPath, pack: &str, writes: &[&str]) -> String {
-    let common = v2_pack_params(include_str!("terrain-common.wgsl")).replace(
-        "    @location(3) @interpolate(flat) tint: u32,\n}",
-        "    @location(3) @interpolate(flat) tint: u32,\n    @location(4) pack0: vec4<f32>,\n    @location(5) pack1: vec4<f32>,\n    @location(6) pack2: vec4<f32>,\n    @location(7) pack3: vec4<f32>,\n}",
-    );
+    compose_geometry_v2_from(path, pack, writes, include_str!("terrain-common.wgsl"))
+}
+
+/// The same shader, from a given common source (the tests use it to compose
+/// from a source with CRLF endings).
+fn compose_geometry_v2_from(
+    path: TerrainPath,
+    pack: &str,
+    writes: &[&str],
+    common_source: &str,
+) -> String {
+    let common = v2_common(common_source);
     let entry = match path {
         TerrainPath::Pulling => include_str!("terrain-pulling.wgsl"),
         TerrainPath::PullingIndexed => include_str!("terrain-pulling-indexed.wgsl"),
@@ -581,5 +609,28 @@ fn pack_vertex(v: PackVertex) -> PackVaryings {
             &["colortex0"],
         );
         assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn a_crlf_source_composes_the_same_shader() {
+        // A Windows checkout with `core.autocrlf=true` gives the sources CRLF
+        // endings. The composition must not depend on them: the multi-line
+        // patterns would miss, the uniform would keep its version 1 layout,
+        // and the shader would refer to a field that was never added
+        // ("invalid field accessor 'more'").
+        let crlf = include_str!("terrain-common.wgsl").replace('\n', "\r\n");
+        let pack = "
+fn pack_fragment(f: PackFragment) -> PackTargets {
+    var t: PackTargets;
+    t.colortex1 = vec4<f32>(f.albedo.rgb * pack_option(20u), 1.0);
+    return t;
+}
+";
+        for p in PATHS {
+            let src = compose_geometry_v2_from(p, pack, &["colortex1"], &crlf);
+            validate(&src).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+            assert!(src.contains("more: array<vec4<f32>, 6>,"), "{p:?}");
+            assert!(src.contains("@location(4) pack0: vec4<f32>,"), "{p:?}");
+        }
     }
 }
