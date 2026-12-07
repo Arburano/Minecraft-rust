@@ -18,6 +18,7 @@ pub mod fixture;
 pub mod grids;
 pub mod hash;
 pub mod ids;
+pub mod inventory;
 pub mod message;
 pub mod node;
 pub mod physics;

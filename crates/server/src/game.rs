@@ -35,6 +35,7 @@ use engine_core::jobs::{CancelToken, JobPool, Priority};
 use glam::DVec3;
 use protocol::{BlockChange, Intent, KickReason, MAX_BLOCK_CHANGES, NetId, ServerEvent};
 use rayon::prelude::*;
+use sim::inventory::{GameMode, Inventory};
 use sim::physics::{PhysicsConfig, PlayerBody};
 use tokio::sync::mpsc::UnboundedSender;
 use world::coords::BlockPos;
@@ -146,6 +147,13 @@ pub enum ToWorld {
         /// Requested radius in columns (kept within the world's view).
         columns: i32,
     },
+    /// The player asks for another game mode (T1-57).
+    SetGameMode {
+        /// The player.
+        id: String,
+        /// The mode.
+        mode: sim::inventory::GameMode,
+    },
     /// A chat line from a player (commands of offline servers).
     Chat {
         /// The player.
@@ -160,8 +168,10 @@ pub enum ToWorld {
 pub enum Edit {
     /// Break the block (set air).
     Dig,
-    /// Place this state (server numbering).
-    Place(u16),
+    /// Place this state (server numbering) from this hotbar slot.
+    Place(u16, u8),
+    /// An inventory change (T1-57; `pos` is unused).
+    Inventory(protocol::InventoryAction),
 }
 
 /// A message from the world thread to one connection.
@@ -308,14 +318,37 @@ pub struct World {
     lod_dirty: HashSet<protocol::LodTileXz>,
     /// Edited surfaces changed since the last save.
     lod_unsaved: bool,
+    /// Game mode rules (T1-57).
+    modes: GameModeRules,
+}
+
+/// Game mode rules of a world (T1-57).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameModeRules {
+    /// The mode of a player without a saved one.
+    pub default: GameMode,
+    /// Whether players may switch modes themselves (the F4 switcher).
+    // OPEN-QUESTION: 26
+    pub allow_switch: bool,
+}
+
+impl Default for GameModeRules {
+    /// Creative with switching: what every server did before T1-57 (fly,
+    /// place any block), so existing worlds, bots and tests keep working.
+    fn default() -> Self {
+        Self {
+            default: GameMode::Creative,
+            allow_switch: true,
+        }
+    }
 }
 
 /// Ticks between two announcements of far-LOD tiles edits changed (1 s).
 const LOD_CHANGED_TICKS: u64 = TICK_RATE as u64;
 
 /// A player's saved state in dimension `dim` (T4-02).
-fn saved_in(p: &Player, dim: &str) -> players::SavedPlayer {
-    let mut s = p.saved();
+fn saved_in(p: &Player, dim: &str, registry: &Registry) -> players::SavedPlayer {
+    let mut s = p.saved(registry);
     if dim != world::dimension::OVERWORLD {
         s.dimension = Some(dim.to_owned());
     }
@@ -417,7 +450,22 @@ impl World {
             lod: None,
             lod_dirty: HashSet::new(),
             lod_unsaved: false,
+            modes: GameModeRules::default(),
         })
+    }
+
+    /// Sets the game mode rules (T1-57; default: [`GameModeRules::default`]).
+    pub fn set_game_modes(&mut self, rules: GameModeRules) {
+        self.modes = rules;
+    }
+
+    /// A player's game mode and inventory (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn player_items(&self, id: &str) -> Option<(GameMode, Inventory)> {
+        let rid = *self.owner.get(id)?;
+        let r = self.regions.iter().find(|r| r.id == rid)?;
+        r.player(id).map(|p| (p.mode, p.inventory.clone()))
     }
 
     /// Hands the surfaces of edited columns to `lod` from now on, so far
@@ -673,10 +721,20 @@ impl World {
                     in_flight: 0,
                     complete_at: None,
                     view: self.view,
+                    mode: self.modes.default,
+                    inventory: Inventory::new(),
+                    inv_ack: 0,
+                    inv_dirty: false,
                 };
                 if let Some(s) = players::load(&self.dir, &id) {
+                    p.mode = s
+                        .game_mode
+                        .as_deref()
+                        .and_then(GameMode::from_name)
+                        .unwrap_or(self.modes.default);
+                    p.inventory = crate::region::load_inventory(&s.inventory, &self.registry);
                     p.body.pos = DVec3::from_array(s.pos);
-                    p.body.flying = s.flying;
+                    p.body.flying = s.flying && p.mode.may_fly();
                     p.yaw = s.yaw;
                     p.pitch = s.pitch;
                     if s.fly_speed > 0.0 {
@@ -736,7 +794,8 @@ impl World {
             } => {
                 // An edit made in another dimension (just before a travel)
                 // is refused: the client rolls it back.
-                let allowed = allowed && dimension == self.dimension.0;
+                let allowed = allowed
+                    && (matches!(edit, Edit::Inventory(_)) || dimension == self.dimension.0);
                 if let Some(r) = self.player_region(&id) {
                     r.edits.push(EditRequest {
                         id,
@@ -761,6 +820,24 @@ impl World {
                     }
                 }
             }
+            ToWorld::SetGameMode { id, mode } => {
+                let allow = self.modes.allow_switch;
+                if let Some(r) = self.player_region(&id)
+                    && let Some(mut p) = r.player_mut(&id)
+                    && allow
+                    && p.mode != mode
+                {
+                    p.mode = mode;
+                    if !mode.may_fly() {
+                        // Lands: the next intent's hash check corrects the
+                        // client.
+                        p.body.flying = false;
+                    }
+                    let _ = p.out.send(ToConn::Event(protocol::ServerEvent::GameMode {
+                        mode: mode.to_wire(),
+                    }));
+                }
+            }
             // Routed by the node; a world on its own ignores them.
             ToWorld::Travel { .. } | ToWorld::Chat { .. } => {}
             ToWorld::Leave { id } => {
@@ -772,7 +849,8 @@ impl World {
                 if let Some(r) = self.region_mut(rid)
                     && let Some(p) = r.take_leaving(&id, &physics, &swim)
                     && p.spawned
-                    && let Err(e) = players::save(&self.dir, &id, &saved_in(&p, &dim))
+                    && let Err(e) =
+                        players::save(&self.dir, &id, &saved_in(&p, &dim, &self.registry))
                 {
                     eprintln!("server: saving player {}: {e}", p.name);
                 }
@@ -1460,7 +1538,7 @@ impl World {
             }
             for id in r.player_ids() {
                 if let Some(p) = r.player(id).filter(|p| p.spawned)
-                    && let Err(e) = players::save(&self.dir, id, &saved_in(p, &dim))
+                    && let Err(e) = players::save(&self.dir, id, &saved_in(p, &dim, &self.registry))
                 {
                     eprintln!("server: saving player {}: {e}", p.name);
                 }
@@ -1491,7 +1569,8 @@ impl World {
                         "The server is shutting down".into(),
                     ));
                     if p.spawned
-                        && let Err(e) = players::save(&self.dir, &id, &saved_in(&p, &dim))
+                        && let Err(e) =
+                            players::save(&self.dir, &id, &saved_in(&p, &dim, &self.registry))
                     {
                         eprintln!("server: saving player {}: {e}", p.name);
                     }
@@ -1633,6 +1712,10 @@ impl World {
             in_flight: 0,
             complete_at: None,
             view: self.view,
+            mode: self.modes.default,
+            inventory: Inventory::new(),
+            inv_ack: 0,
+            inv_dirty: false,
         };
         self.next_net_id += 1;
         let anchor = self.anchor_region;
@@ -1650,6 +1733,13 @@ impl World {
         {
             p.body.pos = pos;
         }
+    }
+
+    /// The block at `pos` in a live column (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn block_at(&self, pos: BlockPos) -> Option<world::BlockStateId> {
+        self.regions.iter().find_map(|r| r.map.get_block(pos))
     }
 
     /// Where a player is.

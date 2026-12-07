@@ -160,7 +160,7 @@ fn golden(name: &str, bytes: &[u8]) {
 #[test]
 fn handshake_bytes_match_golden_files() {
     assert_eq!(
-        PROTOCOL_VERSION, 10,
+        PROTOCOL_VERSION, 11,
         "a version bump needs new golden files"
     );
     golden("header.bin", &HandshakeHeader::current().encode());
@@ -191,4 +191,30 @@ fn lod_changed_round_trips_and_is_bounded() {
         tiles: vec![LodTileXz::default(); MAX_LOD_CHANGED + 1],
     };
     assert!(many.encode().is_err());
+}
+
+#[test]
+fn inventory_events_are_bounded() {
+    let full = |count: u8| ServerEvent::Inventory {
+        ack: 1,
+        slots: vec![WireStack { state: 3, count }; INVENTORY_SLOTS],
+    };
+    assert!(full(MAX_STACK).validate().is_ok());
+    assert!(full(MAX_STACK + 1).validate().is_err());
+    let short = ServerEvent::Inventory {
+        ack: 1,
+        slots: vec![WireStack::default(); INVENTORY_SLOTS - 1],
+    };
+    assert!(short.validate().is_err());
+    let mv = |from: u8, to: u8, count: u8| ClientEvent::Inventory {
+        seq: 1,
+        action: InventoryAction::Move { from, to, count },
+    };
+    assert!(mv(0, 35, 64).validate().is_ok());
+    assert!(mv(0, 36, 1).validate().is_err());
+    assert!(mv(0, 1, 0).validate().is_err());
+    assert!(mv(0, 1, 65).validate().is_err());
+    assert!(ClientEvent::SetGameMode { mode: 1 }.validate().is_ok());
+    assert!(ClientEvent::SetGameMode { mode: 2 }.validate().is_err());
+    assert!(ServerEvent::GameMode { mode: 2 }.validate().is_err());
 }

@@ -316,7 +316,30 @@ async fn read_client_events(
                         pos,
                         state,
                         dimension,
-                    } => Some((seq, pos, Edit::Place(state), dimension)),
+                        slot,
+                    } => Some((seq, pos, Edit::Place(state, slot), dimension)),
+                    // Inventory changes share the edits' order and acks
+                    // (T1-57), not their rate limit.
+                    ClientEvent::Inventory { seq, action } => {
+                        let _ = world.send(ToWorld::Edit {
+                            id: id.clone(),
+                            seq,
+                            pos: world::coords::BlockPos::new(0, 0, 0),
+                            edit: Edit::Inventory(action),
+                            allowed: true,
+                            dimension: u8::MAX,
+                        });
+                        None
+                    }
+                    ClientEvent::SetGameMode { mode } => {
+                        if let Some(mode) = sim::inventory::GameMode::from_wire(mode) {
+                            let _ = world.send(ToWorld::SetGameMode {
+                                id: id.clone(),
+                                mode,
+                            });
+                        }
+                        None
+                    }
                     ClientEvent::LodRequest { dimension, tiles } => {
                         use std::sync::atomic::Ordering;
                         for tile in tiles {

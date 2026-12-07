@@ -14,9 +14,10 @@ use std::sync::Arc;
 use bevy_ecs::prelude::{Component, Entity};
 use glam::DVec3;
 use protocol::{
-    Angle8, BlockChange, BlockXyz, Correction, Intent, Look, MAX_BLOCK_CHANGES, Message, NetId,
-    ServerEvent, Spawn,
+    Angle8, BlockChange, BlockXyz, Buttons, Correction, Intent, InventoryAction, Look,
+    MAX_BLOCK_CHANGES, Message, NetId, ServerEvent, Spawn, WireStack,
 };
+use sim::inventory::{Action, GameMode, Inventory, ItemStack};
 use sim::physics::{MapBlocks, PhysicsConfig, PlayerBody, step};
 use tokio::sync::mpsc::UnboundedSender;
 use world::coords::BlockPos;
@@ -31,7 +32,7 @@ use crate::entities::{
 use crate::game::{Edit, MAX_STREAMS, ToConn, UNLOAD_MARGIN};
 use crate::input::{apply_fly_steps, correction, flags, physics_input, state_hash, wire_yaw};
 use crate::partition::RegionId;
-use crate::players::SavedPlayer;
+use crate::players::{SavedPlayer, SavedStack};
 use crate::replication::{Candidate, EntityState, Replicator, quantize};
 
 /// Intents a player may queue; older ones are dropped (a flooding or
@@ -69,6 +70,68 @@ pub struct Player {
     /// Columns streamed around this player: the client's render distance
     /// + 2 (`ClientEvent::ViewDistance`, T1-30), at most the world's view.
     pub(crate) view: i32,
+    /// Game mode (T1-57).
+    pub(crate) mode: GameMode,
+    /// Items (T1-57).
+    pub(crate) inventory: Inventory,
+    /// `seq` of the last `Dig`, `Place` or `Inventory` event handled.
+    pub(crate) inv_ack: u32,
+    /// The inventory (or its ack) changed since it was last sent.
+    pub(crate) inv_dirty: bool,
+}
+
+/// The intent as the server applies it: no flight toggle in a mode without
+/// flight (T1-57; the client masks the same bit before predicting).
+pub(crate) fn mode_intent(i: &Intent, mode: GameMode) -> Intent {
+    let mut i = *i;
+    if !mode.may_fly() {
+        i.buttons.0 &= !Buttons::FLY_TOGGLE;
+    }
+    i
+}
+
+/// The wire form of an inventory (server state numbers, T1-57).
+pub(crate) fn wire_slots(inv: &Inventory) -> Vec<WireStack> {
+    inv.slots()
+        .iter()
+        .map(|s| {
+            s.map_or(WireStack::default(), |s| WireStack {
+                state: s.item.0,
+                count: s.count,
+            })
+        })
+        .collect()
+}
+
+/// The inventory action of a wire action (server state numbers).
+fn inventory_action(a: InventoryAction) -> Action {
+    match a {
+        InventoryAction::Move { from, to, count } => Action::Move { from, to, count },
+        InventoryAction::Set { slot, stack } => Action::Set {
+            slot,
+            stack: (stack.count > 0).then_some(ItemStack {
+                item: BlockStateId(stack.state),
+                count: stack.count,
+            }),
+        },
+    }
+}
+
+/// An inventory from a saved player (unknown items are dropped).
+pub(crate) fn load_inventory(saved: &[SavedStack], registry: &Registry) -> Inventory {
+    let mut inv = Inventory::new();
+    for s in saved {
+        if let Some(item) = registry.state_id(&s.item).filter(|&i| registry.is_item(i)) {
+            inv.put(
+                usize::from(s.slot),
+                Some(ItemStack {
+                    item,
+                    count: s.count,
+                }),
+            );
+        }
+    }
+    inv
 }
 
 impl Player {
@@ -81,7 +144,7 @@ impl Player {
         }
     }
 
-    pub(crate) fn saved(&self) -> SavedPlayer {
+    pub(crate) fn saved(&self, registry: &Registry) -> SavedPlayer {
         SavedPlayer {
             pos: self.body.pos.to_array(),
             yaw: self.yaw,
@@ -89,7 +152,34 @@ impl Player {
             flying: self.body.flying,
             fly_speed: self.fly_speed,
             dimension: None,
+            game_mode: Some(self.mode.name().to_owned()),
+            inventory: self
+                .inventory
+                .slots()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let s = (*s)?;
+                    Some(SavedStack {
+                        slot: u8::try_from(i).ok()?,
+                        item: registry.name(s.item)?.to_owned(),
+                        count: s.count,
+                    })
+                })
+                .collect(),
         }
+    }
+
+    /// Sends the player its game mode and inventory (after a spawn).
+    pub(crate) fn send_mode_and_items(&mut self) {
+        let _ = self.out.send(ToConn::Event(ServerEvent::GameMode {
+            mode: self.mode.to_wire(),
+        }));
+        let _ = self.out.send(ToConn::Event(ServerEvent::Inventory {
+            ack: self.inv_ack,
+            slots: wire_slots(&self.inventory),
+        }));
+        self.inv_dirty = false;
     }
 }
 
@@ -338,6 +428,7 @@ impl Region {
                 swim,
             };
             while let Some(i) = p.intents.pop_front() {
+                let i = mode_intent(&i, p.mode);
                 p.fly_speed =
                     apply_fly_steps(p.fly_speed, i.fly_speed_steps, physics.fly_speed_range);
                 step(
@@ -380,6 +471,7 @@ impl Region {
             view_distance: view.clamp(2, 255) as u8,
             dimension,
         }));
+        p.send_mode_and_items();
     }
 
     /// One `Simulate` step of this region.
@@ -578,6 +670,7 @@ impl Region {
                 let Some(i) = p.intents.pop_front() else {
                     break;
                 };
+                let i = mode_intent(&i, p.mode);
                 p.fly_speed =
                     apply_fly_steps(p.fly_speed, i.fly_speed_steps, sh.physics.fly_speed_range);
                 let before = p.body;
@@ -632,14 +725,52 @@ impl Region {
         }
         let edits = std::mem::take(&mut self.edits);
         let mut acks: HashMap<String, Vec<ServerEvent>> = HashMap::new();
+        let is_item = |s: BlockStateId| sh.registry.is_item(s);
         for r in edits {
-            let accepted = r.allowed && self.check_edit(&r.id, r.pos, r.edit, sh);
+            if let Edit::Inventory(a) = r.edit {
+                if let Some(mut p) = self.player_mut(&r.id).filter(|p| p.spawned) {
+                    let p = &mut *p;
+                    if r.allowed {
+                        p.inventory.apply(&inventory_action(a), p.mode, is_item);
+                    }
+                    p.inv_ack = r.seq;
+                    p.inv_dirty = true;
+                }
+                continue;
+            }
+            let current = self.map.get_block(r.pos);
+            let mut accepted = r.allowed && self.check_edit(&r.id, r.pos, r.edit, sh);
+            if let Some(mut p) = self.player_mut(&r.id) {
+                let p = &mut *p;
+                // Survival (T1-57): a placed block uses an item of its slot.
+                if accepted && let Edit::Place(s, slot) = r.edit {
+                    accepted = p.inventory.apply(
+                        &Action::Use {
+                            slot,
+                            item: BlockStateId(s),
+                        },
+                        p.mode,
+                        is_item,
+                    );
+                }
+                p.inv_ack = r.seq;
+                p.inv_dirty = true;
+            }
             if accepted {
                 let state = match r.edit {
                     Edit::Dig => BlockStateId::AIR,
-                    Edit::Place(s) => BlockStateId(s),
+                    Edit::Place(s, _) => BlockStateId(s),
+                    Edit::Inventory(_) => continue,
                 };
                 if self.map.set_block(r.pos, state).is_ok() {
+                    // Survival: digging gives the block's drop, if it fits.
+                    if r.edit == Edit::Dig
+                        && let Some(item) = current.and_then(|c| sh.registry.drop_of(c))
+                        && let Some(mut p) = self.player_mut(&r.id)
+                    {
+                        let p = &mut *p;
+                        p.inventory.apply(&Action::Gain { item }, p.mode, is_item);
+                    }
                     let c = ColumnPos::of_block(r.pos);
                     edited.insert(c);
                     self.out.changes.push((
@@ -657,7 +788,7 @@ impl Region {
             });
         }
         for (id, &e) in &self.index {
-            let Some(p) = self.ecs.get::<Player>(e) else {
+            let Some(mut p) = self.ecs.get_mut::<Player>(e) else {
                 continue;
             };
             let mine: Vec<BlockChange> = self
@@ -675,6 +806,13 @@ impl Region {
             }
             for a in acks.remove(id).unwrap_or_default() {
                 let _ = p.out.send(ToConn::Event(a));
+            }
+            if p.inv_dirty {
+                p.inv_dirty = false;
+                let _ = p.out.send(ToConn::Event(ServerEvent::Inventory {
+                    ack: p.inv_ack,
+                    slots: wire_slots(&p.inventory),
+                }));
             }
         }
         edited
@@ -706,8 +844,9 @@ impl Region {
             return false;
         }
         match edit {
+            Edit::Inventory(_) => false,
             Edit::Dig => current != BlockStateId::AIR,
-            Edit::Place(s) => {
+            Edit::Place(s, _) => {
                 let state = BlockStateId(s);
                 if state == BlockStateId::AIR
                     || !sh.registry.contains(state)

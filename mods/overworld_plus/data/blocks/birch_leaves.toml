@@ -6,3 +6,4 @@ hardness = 0.2
 opaque = false
 transparent = true
 light_opacity = 1
+drop = ""

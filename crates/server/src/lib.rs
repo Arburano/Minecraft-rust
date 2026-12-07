@@ -94,6 +94,8 @@ pub struct ServerConfig {
     /// Factories of the optional subsystems (ADR-0018); only those of the
     /// build's capabilities start.
     pub subsystems: capabilities::SubsystemRegistry,
+    /// Game mode of new players and whether players may switch (T1-57).
+    pub game_modes: game::GameModeRules,
 }
 
 impl ServerConfig {
@@ -123,6 +125,7 @@ impl ServerConfig {
             server_name: "Voxel Engine server".into(), // OPEN-QUESTION: 15
             motd: String::new(),
             subsystems: capabilities::SubsystemRegistry::builtin(),
+            game_modes: game::GameModeRules::default(),
         }
     }
 }
@@ -517,8 +520,10 @@ impl Server {
         // surfaces of edited columns (T1-43).
         let lod_service = lod::LodService::start(lod_contexts, lod::worker_threads(config.threads));
         world.set_lod(Arc::clone(&lod_service));
+        world.set_game_modes(config.game_modes);
         for w in &mut others {
             w.set_lod(Arc::clone(&lod_service));
+            w.set_game_modes(config.game_modes);
         }
         let (world_tx, world_rx) = crossbeam_channel::unbounded();
         let control = world_tx.clone();

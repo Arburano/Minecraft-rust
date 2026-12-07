@@ -4,3 +4,4 @@ textures = { all = "minecraft:block/glass" }   # fallback: core:fallback/glass
 hardness = 0.3
 opaque = false
 transparent = true
+drop = ""                           # breaks into nothing

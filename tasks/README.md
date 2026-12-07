@@ -104,6 +104,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-46](stage-1/T1-46-biome-tints.md) | Biome tints for grass and leaves: biome index per column, tint atlas, shader | T1-38 | agent (cloud autopilot) + laptop | needs-owner (laptop look check) |
 | [T1-43](stage-1/T1-43-edits-in-far-lod.md) | Edits in the far LOD: edited column surfaces in the tiles, `LodChanged`, saved surfaces | T1-28 | agent (cloud autopilot) | done |
 | [T1-53](stage-1/T1-53-shadows-switch-for-packs.md) | Shadows and anti-aliasing switches for shader packs | T1-48 | agent (cloud autopilot) | todo (ADR-0021 accepted) |
+| [T1-57](stage-1/T1-57-inventory-and-game-modes.md) | Inventory, items (blocks), survival and creative game modes, F4 switcher | T1-38, T1-49, T2-08 | agent (cloud) | done (owner: look and feel check) |
 
 ### Stage 1: order and parallel work
 

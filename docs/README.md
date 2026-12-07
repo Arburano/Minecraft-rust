@@ -22,6 +22,7 @@ Reading order for a new developer or agent:
 | Lighting | [architecture/lighting.md](architecture/lighting.md) | `light` |
 | World generation | [architecture/worldgen.md](architecture/worldgen.md) | `worldgen` |
 | Simulation, physics, mob AI | [architecture/simulation-and-ai.md](architecture/simulation-and-ai.md) | `sim` |
+| Inventory, items, game modes | [architecture/inventory.md](architecture/inventory.md) | `sim`, `server`, `client` |
 | Network protocol | [architecture/networking-protocol.md](architecture/networking-protocol.md) | `protocol`, `net` |
 | Server regions | [architecture/server-regions.md](architecture/server-regions.md) | `sim`, `server` |
 | Moving structures (grids, planned) | [architecture/moving-structures.md](architecture/moving-structures.md) | `sim`, `server`, `render` |

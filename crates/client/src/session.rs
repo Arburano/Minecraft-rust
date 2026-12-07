@@ -17,6 +17,7 @@ use engine_core::jobs::JobPool;
 use glam::{DVec3, IVec3};
 use light::{SectionLight, WorldLight};
 use mesh::PackedBatch;
+use sim::inventory::{Action, GameMode, Inventory, ItemStack};
 use sim::physics::{MapBlocks, PhysicsConfig, PlayerBody, PlayerInput, interpolate, step};
 use sim::raycast::RayHit;
 use world::coords::{BlockPos, SectionPos};
@@ -210,6 +211,10 @@ struct Link {
     packed: HashMap<ColumnPos, protocol::ColumnPayload>,
     /// The newest intent tick the server has applied.
     acked_tick: Option<u32>,
+    /// Our edits and inventory changes the server's inventory does not
+    /// include yet, oldest first, with what each does to the inventory
+    /// (T1-57): replayed on top of every inventory the server sends.
+    inv_pending: VecDeque<(u32, Option<Action>)>,
 }
 
 /// A running game: a client of a dedicated server, or of the server
@@ -275,6 +280,12 @@ pub struct Session {
     zoom_half_angle: f64,
     /// Hold to dig (T1-38).
     digging: crate::digging::Digging,
+    /// Game mode (T1-57), as the server last said.
+    mode: GameMode,
+    /// The server's last inventory.
+    server_inventory: Inventory,
+    /// The predicted inventory: the server's plus our pending changes.
+    inventory: Inventory,
 }
 
 impl Session {
@@ -330,6 +341,7 @@ impl Session {
                 fly_speed: spawn.fly_speed,
             },
             build: None,
+            game_mode: None,
         };
         // The server streams 2 columns beyond what the client renders (light
         // and meshing of the border need them). The settings keep the render
@@ -356,6 +368,7 @@ impl Session {
             focus,
             packed: HashMap::new(),
             acked_tick: None,
+            inv_pending: VecDeque::new(),
         };
         Self::build(
             data,
@@ -486,6 +499,9 @@ impl Session {
             zoom_levels: 0,
             zoom_half_angle: 0.0,
             digging: crate::digging::Digging::new(),
+            mode: GameMode::Survival,
+            server_inventory: Inventory::new(),
+            inventory: Inventory::new(),
         };
         session.request_view();
         Ok(session)
@@ -847,6 +863,33 @@ impl Session {
                         }
                         self.spawned = true;
                     }
+                    RemoteEvent::Inventory { ack, slots } => {
+                        let mut inv = Inventory::new();
+                        for (i, st) in slots.into_iter().enumerate() {
+                            inv.put(i, st);
+                        }
+                        self.server_inventory = inv;
+                        // Everything up to `ack` is in the server's copy.
+                        if link.inv_pending.iter().any(|p| p.0 == ack) {
+                            while let Some((seq, _)) = link.inv_pending.pop_front() {
+                                if seq == ack {
+                                    break;
+                                }
+                            }
+                        }
+                        let mut predicted = self.server_inventory.clone();
+                        let registry = &self.registry;
+                        for a in link.inv_pending.iter().filter_map(|p| p.1.as_ref()) {
+                            predicted.apply(a, self.mode, |s| registry.is_item(s));
+                        }
+                        self.inventory = predicted;
+                    }
+                    RemoteEvent::GameMode(m) => {
+                        self.mode = m;
+                        if !m.may_fly() {
+                            self.body.flying = false;
+                        }
+                    }
                     RemoteEvent::Ended(m) => link.ended = Some(m),
                 }
             }
@@ -1107,6 +1150,10 @@ impl Session {
             // Simulate exactly what the server will: the intent as it goes
             // on the wire (quantized yaw, wheel steps applied at the tick).
             let mut i = intent(link.tick, input, self.yaw, self.pitch, link.fly_steps);
+            if !self.mode.may_fly() {
+                // Survival (T1-57): no flight; the server masks the same bit.
+                i.buttons.0 &= !protocol::Buttons::FLY_TOGGLE;
+            }
             link.fly_steps = 0;
             self.fly_speed = apply_fly_steps(
                 self.fly_speed,
@@ -1276,7 +1323,14 @@ impl Session {
         let old = self.map.get_block(hit.block);
         let done = dig(&mut self.editor, &mut self.map, &mut self.loader, &hit).is_ok();
         if done && let Some(old) = old {
-            self.predicted(hit.block, old, None);
+            // Survival (T1-57): the block's drop, predicted.
+            let gain = (!self.mode.is_creative())
+                .then(|| self.registry.drop_of(old))
+                .flatten()
+                .map(|item| Action::Gain { item });
+            if let Some(seq) = self.predicted(hit.block, old, None, 0) {
+                self.pend(seq, gain);
+            }
         }
         done
     }
@@ -1285,10 +1339,17 @@ impl Session {
     /// button `held`, and breaks the target once its break time has passed
     /// (`crate::digging`). Returns whether a block broke this call.
     pub fn dig_tick(&mut self, dt: f32, held: bool) -> bool {
+        let creative = self.mode.is_creative();
         let target = if held {
             self.target().and_then(|hit| {
                 let state = self.map.get_block(hit.block)?;
-                Some((hit.block, self.registry.hardness(state)))
+                // Creative digs at once (T1-57).
+                let hardness = if creative {
+                    None
+                } else {
+                    self.registry.hardness(state)
+                };
+                Some((hit.block, hardness))
             })
         } else {
             None
@@ -1305,9 +1366,17 @@ impl Session {
         self.digging.crack_stage()
     }
 
-    /// Sends a predicted edit to the server (single-player: nothing to do).
-    /// `state` is `None` for digging.
-    fn predicted(&mut self, pos: BlockPos, old: BlockStateId, state: Option<BlockStateId>) {
+    /// Sends a predicted edit to the server; `state` is `None` for digging,
+    /// `slot` the hotbar slot a placed block comes from. Returns the edit's
+    /// `seq`, or `None` when it was undone at once (a block the server does
+    /// not know).
+    fn predicted(
+        &mut self,
+        pos: BlockPos,
+        old: BlockStateId,
+        state: Option<BlockStateId>,
+        slot: u8,
+    ) -> Option<u32> {
         let link = &mut self.link;
         let event = match state {
             None => Some(protocol::ClientEvent::Dig {
@@ -1323,6 +1392,7 @@ impl Session {
                     dimension: self.dimension,
                     pos: pos.into(),
                     state,
+                    slot,
                 }),
         };
         let Some(event) = event else {
@@ -1330,12 +1400,126 @@ impl Session {
             let _ = self
                 .editor
                 .set_block(&mut self.map, &mut self.loader, pos, old);
-            return;
+            return None;
         };
-        link.pending.insert(link.next_seq, pos);
+        let seq = link.next_seq;
+        link.pending.insert(seq, pos);
         link.shadow.entry(pos).or_insert((old, 0)).1 += 1;
         link.next_seq = link.next_seq.wrapping_add(1).max(1);
         link.remote.send_event(event);
+        Some(seq)
+    }
+
+    /// Records our change `seq` and applies its inventory effect to the
+    /// predicted inventory (T1-57).
+    fn pend(&mut self, seq: u32, action: Option<Action>) {
+        if let Some(a) = &action {
+            let registry = &self.registry;
+            self.inventory.apply(a, self.mode, |s| registry.is_item(s));
+        }
+        self.link.inv_pending.push_back((seq, action));
+        // A server that never answers cannot grow this without bound.
+        while self.link.inv_pending.len() > 4096 {
+            self.link.inv_pending.pop_front();
+        }
+    }
+
+    /// The game mode (T1-57).
+    #[must_use]
+    pub fn game_mode(&self) -> GameMode {
+        self.mode
+    }
+
+    /// Asks the server for game mode `mode` (it answers with the mode it
+    /// applies; a server that forbids switching keeps the old one).
+    pub fn set_game_mode(&self, mode: GameMode) {
+        self.link
+            .remote
+            .send_event(protocol::ClientEvent::SetGameMode {
+                mode: mode.to_wire(),
+            });
+    }
+
+    /// The predicted inventory (T1-57).
+    #[must_use]
+    pub fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+
+    /// Changes the inventory (the inventory screen, T1-57): applied at once
+    /// if valid and sent to the server, which has the last word. Returns
+    /// whether it was valid here.
+    pub fn inventory_action(&mut self, action: Action) -> bool {
+        let registry = &self.registry;
+        let mut probe = self.inventory.clone();
+        if !probe.apply(&action, self.mode, |s| registry.is_item(s)) {
+            return false;
+        }
+        let wire = match action {
+            Action::Move { from, to, count } => protocol::InventoryAction::Move { from, to, count },
+            Action::Set { slot, stack } => {
+                let stack = match stack {
+                    Some(st) => match self.link.remote.server_state(st.item) {
+                        Some(state) => protocol::WireStack {
+                            state,
+                            count: st.count,
+                        },
+                        None => return false,
+                    },
+                    None => protocol::WireStack::default(),
+                };
+                protocol::InventoryAction::Set { slot, stack }
+            }
+            Action::Use { .. } | Action::Gain { .. } => return false,
+        };
+        let seq = self.link.next_seq;
+        self.link.next_seq = seq.wrapping_add(1).max(1);
+        self.link
+            .remote
+            .send_event(protocol::ClientEvent::Inventory { seq, action: wire });
+        self.pend(seq, Some(action));
+        true
+    }
+
+    /// Picks the targeted block into hotbar slot `selected` (the middle
+    /// button, T1-57): selects a hotbar slot that holds its item; else in
+    /// creative fills `selected` with a stack of it, in survival swaps a
+    /// stack of it from the main inventory into `selected`. Returns the slot
+    /// to select.
+    pub fn pick_block(&mut self, selected: usize) -> usize {
+        let Some(item) = self
+            .target()
+            .and_then(|hit| self.map.get_block(hit.block))
+            .and_then(|s| self.registry.item_of(s))
+        else {
+            return selected;
+        };
+        let has = |i: usize| self.inventory.get(i).is_some_and(|s| s.item == item);
+        if let Some(i) = (0..sim::inventory::HOTBAR_SLOTS).find(|&i| has(i)) {
+            return i;
+        }
+        let Ok(to) = u8::try_from(selected) else {
+            return selected;
+        };
+        if self.mode.is_creative() {
+            self.inventory_action(Action::Set {
+                slot: to,
+                stack: Some(ItemStack {
+                    item,
+                    count: sim::inventory::MAX_STACK,
+                }),
+            });
+        } else if let Some(from) =
+            (sim::inventory::HOTBAR_SLOTS..sim::inventory::SLOTS).find(|&i| has(i))
+            && let (Ok(from), Some(st)) = (u8::try_from(from), self.inventory.get(from))
+        {
+            self.inventory_action(Action::Move {
+                from,
+                to,
+                count: st.count,
+            });
+        }
+        selected
     }
 
     /// Edits one cell as if the player had picked it (no reach or pick
@@ -1353,7 +1537,9 @@ impl Session {
         {
             return false;
         }
-        self.predicted(pos, old, state);
+        if let Some(seq) = self.predicted(pos, old, state, 0) {
+            self.pend(seq, None);
+        }
         true
     }
 
@@ -1370,8 +1556,24 @@ impl Session {
         self.editor.pending_light()
     }
 
-    /// Places `id` against the targeted face.
+    /// Places the item of hotbar slot `slot` against the targeted face
+    /// (T1-57): survival uses one of its items; an empty slot places
+    /// nothing.
+    pub fn place_from(&mut self, slot: usize) -> bool {
+        let (Some(st), Ok(s)) = (self.inventory.get(slot), u8::try_from(slot)) else {
+            return false;
+        };
+        self.place_in(st.item, s)
+    }
+
+    /// Places `id` against the targeted face, as if from hotbar slot 0
+    /// (bots and tools; in survival the server refuses it unless slot 0
+    /// holds `id`).
     pub fn place(&mut self, id: BlockStateId) -> bool {
+        self.place_in(id, 0)
+    }
+
+    fn place_in(&mut self, id: BlockStateId, slot: u8) -> bool {
         let Some(hit) = self.target() else {
             return false;
         };
@@ -1393,8 +1595,11 @@ impl Session {
             ),
             Ok(Some(_))
         );
-        if done && let Some(old) = old {
-            self.predicted(at, old, Some(id));
+        if done
+            && let Some(old) = old
+            && let Some(seq) = self.predicted(at, old, Some(id), slot)
+        {
+            self.pend(seq, Some(Action::Use { slot, item: id }));
         }
         done
     }

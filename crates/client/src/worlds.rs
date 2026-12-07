@@ -43,9 +43,23 @@ pub struct WorldInfo {
     /// is opened. Absent in worlds from before builds were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
+    /// The game mode new players start in, `survival` or `creative`
+    /// (T1-57). Absent in worlds from before game modes: creative, what
+    /// those worlds played like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_mode: Option<String>,
 }
 
 impl WorldInfo {
+    /// The game mode new players start in (T1-57).
+    #[must_use]
+    pub fn game_mode(&self) -> sim::inventory::GameMode {
+        self.game_mode
+            .as_deref()
+            .and_then(sim::inventory::GameMode::from_name)
+            .unwrap_or(sim::inventory::GameMode::Creative)
+    }
+
     /// Checks that `build` may open this world and records it the first
     /// time. A world belongs to the build that first opened it: another
     /// build would mix its generator and content into the saved terrain.
@@ -159,6 +173,7 @@ pub fn create(root: &Path, name: &str, seed: u64) -> Result<PathBuf, WorldsError
         last_played: t,
         player: PlayerSave::default(),
         build: None,
+        game_mode: None,
     }
     .save(&dir)?;
     Ok(dir)

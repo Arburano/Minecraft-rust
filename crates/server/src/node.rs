@@ -292,7 +292,8 @@ impl Node {
                     ToWorld::Intents { id, .. }
                     | ToWorld::ViewDistance { id, .. }
                     | ToWorld::Delivered { id, .. }
-                    | ToWorld::Edit { id, .. } => id.clone(),
+                    | ToWorld::Edit { id, .. }
+                    | ToWorld::SetGameMode { id, .. } => id.clone(),
                     _ => return,
                 };
                 if let Some(&i) = self.at.get(&id) {

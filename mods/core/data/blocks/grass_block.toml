@@ -5,3 +5,4 @@ tint = { top = "grass", side_overlay = "grass" }   # gray textures colored per b
 hardness = 0.6
 tool = "shovel"
 opaque = true
+drop = "core:dirt"

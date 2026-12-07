@@ -35,6 +35,43 @@ pub struct BlockChange {
     pub state: u16,
 }
 
+/// Inventory slots (T1-57): the hotbar's 9, then three rows of 9.
+pub const INVENTORY_SLOTS: usize = 36;
+/// Most items in one inventory slot.
+pub const MAX_STACK: u8 = 64;
+
+/// One inventory slot on the wire (T1-57): an item as a state number of
+/// [`crate::RegistrySync`] and a count; `count == 0` is an empty slot.
+#[derive(Encode, Decode, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct WireStack {
+    /// The item: the first state of its block.
+    pub state: u16,
+    /// How many, `0..=MAX_STACK`.
+    pub count: u8,
+}
+
+/// A change the player makes in the inventory screen (T1-57).
+#[derive(Encode, Decode, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InventoryAction {
+    /// Move `count` items from slot `from` to slot `to` (merge, split, or
+    /// swap whole stacks).
+    Move {
+        /// Source slot.
+        from: u8,
+        /// Target slot.
+        to: u8,
+        /// Items, at least 1.
+        count: u8,
+    },
+    /// Creative: put `stack` into `slot` (count 0 empties it).
+    Set {
+        /// The slot.
+        slot: u8,
+        /// The new content.
+        stack: WireStack,
+    },
+}
+
 /// Client → server events.
 #[derive(Encode, Decode, Clone, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
@@ -63,6 +100,23 @@ pub enum ClientEvent {
         pos: BlockXyz,
         /// The placed state.
         state: u16,
+        /// The hotbar slot the block comes from (T1-57): survival uses one
+        /// of its items.
+        slot: u8,
+    },
+    /// An inventory change (T1-57). `seq` shares the numbering of `Dig`
+    /// and `Place`: [`ServerEvent::Inventory`] acknowledges the last one.
+    Inventory {
+        /// Client sequence number.
+        seq: u32,
+        /// The change.
+        action: InventoryAction,
+    },
+    /// Switch to game mode `mode` (0 survival, 1 creative; T1-57), if the
+    /// server allows it.
+    SetGameMode {
+        /// The mode.
+        mode: u8,
     },
     /// Send these far-LOD tiles of `dimension` (T1-28), nearest first; each
     /// comes back as a [`crate::ChunkStream::Lod`] stream.
@@ -121,6 +175,22 @@ pub enum ServerEvent {
         /// The tiles, at most [`MAX_LOD_CHANGED`].
         tiles: Vec<LodTileXz>,
     },
+    /// The player's whole inventory (T1-57): after a join or travel, and in
+    /// each tick that changed it or handled one of the client's `Dig`,
+    /// `Place` or `Inventory` events.
+    Inventory {
+        /// The `seq` of the last such client event handled (0: none yet);
+        /// the client replays its later predictions on top.
+        ack: u32,
+        /// [`INVENTORY_SLOTS`] slots.
+        slots: Vec<WireStack>,
+    },
+    /// The player's game mode (0 survival, 1 creative; T1-57): after a join
+    /// or travel and on every change.
+    GameMode {
+        /// The mode.
+        mode: u8,
+    },
 }
 
 /// Tiles in one [`ServerEvent::LodChanged`] at most.
@@ -133,6 +203,19 @@ impl Message for ClientEvent {
         match self {
             Self::Chat { text } => check_text(text, MAX_CHAT_LEN, "chat text"),
             Self::Dig { .. } | Self::Place { .. } => Ok(()),
+            Self::Inventory { action, .. } => match *action {
+                InventoryAction::Move { from, to, count } => check(
+                    usize::from(from) < INVENTORY_SLOTS
+                        && usize::from(to) < INVENTORY_SLOTS
+                        && (1..=MAX_STACK).contains(&count),
+                    "inventory move",
+                ),
+                InventoryAction::Set { slot, stack } => check(
+                    usize::from(slot) < INVENTORY_SLOTS && stack.count <= MAX_STACK,
+                    "inventory slot",
+                ),
+            },
+            Self::SetGameMode { mode } => check(*mode <= 1, "game mode"),
             Self::ViewDistance { columns } => check(*columns >= 2, "view distance"),
             Self::LodRequest { tiles, .. } => {
                 check(tiles.len() <= MAX_LOD_REQUEST, "LOD request size")?;
@@ -158,6 +241,11 @@ impl Message for ServerEvent {
                 check(changes.len() <= MAX_BLOCK_CHANGES, "too many block changes")
             }
             Self::BlockAck { .. } | Self::ForgetColumn { .. } => Ok(()),
+            Self::Inventory { slots, .. } => check(
+                slots.len() == INVENTORY_SLOTS && slots.iter().all(|s| s.count <= MAX_STACK),
+                "inventory",
+            ),
+            Self::GameMode { mode } => check(*mode <= 1, "game mode"),
             Self::LodChanged { tiles, .. } => {
                 check(tiles.len() <= MAX_LOD_CHANGED, "too many changed LOD tiles")
             }

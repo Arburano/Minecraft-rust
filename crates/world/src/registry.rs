@@ -121,6 +121,23 @@ pub struct BlockDef {
     /// `None` when the file gives none. Kept out of [`BlockProps`], which is
     /// `Eq + Hash` and read in hot loops.
     pub hardness: Option<f32>,
+    /// What digging the block gives in survival (T1-57).
+    pub drop: BlockDrop,
+    /// Whether the block is an item: in the creative catalog and storable in
+    /// an inventory (`item = false` in the block file hides it, e.g. fluids).
+    pub item: bool,
+}
+
+/// What digging a block gives in survival (`drop` in the block file, T1-57).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BlockDrop {
+    /// The block itself (no `drop` in the file).
+    #[default]
+    Itself,
+    /// Nothing (`drop = ""`).
+    Nothing,
+    /// Another block's item (`drop = "core:dirt"`).
+    Block(String),
 }
 
 #[derive(Deserialize)]
@@ -160,6 +177,10 @@ struct RawBlockDef {
     tags: Vec<String>,
     #[serde(default)]
     physics: Option<RawPhysics>,
+    #[serde(default)]
+    drop: Option<String>,
+    #[serde(default)]
+    item: Option<bool>,
 }
 
 impl BlockDef {
@@ -173,6 +194,8 @@ impl BlockDef {
             tags: Vec::new(),
             physics: BlockPhysics::default_for(props.collision),
             hardness: None,
+            drop: BlockDrop::Itself,
+            item: true,
         }
     }
 
@@ -202,6 +225,14 @@ impl BlockDef {
         for tag in &raw.tags {
             check_name(tag)?;
         }
+        let drop = match raw.drop.as_deref() {
+            None => BlockDrop::Itself,
+            Some("") => BlockDrop::Nothing,
+            Some(name) => {
+                check_name(name)?;
+                BlockDrop::Block(name.to_owned())
+            }
+        };
         let physics = physics::resolve(&raw.id, raw.collision, &raw.tags, raw.physics.as_ref())?;
         let light_opacity = raw
             .light_opacity
@@ -248,6 +279,8 @@ impl BlockDef {
             tags: raw.tags,
             physics,
             hardness,
+            drop,
+            item: raw.item.unwrap_or(true),
         })
     }
 }
@@ -265,6 +298,8 @@ pub enum RegistryError {
     BadState(String, String),
     /// Light emission or opacity above 15.
     LightOutOfRange(String),
+    /// A block drops a block that no mod of the build defines.
+    UnknownDrop(String, String),
     /// More states than fit into a `u16` `BlockStateId`.
     TooManyStates,
     /// A datapack directory or file could not be read.
@@ -279,6 +314,7 @@ impl fmt::Display for RegistryError {
             Self::Duplicate(n) => write!(f, "block {n:?} is defined twice"),
             Self::BadState(b, s) => write!(f, "block {b:?}: invalid state property {s:?}"),
             Self::LightOutOfRange(b) => write!(f, "block {b:?}: light values must be 0..=15"),
+            Self::UnknownDrop(b, d) => write!(f, "block {b:?} drops {d:?}, which no mod defines"),
             Self::TooManyStates => write!(f, "more than 65536 block states"),
             Self::Io(e) => write!(f, "reading block definitions: {e}"),
         }
@@ -379,12 +415,43 @@ impl RegistryBuilder {
             physics: Vec::new(),
             hardness: Vec::new(),
             by_name: HashMap::new(),
+            drops: Vec::new(),
+            items: Vec::new(),
+            item_of: Vec::new(),
         };
-        for def in std::iter::once(air)
+        let all: Vec<BlockDef> = std::iter::once(air)
             .chain(std::iter::once(missing))
             .chain(defs)
-        {
-            registry.push_block(&def)?;
+            .collect();
+        for def in &all {
+            registry.push_block(def)?;
+        }
+        // Drops resolve once every block has its numbers (T1-57).
+        for (i, def) in all.iter().enumerate() {
+            let first = registry.by_name_block(&def.id);
+            let drop = match &def.drop {
+                _ if i < 2 => BlockStateId::AIR,
+                BlockDrop::Itself if def.item => first,
+                BlockDrop::Itself | BlockDrop::Nothing => BlockStateId::AIR,
+                BlockDrop::Block(name) => {
+                    let d = registry.by_name_block(name);
+                    if d == BlockStateId::AIR {
+                        return Err(RegistryError::UnknownDrop(def.id.clone(), name.clone()));
+                    }
+                    d
+                }
+            };
+            let states: usize = def.states.iter().map(|(_, v)| v.len()).product();
+            registry.drops.extend(std::iter::repeat_n(drop, states));
+            let item = if i >= 2 && def.item {
+                first
+            } else {
+                BlockStateId::AIR
+            };
+            registry.item_of.extend(std::iter::repeat_n(item, states));
+            if i >= 2 && def.item {
+                registry.items.push(first);
+            }
         }
         Ok(registry)
     }
@@ -398,9 +465,65 @@ pub struct Registry {
     physics: Vec<BlockPhysics>,
     hardness: Vec<Option<f32>>,
     by_name: HashMap<String, BlockStateId>,
+    /// What digging each state gives (air = nothing), T1-57.
+    drops: Vec<BlockStateId>,
+    /// The first state of every block that is an item, in registry order.
+    items: Vec<BlockStateId>,
+    /// The item of each state (air = none): its block's first state.
+    item_of: Vec<BlockStateId>,
+}
+
+/// The block id of a canonical state name (`ns:path[...]` → `ns:path`).
+fn block_of(state: &str) -> &str {
+    state.split_once('[').map_or(state, |(b, _)| b)
 }
 
 impl Registry {
+    /// The first state of block `id` (air when no such block exists).
+    fn by_name_block(&self, id: &str) -> BlockStateId {
+        if let Some(&s) = self.by_name.get(id) {
+            return s;
+        }
+        self.entries
+            .iter()
+            .position(|n| block_of(n) == id)
+            .and_then(|i| u16::try_from(i).ok())
+            .map_or(BlockStateId::AIR, BlockStateId)
+    }
+
+    /// What digging `id` gives in survival (T1-57): the item's state (the
+    /// first state of the dropped block), or `None` for nothing.
+    #[must_use]
+    pub fn drop_of(&self, id: BlockStateId) -> Option<BlockStateId> {
+        self.drops
+            .get(usize::from(id.0))
+            .copied()
+            .filter(|&d| d != BlockStateId::AIR)
+    }
+
+    /// Every item of the build, in registry order: the first state of each
+    /// block that is an item (T1-57, the creative catalog).
+    #[must_use]
+    pub fn items(&self) -> &[BlockStateId] {
+        &self.items
+    }
+
+    /// The item of state `id` (its block's first state), `None` when the
+    /// block is not an item (picking a block in creative, T1-57).
+    #[must_use]
+    pub fn item_of(&self, id: BlockStateId) -> Option<BlockStateId> {
+        self.item_of
+            .get(usize::from(id.0))
+            .copied()
+            .filter(|&d| d != BlockStateId::AIR)
+    }
+
+    /// Whether `id` is an item (the first state of an item block).
+    #[must_use]
+    pub fn is_item(&self, id: BlockStateId) -> bool {
+        self.items.binary_search(&id).is_ok()
+    }
+
     fn push_block(&mut self, def: &BlockDef) -> Result<(), RegistryError> {
         let total = def
             .states
@@ -543,6 +666,8 @@ mod tests {
             tags: Vec::new(),
             physics: BlockPhysics::NONE,
             hardness: None,
+            drop: BlockDrop::Itself,
+            item: true,
         };
         let mut a = RegistryBuilder::new();
         a.add_mod("pipes", vec![pipe.clone()])
@@ -613,6 +738,8 @@ mod tests {
             tags: Vec::new(),
             physics: BlockPhysics::NONE,
             hardness: None,
+            drop: BlockDrop::Itself,
+            item: true,
         };
         let mut b = RegistryBuilder::new();
         b.add_mod("x", vec![many]);
@@ -680,5 +807,49 @@ mod tests {
             BlockDef::from_toml("id = \"core:stone\"\nmesher = \"smooth\""),
             Err(RegistryError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn drops_and_items() {
+        let src = |id: &str, extra: &str| format!("id = \"{id}\"\nopaque = true\n{extra}");
+        let defs = vec![
+            BlockDef::from_toml(&src("t:stone", "drop = \"t:cobble\"")).expect("stone"),
+            BlockDef::from_toml(&src("t:cobble", "")).expect("cobble"),
+            BlockDef::from_toml(&src("t:glass", "drop = \"\"")).expect("glass"),
+            BlockDef::from_toml(&src("t:water", "item = false")).expect("water"),
+            BlockDef::from_toml(&src("t:log", "states = { axis = [\"x\", \"y\"] }")).expect("log"),
+        ];
+        let mut b = RegistryBuilder::new();
+        b.add_mod("t", defs);
+        let r = b.build().expect("registry");
+        let id = |n: &str| r.state_id(n).expect(n);
+        assert_eq!(r.drop_of(id("t:stone")), Some(id("t:cobble")));
+        assert_eq!(r.drop_of(id("t:cobble")), Some(id("t:cobble")));
+        assert_eq!(r.drop_of(id("t:glass")), None);
+        assert_eq!(r.drop_of(id("t:water")), None);
+        assert_eq!(r.drop_of(BlockStateId::AIR), None);
+        // Every state of a block drops its first state.
+        assert_eq!(r.drop_of(id("t:log[axis=y]")), Some(id("t:log[axis=x]")));
+        assert_eq!(
+            r.items(),
+            &[
+                id("t:stone"),
+                id("t:cobble"),
+                id("t:glass"),
+                id("t:log[axis=x]")
+            ]
+        );
+        assert!(r.is_item(id("t:glass")) && !r.is_item(id("t:water")));
+        assert!(!r.is_item(id("t:log[axis=y]")));
+        assert_eq!(r.item_of(id("t:log[axis=y]")), Some(id("t:log[axis=x]")));
+        assert_eq!(r.item_of(id("t:glass")), Some(id("t:glass")));
+        assert_eq!(r.item_of(id("t:water")), None);
+        assert_eq!(r.item_of(BlockStateId::AIR), None);
+        let mut bad = RegistryBuilder::new();
+        bad.add_mod(
+            "t",
+            vec![BlockDef::from_toml(&src("t:a", "drop = \"t:nope\"")).expect("a")],
+        );
+        assert!(matches!(bad.build(), Err(RegistryError::UnknownDrop(..))));
     }
 }
