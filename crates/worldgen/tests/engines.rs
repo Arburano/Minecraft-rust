@@ -517,3 +517,46 @@ fn generated_columns_keep_their_biome_index() {
     }
     assert!(!seen.is_empty());
 }
+
+/// T1-46: biome tints come from the data; a biome without them takes the
+/// defaults, and a malformed color is refused.
+#[test]
+fn biome_tints_are_read_and_checked() {
+    let reg = registry();
+    let cfg = context(&reg, 1).config;
+    let swamp = cfg.biomes.iter().find(|b| b.id == "swamp").expect("swamp");
+    let desert = cfg
+        .biomes
+        .iter()
+        .find(|b| b.id == "desert")
+        .expect("desert");
+    assert_ne!(swamp.grass_tint, desert.grass_tint);
+    let src = source();
+    let stripped: String = src
+        .lines()
+        .filter(|l| !l.starts_with("grass_tint") && !l.starts_with("foliage_tint"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let plain = WorldgenConfig::from_toml(&stripped, &reg).expect("valid without tints");
+    assert!(plain.biomes.iter().all(|b| {
+        b.grass_tint == worldgen::DEFAULT_GRASS_TINT
+            && b.foliage_tint == worldgen::DEFAULT_FOLIAGE_TINT
+    }));
+    for bad in ["91bd59", "#91bd5", "#91bd5g", "#ééé"] {
+        let mut first = true;
+        let broken: String = src
+            .lines()
+            .map(|l| {
+                if first && l.starts_with("grass_tint") {
+                    first = false;
+                    format!("grass_tint = {bad:?}")
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = WorldgenConfig::from_toml(&broken, &reg).expect_err("refused");
+        assert!(err.to_string().contains("grass_tint"), "{bad}: {err}");
+    }
+}

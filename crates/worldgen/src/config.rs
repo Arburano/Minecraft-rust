@@ -40,6 +40,31 @@ fn classic() -> String {
     "classic".into()
 }
 
+/// Grass tint of a biome without `grass_tint` (sRGB), the color gray grass
+/// textures had before biome tints (T1-46).
+pub const DEFAULT_GRASS_TINT: [u8; 3] = [145, 189, 89];
+/// Foliage tint of a biome without `foliage_tint` (sRGB).
+pub const DEFAULT_FOLIAGE_TINT: [u8; 3] = [119, 171, 47];
+
+/// Parses an sRGB color written `"#rrggbb"`.
+fn parse_tint(
+    biome: &str,
+    key: &str,
+    value: Option<&str>,
+    default: [u8; 3],
+) -> Result<[u8; 3], ConfigError> {
+    let Some(v) = value else {
+        return Ok(default);
+    };
+    let bad = || ConfigError::Invalid(format!("biomes.{biome}.{key}: {v:?} is not \"#rrggbb\""));
+    let hex = v.strip_prefix('#').ok_or_else(bad)?;
+    if hex.len() != 6 || !hex.is_ascii() {
+        return Err(bad());
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| bad());
+    Ok([byte(0)?, byte(2)?, byte(4)?])
+}
+
 fn one() -> f64 {
     1.0
 }
@@ -169,6 +194,10 @@ struct RawBiome {
     filler: String,
     filler_depth: i32,
     trees_per_column: f64,
+    #[serde(default)]
+    grass_tint: Option<String>,
+    #[serde(default)]
+    foliage_tint: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -417,6 +446,11 @@ pub struct Biome {
     /// Tree kinds that grow here (indices into `tree_kinds`), one picked per
     /// tree; empty: the default kind (`[trees]`).
     pub trees: Vec<u8>,
+    /// Color of grass here (sRGB), multiplied into gray grass textures
+    /// (T1-46); [`DEFAULT_GRASS_TINT`] when the file has none.
+    pub grass_tint: [u8; 3],
+    /// Color of leaves here (sRGB); [`DEFAULT_FOLIAGE_TINT`] when none.
+    pub foliage_tint: [u8; 3],
 }
 
 /// One ore vein kind.
@@ -629,6 +663,18 @@ impl WorldgenConfig {
                     trees_per_column: b.trees_per_column.max(0.0),
                     climate,
                     trees,
+                    grass_tint: parse_tint(
+                        &b.id,
+                        "grass_tint",
+                        b.grass_tint.as_deref(),
+                        DEFAULT_GRASS_TINT,
+                    )?,
+                    foliage_tint: parse_tint(
+                        &b.id,
+                        "foliage_tint",
+                        b.foliage_tint.as_deref(),
+                        DEFAULT_FOLIAGE_TINT,
+                    )?,
                 })
             })
             .collect::<Result<Vec<_>, ConfigError>>()?;

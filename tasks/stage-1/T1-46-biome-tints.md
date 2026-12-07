@@ -20,6 +20,7 @@ Grass and leaves take the color of the biome they grow in, with smooth borders, 
 ## Deliverables
 
 - Part 1 (done): `world::Column::{biome, biomes, set_biomes}`, `world::storage::{RECORD_VERSION = 2, OLDEST_RECORD_VERSION = 1}`, `ColumnRecord::{biomes, of_column}`; `ProtoColumn::into_column` keeps the biome index; server and client decode it; `PROTOCOL_VERSION = 9` (golden `header.bin` regenerated). The committed v1 region golden file still decodes (biomes empty).
+- Part 2 (done): `Biome::{grass_tint, foliage_tint}` parsed from `"#rrggbb"` (`worldgen::{DEFAULT_GRASS_TINT, DEFAULT_FOLIAGE_TINT}` when absent, malformed refused); colors for the 3 `overworld` and 13 `overworld_plus` biomes (own picks); `worldgen.md` updated. Test `biome_tints_are_read_and_checked`.
 
 ## Exit checks
 
