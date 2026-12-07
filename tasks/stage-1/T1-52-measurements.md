@@ -37,6 +37,11 @@
 - (b) **Flat section table** in `WorldMap`: `Box<[SectionRef]>` indexed by `slot * section_count + s` beside the slots. This removes the `Column::sections` hop for random cells but changes the map storage, and every `insert_column` / `remove_column` and copy-on-write `set` must keep the table in sync.
 - If neither reaches 2× for random cells, record the best result and ask the owner to accept the deviation (the owner already kept the target with "optimize later where possible", 2026-11-22).
 
+## Part 1 plan (next session)
+
+- Extend `crates/client/examples/screenshot.rs` (`FRAMES=N` already times frames with GPU timestamp queries) with `OPTIONS=1`: for each `TerrainRenderer` switch (`set_smooth_light`, `set_ambient_occlusion`, `set_translucent`, `set_mipmaps`, the far LOD if the example draws it), render N frames off and on and print the CPU `prepare` and GPU ms medians per option.
+- Run it on lavapipe (`apt-get install mesa-vulkan-drivers`), radius 12; table in `performance-budgets.md`, marked as VM / software rasterizer numbers. App-level options (clouds, weather, shadows, upload budget, resolution scale) are not in this example: list them as not measured, or add them to the `client` bench route in a follow-up.
+
 ## Exit checks
 
 - Part 1: the option table (lavapipe, VM) in `performance-budgets.md`; laptop run as an owner check.
