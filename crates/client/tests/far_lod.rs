@@ -114,7 +114,10 @@ fn an_edit_refreshes_the_tile_over_it() {
         });
         std::thread::sleep(Duration::from_millis(10));
     }
-    println!("tile {key:?} replaced {:?} after the edit", edited.elapsed());
+    println!(
+        "tile {key:?} replaced {:?} after the edit",
+        edited.elapsed()
+    );
     assert!(replaced, "the tile over the edit came again");
     assert!(!removed, "the old mesh stayed until the new one");
     let _ = s.close();
