@@ -38,3 +38,4 @@ Rules: [README.md](README.md). Take the first `todo` row whose dependencies are 
 (Sessions add lines here: merge conflicts, questions, follow-ups found.)
 
 - T1-46 added by the T1-38 session (session_01LdVRbvH38GrKxrmAa86gbo): biome tints split out of T1-38; they need a column format and protocol change.
+- CI (2026-12-07, session_01LdVRbz7JbheGo5wGZ5Jphm): `render --test reference_scene` crashed intermittently with SIGSEGV on the CI image (ubuntu-26.04, Mesa 26.2.4 lavapipe) since at least 2026-12-05, main included, before any test finished. Not reproduced on Mesa 25.2.8 (6 runs). The GPU tests of that file now run one at a time (a mutex in the test); if CI still crashes, the next suspect is the Mesa version itself.
