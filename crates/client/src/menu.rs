@@ -1498,7 +1498,9 @@ const ENTRIES: &[Entry] = {
             Advanced,
             "settings.name.ambient_occlusion",
             Some("settings.note.ambient_occlusion"),
-            Some(Cost::Low),
+            // T1-52: AO runs the same light gather as smooth lighting, so
+            // it costs as much when smooth lighting is off (lavapipe, VM).
+            Some(Cost::Medium),
         ),
         entry(
             Opt::Fog,
