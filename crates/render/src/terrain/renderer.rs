@@ -86,6 +86,8 @@ struct CameraUniform {
     position: [f32; 4],
     fog: [f32; 4],
     sky: [f32; 4],
+    view_proj_rel: [[f32; 4]; 4],
+    origin: [i32; 4],
 }
 
 /// Per-frame camera input.
@@ -101,6 +103,35 @@ pub struct CameraParams {
     pub fog: (f32, f32),
     /// Sky (fog) color, linear RGB.
     pub sky: [f32; 3],
+    /// Camera-relative view for the built-in drawing (T4-07); `None` draws
+    /// with `view_proj` from the world origin.
+    pub relative: Option<RelativeView>,
+}
+
+/// Projection × view with the eye relative to a whole block `origin` near
+/// it (T4-07): the terrain shader subtracts `origin` from vertex positions
+/// in integers, so positions ±10⁶ blocks from the world origin draw as
+/// precisely as positions next to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RelativeView {
+    /// A whole block near the eye.
+    pub origin: IVec3,
+    /// Projection × view, the eye at `eye − origin`.
+    pub view_proj: Mat4,
+}
+
+impl RelativeView {
+    /// The relative view of an eye at `eye` (`f64` blocks) looking along
+    /// `dir`, with projection `proj`.
+    #[must_use]
+    pub fn new(proj: Mat4, eye: glam::DVec3, dir: Vec3) -> Self {
+        let origin = eye.floor().as_ivec3();
+        let local = (eye - origin.as_dvec3()).as_vec3();
+        Self {
+            origin,
+            view_proj: proj * super::camera::look_to(local, dir, Vec3::Y),
+        }
+    }
 }
 
 /// Block textures as stored by the asset pipeline: square RGBA8 layers with
@@ -200,6 +231,9 @@ pub struct TerrainRenderer {
     bind1: Option<wgpu::BindGroup>,
     index_buf: Option<wgpu::Buffer>,
     camera_buf: wgpu::Buffer,
+    /// The absolute and camera-relative projections of the last `prepare`,
+    /// for [`TerrainRenderer::set_jitter`].
+    last_view_projs: (Mat4, Mat4),
     batch_buf: wgpu::Buffer,
     quad_buf: wgpu::Buffer,
     light_atlas_tex: wgpu::Texture,
@@ -850,6 +884,7 @@ impl TerrainRenderer {
             bind0,
             bind1,
             camera_buf,
+            last_view_projs: (Mat4::IDENTITY, Mat4::IDENTITY),
             batch_buf,
             quad_buf,
             light_atlas_tex,
@@ -1264,6 +1299,10 @@ impl TerrainRenderer {
                 // No fog in the light's view.
                 fog: [1.0e9, 2.0e9, 0.0, 0.0],
                 sky: [0.0, 0.0, 0.0, 1.0],
+                // Shadow maps draw from the world origin (T4-07 follow-up:
+                // relative cascades for space).
+                view_proj_rel: vp.to_cols_array_2d(),
+                origin: [0; 4],
             };
             queue.write_buffer(&cascade.camera_buf, 0, bytemuck::bytes_of(&u));
             let frustum = Frustum::from_view_proj(*vp);
@@ -1316,14 +1355,21 @@ impl TerrainRenderer {
             .map_or(0, |c| c.draws.iter().map(|(_, r)| r.end - r.start).sum())
     }
 
-    /// Replaces the camera's projection for the next draws, keeping the
-    /// culling of the last `prepare` (the TAA jitter moves geometry by less
-    /// than a pixel).
-    pub fn set_view_proj(&self, queue: &wgpu::Queue, view_proj: Mat4) {
+    /// Shifts the camera's projections of the last `prepare` by `ndc`
+    /// (x, y in normalized device coordinates) for the next draws, keeping
+    /// its culling: the TAA jitter moves geometry by less than a pixel.
+    pub fn set_jitter(&self, queue: &wgpu::Queue, ndc: [f32; 2]) {
+        let shift = Mat4::from_translation(Vec3::new(ndc[0], ndc[1], 0.0));
+        let (abs, rel) = self.last_view_projs;
         queue.write_buffer(
             &self.camera_buf,
-            0,
-            bytemuck::bytes_of(&view_proj.to_cols_array_2d()),
+            std::mem::offset_of!(CameraUniform, view_proj) as u64,
+            bytemuck::bytes_of(&(shift * abs).to_cols_array_2d()),
+        );
+        queue.write_buffer(
+            &self.camera_buf,
+            std::mem::offset_of!(CameraUniform, view_proj_rel) as u64,
+            bytemuck::bytes_of(&(shift * rel).to_cols_array_2d()),
         );
     }
 
@@ -1534,8 +1580,19 @@ impl TerrainRenderer {
                 self.brightness,
             ],
             sky: [camera.sky[0], camera.sky[1], camera.sky[2], 1.0],
+            view_proj_rel: camera
+                .relative
+                .map_or(camera.view_proj, |r| r.view_proj)
+                .to_cols_array_2d(),
+            origin: camera
+                .relative
+                .map_or([0; 4], |r| [r.origin.x, r.origin.y, r.origin.z, 0]),
         };
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
+        self.last_view_projs = (
+            camera.view_proj,
+            camera.relative.map_or(camera.view_proj, |r| r.view_proj),
+        );
         let frustum = Frustum::from_view_proj(camera.view_proj);
         self.draws.clear();
         self.translucent_sort.clear();

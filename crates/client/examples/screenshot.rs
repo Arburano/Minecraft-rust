@@ -276,6 +276,7 @@ fn main() {
 
     // Render the surface view.
     let camera = CameraParams {
+        relative: None,
         view_proj: view_proj(eye, dir),
         position: eye,
         daylight: 1.0,

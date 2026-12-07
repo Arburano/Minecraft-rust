@@ -52,6 +52,7 @@ fn main() {
         .flat_map(|x| (-4..20).map(move |y| IVec3::new(x, y, 7)))
         .collect();
     let camera = CameraParams {
+        relative: None,
         view_proj: Mat4::IDENTITY,
         position: Vec3::ZERO,
         daylight: 1.0,

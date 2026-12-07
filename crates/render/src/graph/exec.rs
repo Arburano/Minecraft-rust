@@ -577,9 +577,7 @@ impl GraphRenderer {
             [0.0; 2]
         };
         if self.graph.jitter {
-            let shifted =
-                Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0)) * cam.view_proj;
-            terrain.set_view_proj(queue, shifted);
+            terrain.set_jitter(queue, jitter);
         }
         let prev_jitter = self.prev_jitter;
         let mut options = [[0f32; 4]; 8];
@@ -1061,6 +1059,7 @@ mod tests {
     fn camera(eye: Vec3, dir: Vec3) -> CameraParams {
         let proj = crate::terrain::camera::perspective(70f32.to_radians(), 16.0 / 9.0, 0.1, 288.0);
         CameraParams {
+            relative: None,
             view_proj: proj * look_to(eye, dir, Vec3::Y),
             position: eye,
             daylight: 1.0,

@@ -132,7 +132,8 @@ fn pack_vertex_stage(input: VertexOutput) -> VertexOutput {
     let r = pack_vertex(v);
     var o = input;
     o.world = r.world;
-    o.clip = camera.view_proj * vec4<f32>(r.world, 1.0);
+    o.rel = input.rel + (r.world - input.world);
+    o.clip = camera.view_proj_rel * vec4<f32>(o.rel, 1.0);
     o.pack0 = r.v0;
     o.pack1 = r.v1;
     o.pack2 = r.v2;
@@ -146,18 +147,19 @@ fn fs_pack(in: VertexOutput) -> PackTargets {
     // Texture coordinates from the undisplaced cell grid would need the
     // original position; displaced vertices use the displaced one.
     var uv: vec2<f32>;
+    // Camera-relative (T4-07): the same texels, precise far from the origin.
     if (n.y != 0.0) {
-        uv = in.world.xz;
+        uv = in.rel.xz;
     } else if (n.x != 0.0) {
-        uv = vec2<f32>(in.world.z, -in.world.y);
+        uv = vec2<f32>(in.rel.z, -in.rel.y);
     } else {
-        uv = vec2<f32>(in.world.x, -in.world.y);
+        uv = vec2<f32>(in.rel.x, -in.rel.y);
     }
-    let color = biome_tint(textureSample(block_textures, block_sampler, uv, in.layer), in.tint, in.world, n);
+    let color = biome_tint_at(textureSample(block_textures, block_sampler, uv, in.layer), in.tint, rel_cell(in.rel - n * 0.5).xz);
     if (color.a < 0.5) {
         discard;
     }
-    let light = light_at(vec3<i32>(floor(in.world + n * 0.5)));
+    let light = light_at(rel_cell(in.rel + n * 0.5));
     var f: PackFragment;
     f.albedo = color;
     f.normal = n;

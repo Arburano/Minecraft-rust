@@ -11,6 +11,12 @@ struct Camera {
     // occlusion; T1-36, T1-48), w brightness 0..1 (T1-48)
     fog: vec4<f32>,
     sky: vec4<f32>,
+    // Camera-relative drawing (T4-07): projection × view with the eye
+    // relative to `origin`, a whole block near the eye. Vertices subtract
+    // `origin` in integers, so precision does not depend on the distance
+    // from the world origin. `view_proj` above stays absolute for packs.
+    view_proj_rel: mat4x4<f32>,
+    origin: vec4<i32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -34,6 +40,8 @@ const TINT_ATLAS = 1024;
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
+    // Position relative to `camera.origin` (T4-07): precise at any distance.
+    @location(8) rel: vec3<f32>,
     @location(1) @interpolate(flat) normal: vec3<f32>,
     @location(2) @interpolate(flat) layer: u32,
     @location(3) @interpolate(flat) tint: u32,
@@ -90,9 +98,11 @@ fn terrain_vertex(quad: vec2<u32>, corner: u32, slot: u32) -> VertexOutput {
     let pz = set_component_by_axes(pa, plane_val, wa, w_val, h_val, 2u);
     let p = vec3<u32>(px, py, pz);
     let world = vec3<f32>(batches[slot].xyz) + vec3<f32>(p);
+    let rel = vec3<f32>(batches[slot].xyz - camera.origin.xyz) + vec3<f32>(p);
     var out: VertexOutput;
-    out.clip = camera.view_proj * vec4<f32>(world, 1.0);
+    out.clip = camera.view_proj_rel * vec4<f32>(rel, 1.0);
     out.world = world;
+    out.rel = rel;
     out.normal = NORMALS[dir];
     let entry = textureLoad(layers, vec2<u32>(dir, quad.y & 65535u), 0).r;
     out.layer = entry & 0x0fffffffu;
@@ -104,10 +114,19 @@ fn terrain_vertex(quad: vec2<u32>, corner: u32, slot: u32) -> VertexOutput {
 /// tinted layers are stored gray. Kind 3 tints only the overlay, whose
 /// coverage the texel's alpha carries (255 none … 128 full).
 fn biome_tint(color: vec4<f32>, kind: u32, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    return biome_tint_at(color, kind, vec2<i32>(floor(world.xz - normal.xz * 0.5)));
+}
+
+/// The block cell holding camera-relative position `rel` (T4-07).
+fn rel_cell(rel: vec3<f32>) -> vec3<i32> {
+    return camera.origin.xyz + vec3<i32>(floor(rel));
+}
+
+/// [`biome_tint`] for the block column `cell` (x, z).
+fn biome_tint_at(color: vec4<f32>, kind: u32, cell: vec2<i32>) -> vec4<f32> {
     if (kind == 0u) {
         return color;
     }
-    let cell = vec2<i32>(floor(world.xz - normal.xz * 0.5));
     let idx = ((cell % TINT_ATLAS) + TINT_ATLAS) % TINT_ATLAS;
     let tint = textureLoad(tint_atlas, idx, select(0, 1, kind == 2u), 0).rgb;
     if (kind == 3u) {
@@ -186,8 +205,14 @@ const AO_CURVE = array<f32, 4>(0.55, 0.7, 0.85, 1.0);
 /// the average, and a corner whose two sides are both covered ignores its
 /// diagonal. Faces in the dark (front light < 2) get no occlusion.
 fn smooth_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let front = world + n * 0.5;
-    let c = vec3<i32>(floor(front));
+    return smooth_light_rel(world - vec3<f32>(camera.origin.xyz), n);
+}
+
+/// [`smooth_light`] of a camera-relative position (T4-07): what the
+/// built-in look uses, precise far from the world origin.
+fn smooth_light_rel(rel: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let front = rel + n * 0.5;
+    let c = rel_cell(front);
     // Tangent axes of the face plane and the position within the cell.
     var t1 = vec3<i32>(1, 0, 0);
     var t2 = vec3<i32>(0, 0, 1);
@@ -253,11 +278,11 @@ fn terrain_shade(in: VertexOutput, color: vec4<f32>) -> vec3<f32> {
     let flags = u32(camera.fog.z + 0.5);
     var light = vec3<f32>(0.0, 0.0, 1.0);
     if ((flags & 3u) != 0u) {
-        light = smooth_light(in.world, n);
+        light = smooth_light_rel(in.rel, n);
     }
     if ((flags & 1u) == 0u) {
         // The cell in front of the face holds the light that reaches it.
-        light = vec3<f32>(light_at(vec3<i32>(floor(in.world + n * 0.5))), light.z);
+        light = vec3<f32>(light_at(rel_cell(in.rel + n * 0.5)), light.z);
     }
     if ((flags & 2u) == 0u) {
         light.z = 1.0;
@@ -281,9 +306,9 @@ fn terrain_shade(in: VertexOutput, color: vec4<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let color = biome_tint(
-        textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer),
-        in.tint, in.world, in.normal,
+    let color = biome_tint_at(
+        textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.rel), in.layer),
+        in.tint, rel_cell(in.rel - in.normal * 0.5).xz,
     );
     if (color.a < 0.5) {
         discard;
@@ -295,9 +320,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// with the texture's alpha.
 @fragment
 fn fs_translucent(in: VertexOutput) -> @location(0) vec4<f32> {
-    let color = biome_tint(
-        textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer),
-        in.tint, in.world, in.normal,
+    let color = biome_tint_at(
+        textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.rel), in.layer),
+        in.tint, rel_cell(in.rel - in.normal * 0.5).xz,
     );
     if (color.a < 1.0 / 255.0) {
         discard;
