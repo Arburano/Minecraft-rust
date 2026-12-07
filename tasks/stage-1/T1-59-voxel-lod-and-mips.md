@@ -1,6 +1,6 @@
 # T1-59. Voxel LOD sections and mips (hierarchical voxelization)
 
-- **Status:** todo (part 1 is an ADR "Proposed": the owner accepts it before part 2)
+- **Status:** needs-owner (part 1 done 2026-12-07: [ADR-0023](../../docs/adr/0023-voxel-lod-levels.md) Proposed, open question 27; the owner accepts it before part 2)
 - **Depends on:** T1-43
 - **Owner:** agent (cloud autopilot) + owner decision
 
@@ -46,3 +46,10 @@ Owner request (2026-12-07), from the [Voxy review](../../docs/research/voxy-revi
 - GPU-driven drawing (T1-61), occlusion (T1-62).
 - Client-side LOD from loaded chunks (would need an ADR changing ADR-0011).
 - Non-cube models baked to per-face images (fences, torches): a follow-up.
+
+## Part 1 result (2026-12-07)
+
+- [ADR-0023](../../docs/adr/0023-voxel-lod-levels.md) (Proposed), `lod.md` "Voxel LOD sections (T1-59, design)", open question 27 (generate ahead for LOD or not).
+- `lod::voxel`: the mip rule (reference), `remip_at` for edits, 10 tests.
+- `lod` example `voxel_lod_size`: the numbers in the ADR.
+- Report: `task-reports/t1-59-voxel-lod-and-mips.md`.

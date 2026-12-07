@@ -1,6 +1,6 @@
 # LOD
 
-Crate: `lod`. ADR: 0011 (light on the client, LOD from the server).
+Crate: `lod`. ADR: 0011 (light on the client, LOD from the server), 0023 (voxel LOD levels, Proposed).
 
 ## Model
 
@@ -96,6 +96,30 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 - **No holes on a swap.** `FarView` keeps a tile that is no longer needed (zoom, ring change) drawn until every needed tile over its square is shown, for at most 3 s; a tile no needed tile overlaps goes at once.
 - **Colors.** Linear-light, alpha-weighted averages (a cut-out leaves texture is the leaves' color, not darkened by its holes), with separate side colors for walls: a grass block's walls are its side texture, not its green top.
 - **Not yet:** sampling the block textures in the LOD shader (their mip chain is the multi-level form of each texture; the GPU would pick the level by distance). Per-sample colors are enough at 4+ blocks per sample, and this needs the texture array bound to the far pass and a check on a real GPU.
+
+### Voxel LOD sections (T1-59, design; ADR-0023 Proposed)
+
+The voxel rings of "Model" above, planned in detail for the owner's request of 2026-12-07 (3D shapes far away, [Voxy review](../research/voxy-review-2026-12-07.md)). Waits for ADR-0023; nothing is wired into the server or client yet.
+
+- **Sections.** Level *n* (1–4) is a 16³ palette `Section` of 2ⁿ-block voxels. Level 1 is built from the 8 world sections under it, level *n* from the 8 level-*n − 1* sections under it (`lod::voxel::mip`, a reference implementation).
+- **Mip rule** (`MipRule::PROPOSED`). Classes come from the registry: air, blended (water), cut-out (leaves, glass), opaque.
+  - A voxel is opaque with ≥ 2 of 8 opaque children at level 1 (a one-block trunk survives) and ≥ 4 of 8 above it: one-voxel walls and floors survive every level, and thin things fade instead of swelling.
+  - Otherwise, with ≥ 4 non-air children, it takes the most common class (ties: opaque, cut-out, blended); else it is air.
+  - The state is the most frequent of that class, the upper four children first (grass over dirt stays grass).
+  - Unit tests cover: thin wall, trunk, floating block, overhang, grass over dirt, water surface, canopy and sparse leaves.
+- **Edits.** One voxel per level is recomputed (`lod::voxel::remip_at`). It matches a full `mip` after 500 random edits (test).
+- **Light.** Client-side and cheap: sky light from exposure within the level, plus an emitter list per section (far torches glow).
+- **Protocol.** `LodSectionRequest` and `ChunkStream::LodSection`, protocol version 12; `LodChanged` gains section keys. Sections are cached on the client like tiles.
+- **Coverage and hand-over.**
+  - Only generated columns are voxelized. A section is served when all its columns exist.
+  - Level *n* rings follow the tile rule (2ⁿ⁻¹·D0 … 2ⁿ·D0). Tiles draw beyond level 4 and wherever voxel sections are missing, with one owner per 256 × 256 square.
+  - Generating ahead for LOD is open question 27.
+- **Measured** (`lod` example `voxel_lod_size`, 1,024 columns, seed 7, cloud VM 4 vCPU, release; VM numbers, one run per build, two for `classic`'s timings):
+  - Levels 1–4 take **17.5 %** of the columns' palette memory: 1.81–1.90 MiB per 1,000 columns. Compressed with zstd they take 0.39–0.43 MiB per 1,000 columns (26–28 %, each section compressed alone), 219–336 bytes per section.
+  - Reference mip step: 0.08–0.38 ms per section.
+  - One edit: 4 whole ancestors rebuilt take 0.83–1.41 ms; one voxel per level takes **p50 0.9–1.4 µs, p99 2.3–3.2 µs**.
+  - Builds `classic` and `classic_plus`; table in ADR-0023.
+- **Not measured yet:** vertices per section and frame time with voxel levels (part 2, before/after at far view 256).
 
 ### Edits in the far LOD (T1-43, design)
 

@@ -2834,7 +2834,10 @@ name = "lod"
 version = "0.0.1"
 dependencies = [
  "bytemuck",
+ "engine-core",
  "world",
+ "worldgen",
+ "zstd 0.14.4",
 ]
 
 [[package]]
