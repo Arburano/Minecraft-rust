@@ -105,6 +105,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-43](stage-1/T1-43-edits-in-far-lod.md) | Edits in the far LOD: edited column surfaces in the tiles, `LodChanged`, saved surfaces | T1-28 | agent (cloud autopilot) | done |
 | [T1-53](stage-1/T1-53-shadows-switch-for-packs.md) | Shadows and anti-aliasing switches for shader packs | T1-48 | agent (cloud autopilot) | todo (ADR-0021 accepted) |
 | [T1-57](stage-1/T1-57-crlf-shader-composition.md) | Shader composition must not depend on the checkout's line endings (Windows: the pack fails to load) | — | agent (laptop) | done |
+| [T1-64](stage-1/T1-64-launcher.md) | Development launcher with its own icon: a script that starts the client and a desktop shortcut | — | agent (laptop) | done |
 | [T1-58](stage-1/T1-58-inventory-and-game-modes.md) | Inventory, items (blocks), survival and creative game modes, F4 switcher | T1-38, T1-49, T2-08 | agent (cloud) | done (owner: look and feel check) |
 
 ### Stage 1: order and parallel work

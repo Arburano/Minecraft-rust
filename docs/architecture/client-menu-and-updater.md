@@ -160,3 +160,30 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **Not in the engine yet**, so no switch: clouds, weather, dynamic (held-item) light, resolution scale, an upload budget for GPU meshes. Shadows and anti-aliasing come from shader packs (`[shadow]`, TAA jitter); the Weak PC preset turns the pack off.
 - **Preview:** `menu_preview` draws `settings-graphics`, `settings-advanced`, `settings-gpu`, `settings-search` and `hud-large` (HUD scale 1.5).
 
+
+## Development launcher (T1-64)
+
+For a developer who wants the game on the desktop without waiting for a
+release build, the repository ships a launcher script and its own icon:
+
+- `launcher/launch.cmd` (Windows), `launcher/launch.sh` (Linux, macOS): start
+  the client in offline mode from a release build of the repository
+  (`cargo build --release -p client`). Extra arguments go to the client.
+- `launcher/voxel-engine-launcher.ico`: the icon of the launcher (16–256 px).
+
+It is not the launcher of ADR-0010: that one is the in-game menu and the
+updater, which ship with a release. These scripts only start a client built
+from a source checkout, in offline mode (development and private tests only,
+`docs/legal.md` rule 7).
+
+A desktop shortcut on Windows is one command:
+
+```powershell
+$root = "<repository>"
+$shell = New-Object -ComObject WScript.Shell
+$lnk = $shell.CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Voxel Engine.lnk")
+$lnk.TargetPath = "$root\launcher\launch.cmd"
+$lnk.WorkingDirectory = $root
+$lnk.IconLocation = "$root\launcher\voxel-engine-launcher.ico,0"
+$lnk.Save()
+```
