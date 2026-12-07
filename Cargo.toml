@@ -41,6 +41,9 @@ kira = "0.12"
 egui = "0.37"
 egui-wgpu = "0.37"   # must match the wgpu major used above; bump together
 egui-winit = "0.37"
+# The developer launcher's window only (ADR-0022): the same egui and wgpu
+# versions as above, plus the window loop the game writes by hand.
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 
 # Networking and async
 quinn = "0.11"

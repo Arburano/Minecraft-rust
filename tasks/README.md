@@ -111,6 +111,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-61](stage-1/T1-61-gpu-driven-far-rendering.md) | GPU-driven far rendering: screen-space-error hierarchy, compute traversal, indirect draws | T1-60 | agent (cloud autopilot) + laptop | todo |
 | [T1-62](stage-1/T1-62-hiz-occlusion-culling.md) | Hierarchical-Z occlusion culling for the far view | T1-61 | agent (cloud autopilot) + laptop | todo |
 | [T1-63](stage-1/T1-63-ssao.md) | Screen-space ambient occlusion, a visual-only setting | — | agent (cloud autopilot) | todo |
+| [T1-64](stage-1/T1-64-developer-launcher.md) | Developer launcher window: check for updates, pull and build, play (ADR-0022 Proposed) | — | agent (cloud) | done |
 
 ### Stage 1: order and parallel work
 
