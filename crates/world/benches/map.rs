@@ -97,6 +97,55 @@ fn bench_map(c: &mut Criterion) {
             black_box(acc)
         })
     });
+    g.bench_function("reader_get_4096", |b| {
+        b.iter(|| {
+            let mut reader = map.reader();
+            let mut acc = 0u32;
+            for &(pos, _, _) in &cells {
+                acc = acc.wrapping_add(u32::from(reader.get(pos).map_or(0, |id| id.0)));
+            }
+            black_box(acc)
+        })
+    });
+    // T1-52: a coherent walk, as mesh gather, light and physics read: a 16^3
+    // box at offset (8, 40, 8), so it spans 8 sections, in YZX order.
+    let walk: Vec<(BlockPos, usize, usize)> = (0..16)
+        .flat_map(|y| (0..16).flat_map(move |z| (0..16).map(move |x| (x + 8, y + 40, z + 8))))
+        .map(|(x, y, z): (i32, i32, i32)| {
+            let (cx, cz) = (x / 16, z / 16);
+            let slot = (cx * 8 + cz) as usize * 8 + (y / 16) as usize;
+            let index = (((y % 16) * 16 + z % 16) * 16 + x % 16) as usize;
+            (BlockPos::new(x, y, z), slot, index)
+        })
+        .collect();
+    g.bench_function("walk_section_get_4096", |b| {
+        b.iter(|| {
+            let mut acc = 0u32;
+            for &(_, slot, index) in &walk {
+                acc = acc.wrapping_add(u32::from(sections[slot].get(index).0));
+            }
+            black_box(acc)
+        })
+    });
+    g.bench_function("walk_map_get_4096", |b| {
+        b.iter(|| {
+            let mut acc = 0u32;
+            for &(pos, _, _) in &walk {
+                acc = acc.wrapping_add(u32::from(map.get_block(pos).map_or(0, |id| id.0)));
+            }
+            black_box(acc)
+        })
+    });
+    g.bench_function("walk_reader_get_4096", |b| {
+        b.iter(|| {
+            let mut reader = map.reader();
+            let mut acc = 0u32;
+            for &(pos, _, _) in &walk {
+                acc = acc.wrapping_add(u32::from(reader.get(pos).map_or(0, |id| id.0)));
+            }
+            black_box(acc)
+        })
+    });
     let mut flip = false;
     g.bench_function("section_set_4096", |b| {
         b.iter(|| {

@@ -122,6 +122,17 @@ proptest! {
                 }
             }
         }
+        // The read cursor (T1-52) gives the same answers on a walk that
+        // crosses sections, unloaded columns and the vertical bounds.
+        let mut reader = map.reader();
+        for x in -20..20 {
+            for z in -20..20 {
+                for y in -20..36 {
+                    let pos = BlockPos::new(x, y, z);
+                    prop_assert_eq!(reader.get(pos), map.get_block(pos));
+                }
+            }
+        }
         for x in -20..20 {
             for z in -20..20 {
                 let col = ColumnPos::of_block(BlockPos::new(x, 0, z));

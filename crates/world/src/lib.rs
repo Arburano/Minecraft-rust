@@ -23,7 +23,7 @@ pub mod zones;
 
 pub use capability::{Capabilities, Capability};
 pub use column::{Column, ColumnPos, ColumnState, WorldBounds};
-pub use map::{DirtyKind, WorldError, WorldMap};
+pub use map::{BlockReader, DirtyKind, WorldError, WorldMap};
 pub use modset::{ModSet, ModSetError};
 pub use physics::BlockPhysics;
 pub use registry::{
