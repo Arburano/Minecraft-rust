@@ -1598,7 +1598,7 @@ fn biome_tints_color_only_marked_layers() {
     };
     // Unmarked: the atlas changes nothing.
     let mut plain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
-    let (name, eye, dir) = cameras()[0].clone();
+    let (name, eye, dir) = cameras()[0];
     let before = shoot(&device, &queue, &mut plain, None, &t, eye, dir);
     paint(&plain);
     let after = shoot(&device, &queue, &mut plain, None, &t, eye, dir);

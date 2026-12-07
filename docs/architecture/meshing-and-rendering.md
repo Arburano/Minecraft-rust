@@ -39,6 +39,15 @@ Measured (VM, T0-04, 32³ mesh chunk, seeded terrain corpus 4×2×4 chunks, 8.1%
 - Render buckets (ADR-0016, T1-23): a batch holds one range per bucket — `PackedVoxelQuads` (the 6 per-direction quad ranges above) and `ModelInstances` (block-model instances of all 8 slots, same 6-bit coordinate fields, so the same bit flip adds the offset). `SmoothMesh` and `WaterSurface` are declared (`mesh::RenderBucket`) and not implemented. `render::terrain` keeps a range per bucket for each resident batch, each from its own `RangeArena`; model instances are accounted for (`FrameStats::models_resident`) but not drawn until the block-model pipeline exists — no mesher produces them yet. Empty buckets cost nothing. No world format change (ADR-0016 decision 4).
 - Number of draw commands: ≈ as for a 62³ unit (≈ 600 at 12 chunks without indirect), not ≈ 4,500 for separate 32³ ones.
 
+## Biome tints (T1-46)
+
+- Grass and leaves are tinted per biome in the fragment shader, not in the quad (a tint in the quad would stop greedy merging at every border, like light).
+- The layer table entry (`state × face`) carries the texture layer in bits 0–27 and the tint kind in bits 28–29: none, grass, foliage, or grass on the side overlay only. Tinted textures from a source (installation or pack) are stored gray; the grass side keeps its dirt and stores the overlay's coverage in alpha (255 none … 128 full, so the opaque pass's alpha test keeps it). Fallback textures are drawn as they are.
+- Tint atlas: a 1,024 × 1,024 two-layer RGBA8 sRGB texture (grass, foliage), one texel per block column, toroidal over world x and z (binding 8), 8 MiB. It starts with the default tints; the client uploads 16 × 16 texels per column (`TerrainRenderer::upload_tints`) when a column arrives and again for neighbours blended without it.
+- Blend: each block column takes the average of the biome tints in the 5 × 5 block columns around it, two blocks into the neighbours (`client::tints::blend_column`), so borders fade over five blocks.
+- Shader packs get the tinted albedo (the v2 geometry entry applies the same tint). Far-LOD colors and hotbar icons use the default tint on the CPU (`textures::default_tinted`); the far LOD does not take the biome tint yet (T1-44 can read the same atlas).
+- Cost: one extra texel fetch per fragment on tinted layers only.
+
 ## Quad format (8 bytes)
 
 | Bits | Field |

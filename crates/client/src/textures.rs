@@ -72,7 +72,6 @@ pub fn default_tinted(kind: u32, p: [u8; 4]) -> [u8; 4] {
     let mut out = p;
     for c in 0..3 {
         let t = u16::from(m(p[c], tint[c]));
-        let mask = mask as u16;
         out[c] = ((t * mask + u16::from(p[c]) * (255 - mask)) / 255) as u8;
     }
     if kind == TINT_GRASS_OVERLAY {

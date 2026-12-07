@@ -153,6 +153,8 @@ impl WorldView {
             },
             |sp, l| pending_light.push((IVec3::new(sp.x, sp.y, sp.z), l.clone())),
         );
+        let terrain = &self.terrain;
+        session.tint_updates(|c, t| terrain.upload_tints(queue, c.x, c.z, &t.grass, &t.foliage));
         let t1 = Instant::now();
         cost.batch_time = t1 - t0;
         cost.removed_sections = removed.len() as u32;

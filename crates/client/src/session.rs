@@ -247,6 +247,14 @@ pub struct Session {
     unloaded: Vec<Column>,
     /// Columns unloaded since the last `render_updates` (their GPU light goes).
     gone: Vec<ColumnPos>,
+    /// Biome tints of the build's generator, by biome index (T1-46).
+    tint_palette: crate::tints::TintPalette,
+    /// Columns whose biome tints were handed to the renderer, and whether
+    /// all their neighbours were there (else blended again when one comes).
+    tinted: HashMap<ColumnPos, bool>,
+    /// Scratch lists of [`Self::tint_updates`] (no allocation per frame).
+    tint_new: Vec<ColumnPos>,
+    tint_redo: Vec<ColumnPos>,
     /// Sections whose new light is not uploaded yet (T1-50: carried over
     /// when the upload budget runs out).
     light_pending: HashSet<SectionPos>,
@@ -384,6 +392,7 @@ impl Session {
                 .copied()
                 .unwrap_or(1.0),
         );
+        let tint_palette = crate::tints::TintPalette::from_config(&gen_config);
         let ctx = Arc::new(GenContext::new(info.seed, gen_config, bounds));
         let mut loader = Loader::new(
             LoadConfig {
@@ -462,6 +471,10 @@ impl Session {
             dirty: Vec::new(),
             unloaded: Vec::new(),
             gone: Vec::new(),
+            tint_palette,
+            tinted: HashMap::new(),
+            tint_new: Vec::new(),
+            tint_redo: Vec::new(),
             light_pending: HashSet::new(),
             light_order: Vec::new(),
             upload_budget: None,
@@ -1381,6 +1394,51 @@ impl Session {
         done
     }
 
+    /// Biome tints for the renderer (T1-46): each column that arrived since
+    /// the last call, and each earlier column that was blended without a
+    /// neighbour that has now arrived, blended (`tints::blend_column`) and
+    /// handed to `upload`. Columns loaded only scan the map when its column
+    /// count differs from the tinted count (call after
+    /// [`Self::render_updates`], which forgets unloaded columns).
+    pub fn tint_updates(&mut self, mut upload: impl FnMut(ColumnPos, &crate::tints::ColumnTints)) {
+        if self.map.len() == self.tinted.len() {
+            return;
+        }
+        // Columns dropped without passing through `gone` (a new map).
+        if self.tinted.len() > self.map.len() {
+            let map = &self.map;
+            self.tinted.retain(|c, _| map.column(*c).is_some());
+        }
+        self.tint_new.clear();
+        self.tint_new.extend(
+            self.map
+                .column_positions()
+                .filter(|c| !self.tinted.contains_key(c)),
+        );
+        self.tint_redo.clear();
+        for c in &self.tint_new {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let n = ColumnPos {
+                        x: c.x + dx,
+                        z: c.z + dz,
+                    };
+                    if self.tinted.get(&n) == Some(&false) {
+                        self.tint_redo.push(n);
+                    }
+                }
+            }
+        }
+        self.tint_redo.sort_unstable_by_key(|c| (c.x, c.z));
+        self.tint_redo.dedup();
+        for c in self.tint_new.iter().chain(&self.tint_redo) {
+            if let Some(t) = crate::tints::blend_column(&self.map, *c, &self.tint_palette) {
+                upload(*c, &t);
+                self.tinted.insert(*c, t.complete);
+            }
+        }
+    }
+
     /// Hands the renderer what changed since the last call, in this order:
     /// sections of unloaded columns (their light must be dropped, else the
     /// GPU light atlas fills up and stale light shows through), re-packed
@@ -1394,6 +1452,8 @@ impl Session {
     ) {
         let b = self.map.bounds();
         for c in self.gone.drain(..) {
+            // Its tints are blended again if it comes back.
+            self.tinted.remove(&c);
             // A column loaded again in the meantime keeps its light.
             if self.map.column(c).is_some() {
                 continue;
