@@ -189,7 +189,7 @@ The Advanced graphics page has "Shadows" and "Anti-aliasing". With a version 2 p
 - **Anti-aliasing off:**
   - the jitter becomes zero, which needs no contract change;
   - the pack's TAA pass keeps running, because the engine cannot tell which pass it is;
-  - [ADR-0021](../adr/0021-optional-pack-passes.md) (Proposed) adds `when = "anti_aliasing" | "shadows"` on a `[[pass]]`. Such a pass is skipped while the setting is off, and it must be in-place (it writes only targets it reads), so skipping it is always valid. It also adds `pack_frame.settings`.
+  - [ADR-0021](../adr/0021-optional-pack-passes.md) (accepted 2026-12-07) adds `when = "<setting>"` on a `[[pass]]` (`shadows`, `anti_aliasing`, `blur`, `light_rays`, `dynamic_light`). Such a pass is skipped while the setting is off, and it must be in-place (it writes only targets it reads), so skipping it is always valid. It also adds `pack_frame.settings`.
 - **Weak PC:** both off, with the pack kept.
 - **Test:** golden images of `sunlit-shadows` on software Vulkan:
   - with shadows off, the image equals a frame whose `shadowtex0` holds no casters (no shadowed pixels);

@@ -1,6 +1,6 @@
 # 0021. Optional shader-pack passes behind engine settings
 
-Status: Proposed (T1-53, 2026-12-07; waits for the owner).
+Status: Accepted (owner, 2026-12-07: option A, with two additions: every visual-only feature gets an off switch, and shader packs change only the picture; decisions 6 and 7).
 
 ## Context
 
@@ -13,13 +13,20 @@ Status: Proposed (T1-53, 2026-12-07; waits for the owner).
   - the engine does not know which pass it is, so it cannot skip it;
   - a pass skipped blindly could leave its targets holding the last frame (a smear) or undefined data.
 
-## Decision (proposed)
+## Decision
 
-1. **A pass may name an engine setting it depends on:** `when = "anti_aliasing"` (or `"shadows"`) in `[[pass]]`. With the setting off, the engine does not run that pass.
+1. **A pass may name an engine setting it depends on:** `when = "<setting>"` in `[[pass]]`. With the setting off, the engine does not run that pass. The settings are a fixed engine list that grows only through this ADR's successors:
+   - `shadows`;
+   - `anti_aliasing`;
+   - `blur` (motion blur, depth of field, bloom);
+   - `light_rays` (volumetric light, god rays);
+   - `dynamic_light`.
 2. **Validation at load keeps a skipped pass harmless.** A pass with `when` must write only targets it also reads (an in-place pass such as TAA, a blur or a sharpen). Then skipping it leaves the previous pass's result, and the graph stays valid either way. Otherwise the pack is refused with a message naming the pass.
-3. **Packs can read the settings.** `pack_frame` gains `settings: vec4<u32>` (x: shadows, y: anti-aliasing), so a pack can also change its own code paths. For example, a lighting pass can stop sampling `shadowtex0`.
+3. **Packs can read the settings.** `pack_frame` gains `settings: u32`, one bit per setting in the order of decision 1, so a pack can also change its own code paths. For example, a lighting pass can stop sampling `shadowtex0`.
 4. **The change is additive within hook version 2.** Old packs without `when` behave as today, except that their shadow stage is skipped when shadows are off. Jitter is already a pack choice (`jitter = true`), and with anti-aliasing off the engine sends a zero jitter.
-5. **"Weak PC"** keeps the pack and turns both settings off, instead of dropping the pack.
+5. **"Weak PC"** keeps the pack and turns every setting of decision 1 off, instead of dropping the pack.
+6. **Every visual-only feature can be turned off** (owner, 2026-12-07). A feature that changes how the game looks but not how it plays has an off switch on the Advanced graphics page, with a cost label: shadows, blur, light rays, dynamic light, clouds, weather particles, animated textures, and so on. Light that *is* a mechanic (for example, a mob seen only by its glow) is a separate category: [open question 25](../open-questions.md).
+7. **Shader packs change only the picture** (owner, 2026-12-07): light, shadows, light rays, colored light, color grading, effects. They never change mechanics. They have no access to world or gameplay state beyond the read-only frame inputs, and vertex displacement stays within `max_displacement`, so collisions, reach and visibility for gameplay do not depend on the pack.
 
 ## Alternatives
 
