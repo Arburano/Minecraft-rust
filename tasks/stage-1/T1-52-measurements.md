@@ -1,6 +1,6 @@
 # T1-52. Measurements: graphics option costs and world-map access
 
-- **Status:** in-progress (cloud autopilot)
+- **Status:** needs-owner (cloud part done; laptop run of part 1 open)
 - **Depends on:** T1-50
 - **Owner:** agent (cloud autopilot); laptop run for part 1
 
@@ -37,12 +37,15 @@
 - (b) **Flat section table** in `WorldMap`: `Box<[SectionRef]>` indexed by `slot * section_count + s` beside the slots. This removes the `Column::sections` hop for random cells but changes the map storage, and every `insert_column` / `remove_column` and copy-on-write `set` must keep the table in sync.
 - If neither reaches 2× for random cells, record the best result and ask the owner to accept the deviation (the owner already kept the target with "optimize later where possible", 2026-11-22).
 
-## Part 1 plan (next session)
+## Part 1 result (cloud part done)
 
-- Extend `crates/client/examples/screenshot.rs` (`FRAMES=N` already times frames with GPU timestamp queries) with `OPTIONS=1`: for each `TerrainRenderer` switch (`set_smooth_light`, `set_ambient_occlusion`, `set_translucent`, `set_mipmaps`, the far LOD if the example draws it), render N frames off and on and print the CPU `prepare` and GPU ms medians per option.
-- Run it on lavapipe (`apt-get install mesa-vulkan-drivers`), radius 12; table in `performance-budgets.md`, marked as VM / software rasterizer numbers. App-level options (clouds, weather, shadows, upload budget, resolution scale) are not in this example: list them as not measured, or add them to the `client` bench route in a follow-up.
+- `crates/client/examples/screenshot.rs`: `OPTIONS=1` (with `FRAMES=N`) starts from the Default profile and turns each terrain-renderer option off on its own (smooth lighting, AO, both, translucent water, texture filtering) and all together; two interleaved rounds; prints a Markdown table of CPU (prepare + record) and GPU timestamp medians. The example now applies the Default profile's options and records the translucent layer too, so its frames match the game's terrain passes.
+- Table (lavapipe, VM) in `docs/process/performance-budgets.md` ("T1-52 graphics option costs"). Smooth lighting and AO off together: −30…−33 % GPU; either alone: no saving (they share the light gather). Translucent water and texture filtering: within noise on a software rasterizer.
+- Cost label changed: ambient occlusion Low → Medium (`crates/client/src/menu.rs`). Others unchanged.
+- Not measured (app-level, not in this example): clouds, weather, pack shadows, far LOD, budgets, resolution scale.
+- **Owner check:** on the laptop, `FRAMES=300 OPTIONS=1 ADAPTER_NAME=<gpu> cargo run --release -p client --example screenshot -- 12`, paste the table into performance-budgets and adjust labels if the GPU disagrees.
 
 ## Exit checks
 
-- Part 1: the option table (lavapipe, VM) in `performance-budgets.md`; laptop run as an owner check.
+- Part 1: the option table (lavapipe, VM) in `performance-budgets.md` (**done**); laptop run as an owner check (open).
 - Part 2: `world_map` bench before / after (3 runs each, VM marked), `world` tests pass, the performance-budgets row updated. **Done** (see "Part 2 result").

@@ -57,6 +57,41 @@ recorded as deviations with targets unchanged, per the owner decision —
 see the [T0-16 summary](../research/bare-metal-2026-11-21/summary.md) and the
 stage 1 carry-over in `tasks/README.md`.
 
+### T1-52 graphics option costs (lavapipe, VM)
+
+Software rasterizer numbers: they show which options share work, not what a
+real GPU pays. `FRAMES=120 OPTIONS=1 cargo run --release -p client --example
+screenshot -- 12` (radius 12, 1280×720, the surface view, opaque +
+translucent terrain, Default profile as the baseline). Cloud VM, 4 vCPU Xeon
+2.3 GHz, llvmpipe (LLVM 20.1.2, 256 bits); two runs of two interleaved
+rounds each, the lower median per round kept. Between identical cases the
+GPU median moves by up to ±7 %, so single-digit changes are noise.
+
+| Case (from Default) | GPU pass ms, run 1 / run 2 | vs baseline | CPU prepare + record ms |
+| --- | --- | --- | --- |
+| Baseline (smooth light, AO, translucent water, texture filtering on) | 119.0 / 115.3 | — | 0.055–0.059 |
+| Smooth lighting off | 134.0 / 120.2 | +13 % / +4 % (no saving) | 0.060–0.066 |
+| Ambient occlusion off | 125.8 / 112.1 | +6 % / −3 % (noise) | 0.053–0.055 |
+| Smooth lighting **and** AO off | 80.3 / 81.0 | **−33 % / −30 %** | 0.053–0.056 |
+| Translucent water off | 120.5 / 107.2 | +1 % / −7 % (noise) | 0.051–0.053 |
+| Texture filtering off | 122.5 / 112.8 | +3 % / −2 % (noise) | 0.059–0.060 |
+| All four off | 80.9 / 75.0 | −32 % / −35 % | 0.054–0.057 |
+
+- Smooth lighting and AO share one cost: either of them runs the 9-cell
+  light gather in the fragment shader (`terrain-common.wgsl`,
+  `terrain_shade`), so turning one off alone saves nothing. The AO cost
+  label changed from Low to Medium (same as smooth lighting). A shader
+  that reads only the occupancy for AO-only would make AO cheaper; not
+  done here.
+- Translucent water and texture filtering do not show on a software
+  rasterizer (no blending or bandwidth cost visible above noise); their Low
+  labels stay until the laptop run.
+- CPU cost of every option is within noise (≈ 0.05 ms per frame for
+  `prepare` + recording).
+- Not measured here (not part of the terrain renderer): clouds, weather,
+  shader-pack shadows, far LOD, upload and load budgets, resolution scale.
+- Laptop run (owner check): same command with `ADAPTER_NAME=<gpu>`.
+
 ## Server
 
 | What | Value | Status |
