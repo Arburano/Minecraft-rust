@@ -551,7 +551,9 @@ mod tests {
         first.set_cache(cache());
         first.set_distance(64);
         let mut asked = Vec::new();
-        first.update([0.0, 0.0], None, Some(&pool), |t| asked.extend_from_slice(t));
+        first.update([0.0, 0.0], None, Some(&pool), |t| {
+            asked.extend_from_slice(t)
+        });
         let key = asked[0];
         first.receive(LodTile::sample(key, |_, _| (70, 1)));
         wait(&mut first, key);
@@ -561,7 +563,9 @@ mod tests {
         again.set_cache(cache());
         again.set_distance(64);
         let mut asked_again = Vec::new();
-        again.update([0.0, 0.0], None, Some(&pool), |t| asked_again.extend_from_slice(t));
+        again.update([0.0, 0.0], None, Some(&pool), |t| {
+            asked_again.extend_from_slice(t)
+        });
         assert!(asked_again.contains(&key), "the server is still asked");
         wait(&mut again, key);
         assert_eq!(again.cache_hits, 1, "shown from the cache, no answer yet");

@@ -1,6 +1,6 @@
 # T1-60. Async LOD geometry, one GPU buffer arena, disk cache
 
-- **Status:** todo
+- **Status:** needs-owner (cloud part done 2026-12-07; owner: frame-time check while flying on the laptop)
 - **Depends on:** — (works with today's height tiles; T1-59 sections reuse it)
 - **Owner:** agent (cloud autopilot); the feel check on the laptop becomes `needs-owner`
 

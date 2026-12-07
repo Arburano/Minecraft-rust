@@ -143,7 +143,10 @@ fn a_return_visit_shows_cached_tiles() {
         let start = Instant::now();
         let mut playing = None;
         loop {
-            assert!(start.elapsed() < Duration::from_secs(120), "far view filled");
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "far view filled"
+            );
             s.update().expect("update");
             s.fixed_tick(&PlayerInput::default());
             s.lod_updates(|_| {});
@@ -167,7 +170,13 @@ fn a_return_visit_shows_cached_tiles() {
     );
     assert_eq!(hits1, 0, "nothing cached on the first visit");
     assert!(hits2 > 0, "the return visit used the cache");
-    assert!(dir.join("lod_cache/dim0").is_dir(), "kept in the world folder");
-    assert!(!root.join("servers").exists(), "single-player does not use the servers folder");
+    assert!(
+        dir.join("lod_cache/dim0").is_dir(),
+        "kept in the world folder"
+    );
+    assert!(
+        !root.join("servers").exists(),
+        "single-player does not use the servers folder"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

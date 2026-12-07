@@ -61,9 +61,10 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
   - `client::far::FarView`: rings around the player, at most 48 requests in flight, retries after 10 s, meshing within 1.5 ms per frame, removals when tiles fall out;
   - `textures::lod_colors` (T1-33; was `top_colors`): each block's top face and its four sides, averaged over the 16 × 16 mip in linear light and weighted by alpha;
   - the setting "Far view": off or 32–1024 chunks in steps of 32 (default 128; T1-31). It is off while it does not reach past the render distance, and the slider says so;
-  - the debug overlay counts tiles.
+  - the debug overlay counts tiles;
+  - since T1-60: tiles are meshed on the job pool's background workers (at most 16 at once; the main thread only hands tiles over and collects meshes; without a pool, as in headless sessions, inline within 1.5 ms), and kept in a disk cache (below).
 - **Render (`render::far::LodRenderer`):**
-  - one vertex buffer per tile, culled by frustum;
+  - since T1-60 all far meshes share a few 32 MiB vertex buffers (`render::arena`: best fit, free neighbors merge; a freed range is reused at once, because `queue.write_buffer` is ordered after earlier submissions); each block is bound once and the visible ranges are drawn in order; F3 shows the arena's use, fragmentation and peak. Culled by frustum;
   - its own projection and depth buffer, with reversed depth since T1-32 (near 1, far = far view + 256, `Greater`, cleared to 0): precise from 1 block to 16 km, so tiles can be drawn right next to the player (T1-31 had moved the near plane out to 0.4 × the render distance instead);
   - a ready mask (T1-32): an `R8Uint` 128 × 128 toroidal texture of the columns whose mesh chunks are all ready, around the player's column; the LOD discards fragments over those columns. So a column changes from LOD to real terrain only when the terrain can be drawn, and nothing is empty in between (before, tiles inside the render distance were dropped while the columns were still loading, which showed the sky). Rebuilt when meshes change or the player enters another column (`WorldView::update_ready_mask`);
   - the pass clears the target, and the terrain pass loads it;
@@ -71,13 +72,15 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
   - under a version 2 shader pack (T1-31) the graph clears its own targets, so the LOD is drawn after it into the output, only where the graph's scene depth is still 1.0 (`LodRenderer::render_behind`, `GraphRenderer::depth_view`). It is not tone-mapped or jittered by the pack.
 
   With the far view on, the fog ends at the far view distance, so the terrain edge meets the LOD instead of fading into the sky.
+- **Disk cache (T1-60, `client::far_cache`):** every tile from the server is written by its meshing worker: single-player in the world folder (`lod_cache/dim<N>`), servers in the data folder (`servers/<address>/lod_cache/dim<N>`), one zstd file per tile with the block registry's fingerprint. A needed tile that is not shown is read back on a worker and drawn at once. **The server is still asked**, and its copy replaces the cached one, so the cache never keeps an outdated area (edits by others while away), it only removes the wait. Least recently used files go above 256 MiB per world (pruned on a background thread when the session opens).
 - **Not yet:**
-  - edits in tiles (T1-43, below);
-  - a disk cache;
-  - checking requests against the player's position;
-  - tiles meshed on workers instead of the main thread.
+  - requests are dropped from the queue when the rings move, but a request already sent is not cancelled on the server;
+  - the cache does not save requests: tiles are asked for even when cached (a tile version in the protocol would allow skipping unchanged ones).
 
 **Measured** (cloud VM, 4 vCPU; VM numbers, 1 run each):
+
+- T1-60, main-thread time of the far view while meshing all tiles of a far view of 1024 chunks (304 tiles, `client` example `far_mesh_main_thread 1024 3`, 3 runs): inline p50 1.68–1.70 ms per frame, 50–54 ms in total; on 3 workers p50 0.35–0.45 ms, p99 0.48–0.66 ms, 7–12 ms in total (one run had a single 3.1 ms frame); all shown after 505–539 ms inline, 337 ms on workers;
+- T1-60, single-player return visit at far view 256 (`client` test `a_return_visit_shows_cached_tiles`, 3 runs): 119–120 tiles drawn from the cache, but the embedded server is so close that all tiles are shown when the player joins either way (129–152 ms); the gain is expected on servers with a round trip (48 tiles in flight per round trip), not measured;
 
 - one level-2 tile is 1,079 bytes on the wire and encodes in 0.62 ms (`server` test);
 - far view 64 with 8 chunks of full data: 72 tiles, 0.82 M vertices, all shown 0.52 s after joining (`client` test `far_lod`, release);
