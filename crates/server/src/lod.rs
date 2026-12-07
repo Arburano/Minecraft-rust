@@ -84,6 +84,13 @@ impl ColumnSurface {
     }
 }
 
+/// The edited-surfaces file: magic, version, column count, then per
+/// column x, z (`i32`) and 256 × (height `i16`, state `u16`), height
+/// `i16::MIN` for an all-air block column; little endian.
+const SURFACES_MAGIC: &[u8; 4] = b"VXLS";
+const SURFACES_VERSION: u32 = 1;
+const SURFACE_RECORD: usize = 8 + 256 * 4;
+
 /// The tile cache and the edited surfaces, shared by the workers.
 #[derive(Default)]
 struct State {
@@ -206,6 +213,89 @@ impl LodService {
         }
         s.epoch += 1;
         tiles
+    }
+
+    /// Writes the edited surfaces of `dimension` to `path` (through a
+    /// temporary file, so a crash never leaves half a file).
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn save_edits(&self, dimension: u8, path: &std::path::Path) -> std::io::Result<()> {
+        let edits: Vec<(ColumnPos, Arc<ColumnSurface>)> = lock(&self.state)
+            .edits
+            .iter()
+            .filter(|((d, _), _)| *d == dimension)
+            .map(|((_, c), s)| (*c, Arc::clone(s)))
+            .collect();
+        let mut out = Vec::with_capacity(12 + edits.len() * SURFACE_RECORD);
+        out.extend_from_slice(SURFACES_MAGIC);
+        out.extend_from_slice(&SURFACES_VERSION.to_le_bytes());
+        out.extend_from_slice(&(edits.len() as u32).to_le_bytes());
+        for (c, s) in &edits {
+            out.extend_from_slice(&c.x.to_le_bytes());
+            out.extend_from_slice(&c.z.to_le_bytes());
+            for t in s.tops.iter() {
+                let (h, b) = t.unwrap_or((i16::MIN, 0));
+                out.extend_from_slice(&h.to_le_bytes());
+                out.extend_from_slice(&b.to_le_bytes());
+            }
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &out)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// Reads the edited surfaces of `dimension` saved by
+    /// [`Self::save_edits`]; a missing file is no edits. Returns the
+    /// number of columns read.
+    ///
+    /// # Errors
+    ///
+    /// When the file exists but cannot be read or is malformed.
+    pub fn load_edits(&self, dimension: u8, path: &std::path::Path) -> std::io::Result<usize> {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "LOD surfaces file");
+        if bytes.len() < 12 || &bytes[..4] != SURFACES_MAGIC {
+            return Err(bad());
+        }
+        let word =
+            |at: usize| -> [u8; 4] { [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]] };
+        if u32::from_le_bytes(word(4)) != SURFACES_VERSION {
+            return Err(bad());
+        }
+        let count = u32::from_le_bytes(word(8)) as usize;
+        if bytes.len() != 12 + count * SURFACE_RECORD {
+            return Err(bad());
+        }
+        let mut s = lock(&self.state);
+        for r in bytes[12..].chunks_exact(SURFACE_RECORD) {
+            let c = ColumnPos {
+                x: i32::from_le_bytes([r[0], r[1], r[2], r[3]]),
+                z: i32::from_le_bytes([r[4], r[5], r[6], r[7]]),
+            };
+            let mut tops: Box<[Option<(i16, u16)>; 256]> = Box::new([None; 256]);
+            for (k, t) in r[8..].chunks_exact(4).enumerate() {
+                let h = i16::from_le_bytes([t[0], t[1]]);
+                if h != i16::MIN {
+                    tops[k] = Some((h, u16::from_le_bytes([t[2], t[3]])));
+                }
+            }
+            s.edits
+                .insert((dimension, c), Arc::new(ColumnSurface { tops }));
+            for t in tiles_over(c) {
+                s.cache.remove(&(dimension, t));
+            }
+        }
+        s.epoch += 1;
+        Ok(count)
     }
 
     /// The number of edited columns kept (all dimensions).
@@ -649,6 +739,28 @@ mod tests {
             // Other dimensions and the generator-only path are untouched.
             let plain = encode_tile(&ctx, 0, tile).expect("encodes");
             assert_eq!(decode(plain).0, old);
+            // The surfaces survive a restart: saved, read by a new service.
+            let dir = std::env::temp_dir().join(format!("lod-surfaces-{}", std::process::id()));
+            let path = dir.join("overworld.surfaces");
+            service.save_edits(0, &path).expect("saves");
+            let restarted = LodService::start(vec![(0, Arc::clone(&ctx))], 1);
+            assert_eq!(
+                restarted.load_edits(0, &dir.join("none")).expect("missing"),
+                0
+            );
+            assert_eq!(restarted.load_edits(0, &path).expect("loads"), 1);
+            let again = restarted
+                .request(0, tile)
+                .await
+                .expect("answer")
+                .expect("tile");
+            assert_eq!(decode(again), (heights, states));
+            std::fs::write(&path, b"VXLS junk").expect("write");
+            assert!(
+                restarted.load_edits(0, &path).is_err(),
+                "a malformed file is refused"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         });
     }
 

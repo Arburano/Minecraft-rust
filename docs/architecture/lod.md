@@ -72,7 +72,7 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 
   With the far view on, the fog ends at the far view distance, so the terrain edge meets the LOD instead of fading into the sky.
 - **Not yet:**
-  - edits in tiles;
+  - edits in tiles (T1-43, below);
   - a disk cache;
   - checking requests against the player's position;
   - tiles meshed on workers instead of the main thread.

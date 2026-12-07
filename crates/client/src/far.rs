@@ -41,6 +41,9 @@ pub struct FarView {
     pending: HashMap<TileKey, Instant>,
     received: VecDeque<LodTile>,
     shown: HashSet<TileKey>,
+    /// Shown tiles edits changed (T1-43): asked for again, drawn until the
+    /// new one is meshed.
+    stale: HashSet<TileKey>,
     /// Shown tiles no longer needed, kept (since when) until the needed
     /// tiles over their square are shown, so a zoom or a ring change never
     /// opens a hole (T1-33).
@@ -68,6 +71,7 @@ impl FarView {
             pending: HashMap::new(),
             received: VecDeque::new(),
             shown: HashSet::new(),
+            stale: HashSet::new(),
             retiring: HashMap::new(),
             cone: None,
             changes: Vec::new(),
@@ -117,7 +121,18 @@ impl FarView {
         }
         self.received.clear();
         self.pending.clear();
+        self.stale.clear();
         self.center = None;
+    }
+
+    /// Edits changed these tiles on the server (T1-43): the shown ones are
+    /// asked for again and stay drawn until the new mesh replaces them.
+    pub fn stale(&mut self, keys: &[TileKey]) {
+        for k in keys {
+            if self.shown.contains(k) {
+                self.stale.insert(*k);
+            }
+        }
     }
 
     /// A tile arrived from the server.
@@ -183,6 +198,7 @@ impl FarView {
                 self.shown.insert(k);
             }
             self.pending.retain(|k, _| self.needed_set.contains(k));
+            self.stale.retain(|k| self.shown.contains(k));
             self.received.retain(|t| self.needed_set.contains(&t.key));
         }
         self.retire();
@@ -194,7 +210,7 @@ impl FarView {
             if self.pending.len() + ask.len() >= MAX_PENDING {
                 break;
             }
-            if !self.shown.contains(k)
+            if (!self.shown.contains(k) || self.stale.contains(k))
                 && !self.pending.contains_key(k)
                 && !self.received.iter().any(|t| t.key == *k)
             {
@@ -205,6 +221,7 @@ impl FarView {
             request(chunk);
         }
         for k in ask {
+            self.stale.remove(&k);
             self.pending.insert(k, now);
         }
         // Mesh what arrived.
@@ -318,6 +335,44 @@ mod tests {
         let mut any = false;
         far.take_changes(|c| any |= matches!(c, LodChange::Mesh(..)));
         assert!(!any);
+    }
+
+    /// T1-43: a shown tile edits changed is asked for again and stays drawn
+    /// until the new one replaces it; tiles not shown are ignored.
+    #[test]
+    fn stale_tiles_are_asked_again_without_a_hole() {
+        let mut far = FarView::new(12);
+        far.set_distance(64);
+        // Answer every request until all needed tiles are shown.
+        for _ in 0..32 {
+            let mut asked = Vec::new();
+            far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
+            for k in asked {
+                far.receive(LodTile::sample(k, |_, _| (64, 1)));
+            }
+        }
+        far.update([0.0, 0.0], None, |_| {});
+        far.take_changes(|_| {});
+        let key = far.needed[0];
+        assert!(far.shown.contains(&key));
+        let unknown = TileKey {
+            level: 5,
+            x: 900,
+            z: 900,
+        };
+        far.stale(&[key, unknown]);
+        let mut asked = Vec::new();
+        far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
+        assert_eq!(asked, vec![key], "only the shown stale tile is asked again");
+        let mut removed = false;
+        far.take_changes(|c| removed |= matches!(c, LodChange::Remove(_)));
+        assert!(!removed, "the old mesh stays while the new one comes");
+        far.receive(LodTile::sample(key, |_, _| (90, 1)));
+        far.update([0.0, 0.0], None, |t| asked.extend_from_slice(t));
+        assert_eq!(asked.len(), 1, "asked once");
+        let mut replaced = false;
+        far.take_changes(|c| replaced |= matches!(c, LodChange::Mesh(k, _) if k == key));
+        assert!(replaced);
     }
 
     /// Zooming in swaps the tiles ahead for finer ones, but each coarse tile

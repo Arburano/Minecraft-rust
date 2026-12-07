@@ -790,6 +790,11 @@ impl Session {
                             self.far.receive(tile);
                         }
                     }
+                    RemoteEvent::LodChanged(dim, tiles) => {
+                        if dim == self.dimension {
+                            self.far.stale(&tiles);
+                        }
+                    }
                     RemoteEvent::Respawn(spawn) => {
                         if spawn.dimension == self.dimension {
                             continue;

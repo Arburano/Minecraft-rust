@@ -159,11 +159,36 @@ fn golden(name: &str, bytes: &[u8]) {
 
 #[test]
 fn handshake_bytes_match_golden_files() {
-    assert_eq!(PROTOCOL_VERSION, 9, "a version bump needs new golden files");
+    assert_eq!(
+        PROTOCOL_VERSION, 10,
+        "a version bump needs new golden files"
+    );
     golden("header.bin", &HandshakeHeader::current().encode());
     golden("hello.bin", &hello().encode().expect("hello"));
     golden("welcome.bin", &welcome().encode().expect("welcome"));
     golden("registry.bin", &registry().encode().expect("registry"));
     golden("spawn.bin", &spawn().encode().expect("spawn"));
     golden("kick.bin", &kick().encode().expect("kick"));
+}
+
+#[test]
+fn lod_changed_round_trips_and_is_bounded() {
+    let tiles: Vec<LodTileXz> = (0..5)
+        .map(|l| LodTileXz {
+            level: l + 1,
+            x: -3,
+            z: 7,
+        })
+        .collect();
+    let e = ServerEvent::LodChanged {
+        dimension: 1,
+        tiles: tiles.clone(),
+    };
+    let back = ServerEvent::decode(&e.encode().expect("encode")).expect("decode");
+    assert!(matches!(back, ServerEvent::LodChanged { dimension: 1, tiles: t } if t == tiles));
+    let many = ServerEvent::LodChanged {
+        dimension: 0,
+        tiles: vec![LodTileXz::default(); MAX_LOD_CHANGED + 1],
+    };
+    assert!(many.encode().is_err());
 }
