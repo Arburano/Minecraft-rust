@@ -732,9 +732,27 @@ fn check(name: &str, label: &str, rgb: &[u8]) -> Result<Diff, String> {
 
 // ---------------------------------------------------------------- tests
 
-fn gpu_or_skip() -> Option<(wgpu::Device, wgpu::Queue, String)> {
+/// Serializes the GPU tests of this file. On the CI image's software Vulkan
+/// (Mesa 26.2 lavapipe) the test binary crashed with SIGSEGV, intermittently
+/// and before any test finished, while up to four tests created instances
+/// and devices on parallel threads; it did not reproduce on Mesa 25.2. The
+/// guard is held for the whole test and is the first binding, so the device
+/// drops before the next test starts.
+static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+type Gpu = (
+    std::sync::MutexGuard<'static, ()>,
+    wgpu::Device,
+    wgpu::Queue,
+    String,
+);
+
+fn gpu_or_skip() -> Option<Gpu> {
+    let guard = GPU
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match device() {
-        Some(d) => Some(d),
+        Some((device, queue, name)) => Some((guard, device, queue, name)),
         None if std::env::var_os("REQUIRE_GPU").is_some() => {
             panic!("REQUIRE_GPU is set but no GPU adapter was found (install software Vulkan)")
         }
@@ -747,7 +765,7 @@ fn gpu_or_skip() -> Option<(wgpu::Device, wgpu::Queue, String)> {
 
 #[test]
 fn reference_scene_matches_golden_images_on_every_path() {
-    let Some((device, queue, adapter)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, adapter)) = gpu_or_skip() else {
         return;
     };
     println!("adapter: {adapter}");
@@ -784,7 +802,7 @@ fn reference_scene_matches_golden_images_on_every_path() {
 
 #[test]
 fn shader_pack_has_its_own_golden_images() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -810,7 +828,7 @@ fn shader_pack_has_its_own_golden_images() {
 /// light of the default golden images on every camera with geometry.
 #[test]
 fn smooth_light_has_its_own_golden_images() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -848,7 +866,7 @@ fn smooth_light_has_its_own_golden_images() {
 /// the white furnace fail with a readable message and artifacts.
 #[test]
 fn a_one_line_shading_change_fails_the_comparison() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
@@ -1011,7 +1029,7 @@ fn shoot_graph(
 /// the forward look of the golden images on every path.
 #[test]
 fn built_in_default_graph_matches_the_forward_golden_images() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
@@ -1066,7 +1084,7 @@ fn built_in_default_graph_matches_the_forward_golden_images() {
 /// has its own golden images, and renders the same on every path.
 #[test]
 fn version_2_pack_has_its_own_golden_images() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1115,7 +1133,7 @@ fn version_2_pack_has_its_own_golden_images() {
 /// changes the picture, and the culling margin follows `max_displacement`.
 #[test]
 fn the_vertex_hook_displaces_geometry() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1165,7 +1183,7 @@ fn the_vertex_hook_displaces_geometry() {
 /// the client can fall back to the built-in look.
 #[test]
 fn errors_name_the_pass_and_nothing_is_built() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1212,7 +1230,7 @@ fn errors_name_the_pass_and_nothing_is_built() {
 /// run; the last frame is compared with its golden image.
 #[test]
 fn shadows_and_taa_pack_has_its_own_golden_images() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1264,7 +1282,7 @@ fn shadows_and_taa_pack_has_its_own_golden_images() {
 /// the same pack with `pack_shadow` replaced by full light differs.
 #[test]
 fn shadows_darken_the_scene() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1322,7 +1340,7 @@ fn shadows_darken_the_scene() {
 /// not.
 #[test]
 fn the_taa_jitter_moves_the_geometry_between_frames() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1370,7 +1388,7 @@ fn the_taa_jitter_moves_the_geometry_between_frames() {
 /// exactly the pixels where the water was.
 #[test]
 fn a_translucent_pass_draws_the_water() {
-    let Some((device, queue, _)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1446,7 +1464,7 @@ fn a_translucent_pass_draws_the_water() {
 /// the frame runs gets a time, read back without blocking the frame.
 #[test]
 fn stages_are_timed_on_the_gpu() {
-    let Some((device, queue, name)) = gpu_or_skip() else {
+    let Some((_gpu, device, queue, name)) = gpu_or_skip() else {
         return;
     };
     let scene = prepare_scene();
@@ -1500,4 +1518,130 @@ fn stages_are_timed_on_the_gpu() {
     );
     assert!(times.iter().all(|t| t.ms.is_finite() && t.ms >= 0.0));
     assert!(times.iter().map(|t| t.ms).sum::<f32>() > 0.0);
+}
+
+/// Translucent water off (T1-50) draws the water solid: some pixels change
+/// where water is in view, and back on gives the golden look again.
+#[test]
+fn solid_water_changes_only_the_water() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let mut r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    assert!(r.translucent(), "translucent water is on by default");
+    let mut changed = 0;
+    for (name, eye, dir) in cameras() {
+        let blended = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_translucent(false);
+        let solid = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_translucent(true);
+        let again = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        let (d, _) = compare(&blended, &solid);
+        println!(
+            "{name}: solid water changes {:.2}% of the pixels",
+            d.share() * 100.0
+        );
+        if d.share() > 0.0 {
+            changed += 1;
+        }
+        let (back, _) = compare(&blended, &again);
+        assert!(back.share() == 0.0, "{name}: back on is not the same look");
+    }
+    assert!(changed > 0, "no camera sees the water change");
+}
+
+/// Texture filtering (T1-50): the Low profile turns the mip levels off, the
+/// renderer swaps its sampler, and back on gives the same look again.
+#[test]
+fn low_profile_turns_texture_filtering_off() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    assert!(
+        !render::terrain::profiles::QualityProfile::Low
+            .settings()
+            .mipmaps
+    );
+    assert!(
+        render::terrain::profiles::QualityProfile::Default
+            .settings()
+            .mipmaps
+    );
+    let scene = prepare_scene();
+    let t = target(&device);
+    let mut r = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    assert!(r.mipmaps(), "texture filtering is on by default");
+    let mut changed = 0;
+    for (name, eye, dir) in cameras() {
+        let filtered = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_mipmaps(&device, false);
+        assert!(!r.mipmaps());
+        let sharp = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        r.set_mipmaps(&device, true);
+        let again = shoot(&device, &queue, &mut r, None, &t, eye, dir);
+        let (d, _) = compare(&filtered, &sharp);
+        println!(
+            "{name}: no mipmaps changes {:.2}% of the pixels",
+            d.share() * 100.0
+        );
+        if d.share() > 0.0 {
+            changed += 1;
+        }
+        let (back, _) = compare(&filtered, &again);
+        assert!(back.share() == 0.0, "{name}: back on is not the same look");
+    }
+    assert!(changed > 0, "no camera sees the sampler change");
+}
+
+/// Biome tints (T1-46): a layer marked as grass in the layer table takes the
+/// tint atlas color of its block column; unmarked layers ignore the atlas.
+#[test]
+fn biome_tints_color_only_marked_layers() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let mut scene = prepare_scene();
+    let t = target(&device);
+    let reg = registry();
+    let grass = usize::from(reg.state_id("core:grass_block").expect("grass").0);
+    let red = [[255, 0, 0, 255]; 256];
+    let paint = |r: &TerrainRenderer| {
+        for x in -3..=3 {
+            for z in -3..=3 {
+                r.upload_tints(&queue, x, z, &red, &red);
+            }
+        }
+    };
+    // Unmarked: the atlas changes nothing.
+    let mut plain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let (name, eye, dir) = cameras()[0];
+    let before = shoot(&device, &queue, &mut plain, None, &t, eye, dir);
+    paint(&plain);
+    let after = shoot(&device, &queue, &mut plain, None, &t, eye, dir);
+    assert!(
+        compare(&before, &after).0.share() == 0.0,
+        "{name}: unmarked layers"
+    );
+    // Marked as grass: red tints change the grass and only make it redder.
+    for e in &mut scene.layer_table[grass * 6..grass * 6 + 6] {
+        *e |= 1 << 28;
+    }
+    let mut tinted = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let default = shoot(&device, &queue, &mut tinted, None, &t, eye, dir);
+    paint(&tinted);
+    let reds = shoot(&device, &queue, &mut tinted, None, &t, eye, dir);
+    let (d, _) = compare(&default, &reds);
+    println!(
+        "{name}: red grass tint changes {:.2}% of the pixels",
+        d.share() * 100.0
+    );
+    assert!(d.share() > 0.0, "{name}: the tint atlas is not read");
+    let greener = default
+        .chunks_exact(3)
+        .zip(reds.chunks_exact(3))
+        .filter(|(a, b)| b[1] > a[1])
+        .count();
+    assert_eq!(greener, 0, "a red tint never adds green");
 }

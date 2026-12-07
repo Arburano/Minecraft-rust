@@ -9,6 +9,13 @@
 //! laptop measurement (open questions 13 and 14). `ADAPTER_NAME=vega` picks
 //! an adapter by name; `WGPU_BACKEND=vulkan|dx12|gl` picks the backend.
 //!
+//! `OPTIONS=1` (with `FRAMES=N`) also measures each terrain-renderer
+//! graphics option (T1-52): starting from the Default profile, every option
+//! is turned off on its own, then all of them together, and the CPU
+//! (prepare + record) and GPU medians are printed as a table next to the
+//! baseline. App-level options (clouds, weather, shadows, upload budget,
+//! far LOD) are not part of this renderer and are not measured here.
+//!
 //! Works on any adapter, including software Vulkan (llvmpipe) in a VM: the
 //! image is meaningful there, frame times are not.
 
@@ -206,6 +213,7 @@ fn main() {
     );
 
     let settings = QualityProfile::Default.settings();
+    apply_options(&device, &mut renderer, Options::from_settings(&settings));
     let far = (settings.render_distance.min(radius as u32) * 16) as f32;
     let sky = [0.55, 0.72, 0.95];
     let surface_y = map.height(8, 8).unwrap_or(64) as f32;
@@ -321,7 +329,7 @@ fn main() {
         mapped_at_creation: false,
     });
     if frames > 0 {
-        timed_frames(
+        let mut timing = timed_frames(
             &device,
             &queue,
             &mut renderer,
@@ -332,6 +340,90 @@ fn main() {
             frames,
             timestamps,
         );
+        timing.print();
+    }
+    if frames > 0 && std::env::var("OPTIONS").is_ok_and(|v| v == "1") {
+        let base = Options::from_settings(&settings);
+        let mut cases: Vec<(&str, Options)> = vec![("baseline (Default profile)", base)];
+        cases.push((
+            "smooth light off",
+            Options {
+                smooth_light: false,
+                ..base
+            },
+        ));
+        cases.push((
+            "ambient occlusion off",
+            Options {
+                ambient_occlusion: false,
+                ..base
+            },
+        ));
+        cases.push((
+            "smooth light and AO off",
+            Options {
+                smooth_light: false,
+                ambient_occlusion: false,
+                ..base
+            },
+        ));
+        cases.push((
+            "translucent water off",
+            Options {
+                translucent: false,
+                ..base
+            },
+        ));
+        cases.push((
+            "texture filtering off",
+            Options {
+                mipmaps: false,
+                ..base
+            },
+        ));
+        cases.push(("all four off", Options::ALL_OFF));
+        // Two rounds, interleaved, so drift (thermal, other load) spreads
+        // over every case; the table keeps the lower median per case.
+        let mut results: Vec<(f64, f64)> = vec![(f64::INFINITY, f64::INFINITY); cases.len()];
+        for _round in 0..2 {
+            for (i, (_, opts)) in cases.iter().enumerate() {
+                apply_options(&device, &mut renderer, *opts);
+                let mut t = timed_frames(
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    &camera,
+                    &color_view,
+                    &depth_view,
+                    sky,
+                    frames,
+                    timestamps,
+                );
+                let (cpu, gpu) = t.medians();
+                results[i].0 = results[i].0.min(cpu);
+                results[i].1 = results[i].1.min(gpu);
+            }
+        }
+        let (bc, bg) = results[0];
+        println!("| Case | CPU prepare+record ms | GPU pass ms | GPU vs baseline |");
+        println!("| --- | --- | --- | --- |");
+        for ((name, _), (cpu, gpu)) in cases.iter().zip(&results) {
+            let delta = if gpu.is_finite() && bg.is_finite() && bg > 0.0 {
+                format!("{:+.1}%", (gpu / bg - 1.0) * 100.0)
+            } else {
+                "n/a".into()
+            };
+            println!(
+                "| {name} | {cpu:.3} | {} | {delta} |",
+                if gpu.is_finite() {
+                    format!("{gpu:.3}")
+                } else {
+                    "n/a".into()
+                }
+            );
+        }
+        println!("(baseline CPU {bc:.3} ms; lower median of two interleaved rounds)");
+        apply_options(&device, &mut renderer, base);
     }
     let mut encoder = device.create_command_encoder(&Default::default());
     let record = Instant::now();
@@ -413,10 +505,94 @@ fn record_pass(
         ..Default::default()
     });
     renderer.render(&mut pass);
+    renderer.render_translucent(&mut pass);
 }
 
-/// Renders `frames` frames one at a time; prints CPU (prepare + recording)
-/// and GPU (timestamp) medians and 95th/99th percentiles.
+/// The terrain renderer's graphics options measured by `OPTIONS=1`.
+#[derive(Clone, Copy)]
+struct Options {
+    smooth_light: bool,
+    ambient_occlusion: bool,
+    translucent: bool,
+    mipmaps: bool,
+}
+
+impl Options {
+    const ALL_OFF: Self = Self {
+        smooth_light: false,
+        ambient_occlusion: false,
+        translucent: false,
+        mipmaps: false,
+    };
+
+    fn from_settings(s: &render::terrain::profiles::RenderSettings) -> Self {
+        Self {
+            smooth_light: s.smooth_light,
+            ambient_occlusion: s.ambient_occlusion,
+            translucent: s.translucent_water,
+            mipmaps: s.mipmaps,
+        }
+    }
+}
+
+fn apply_options(device: &wgpu::Device, renderer: &mut TerrainRenderer, o: Options) {
+    renderer.set_smooth_light(o.smooth_light);
+    renderer.set_ambient_occlusion(o.ambient_occlusion);
+    renderer.set_translucent(o.translucent);
+    renderer.set_mipmaps(device, o.mipmaps);
+}
+
+/// Per-frame CPU and GPU times (ms) after the first frame.
+struct Timing {
+    first: (f64, f64),
+    cpu: Vec<f64>,
+    gpu: Vec<f64>,
+}
+
+fn pct(v: &mut [f64], p: f64) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[((v.len() - 1) as f64 * p).round() as usize]
+}
+
+impl Timing {
+    /// CPU and GPU medians (GPU is infinite without timestamp queries).
+    fn medians(&mut self) -> (f64, f64) {
+        let gpu = if self.gpu.is_empty() {
+            f64::INFINITY
+        } else {
+            pct(&mut self.gpu, 0.5)
+        };
+        (pct(&mut self.cpu, 0.5), gpu)
+    }
+
+    fn print(&mut self) {
+        println!(
+            "first frame: CPU {:.3} ms, GPU {:.3} ms",
+            self.first.0, self.first.1
+        );
+        println!(
+            "next {} frames, CPU prepare+record ms: median {:.3}, p95 {:.3}, p99 {:.3}",
+            self.cpu.len(),
+            pct(&mut self.cpu, 0.5),
+            pct(&mut self.cpu, 0.95),
+            pct(&mut self.cpu, 0.99)
+        );
+        if self.gpu.is_empty() {
+            println!("GPU: no timestamp queries on this adapter");
+        } else {
+            println!(
+                "GPU pass ms: median {:.3}, p95 {:.3}, p99 {:.3}",
+                pct(&mut self.gpu, 0.5),
+                pct(&mut self.gpu, 0.95),
+                pct(&mut self.gpu, 0.99)
+            );
+        }
+    }
+}
+
+/// Renders `frames` frames one at a time and returns the CPU (prepare +
+/// recording) and GPU (timestamp) times; the first frame, which pays
+/// one-time driver and validation work, is kept apart.
 #[allow(clippy::too_many_arguments)]
 fn timed_frames(
     device: &wgpu::Device,
@@ -428,7 +604,7 @@ fn timed_frames(
     sky: [f32; 3],
     frames: usize,
     timestamps: bool,
-) {
+) -> Timing {
     let queries = timestamps.then(|| {
         device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("frame"),
@@ -478,40 +654,14 @@ fn timed_frames(
             gpu.push(ticks[1].saturating_sub(ticks[0]) as f64 * period / 1e6);
         }
     }
-    // The first frame pays one-time driver and validation work; report it
-    // apart from the steady-state statistics.
-    println!(
-        "first frame: CPU {:.3} ms, GPU {:.3} ms",
-        cpu[0],
-        gpu.first().copied().unwrap_or(f64::NAN)
-    );
+    let first = (cpu[0], gpu.first().copied().unwrap_or(f64::NAN));
     if frames > 1 {
         cpu.remove(0);
         if !gpu.is_empty() {
             gpu.remove(0);
         }
     }
-    let pct = |v: &mut Vec<f64>, p: f64| {
-        v.sort_by(f64::total_cmp);
-        v[((v.len() - 1) as f64 * p).round() as usize]
-    };
-    println!(
-        "next {} frames, CPU prepare+record ms: median {:.3}, p95 {:.3}, p99 {:.3}",
-        cpu.len(),
-        pct(&mut cpu, 0.5),
-        pct(&mut cpu, 0.95),
-        pct(&mut cpu, 0.99)
-    );
-    if gpu.is_empty() {
-        println!("GPU: no timestamp queries on this adapter");
-    } else {
-        println!(
-            "GPU pass ms: median {:.3}, p95 {:.3}, p99 {:.3}",
-            pct(&mut gpu, 0.5),
-            pct(&mut gpu, 0.95),
-            pct(&mut gpu, 0.99)
-        );
-    }
+    Timing { first, cpu, gpu }
 }
 
 fn bytemuck_pair(bytes: &[u8]) -> [u64; 2] {

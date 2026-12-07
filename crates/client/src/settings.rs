@@ -36,8 +36,13 @@ pub struct Settings {
     pub smooth_lighting: Option<bool>,
     /// Ambient occlusion (T1-48); `None` = the quality profile's (off on Low).
     pub ambient_occlusion: Option<bool>,
+    /// Texture filtering: mip levels blended by distance (T1-50); `None` =
+    /// the quality profile's (off on Low).
+    pub texture_filtering: Option<bool>,
     /// Distance fog at the edge of the loaded terrain (T1-48).
     pub fog: bool,
+    /// See-through, blended water (T1-50); off draws it solid (cheaper).
+    pub translucent_water: bool,
     /// Brightness `0..=1` (T1-48): lifts dark places; 0 = the plain light curve.
     pub brightness: f32,
     /// Borderless fullscreen (T1-48; F11 toggles it too).
@@ -49,6 +54,9 @@ pub struct Settings {
     /// Main-thread loading time per frame in milliseconds (T1-48): more
     /// loads faster, less keeps the frame time steadier.
     pub load_budget_ms: f32,
+    /// GPU upload per frame in MiB (T1-50): mesh batches and light nearest
+    /// the player first, the rest the next frame; 0 = everything at once.
+    pub upload_budget_mib: f32,
     /// Mouse look speed, radians per pixel × 1000.
     pub mouse_sensitivity: f32,
     /// Vertical field of view in degrees.
@@ -129,12 +137,15 @@ impl Default for Settings {
             show_fps: false,
             smooth_lighting: None,
             ambient_occlusion: None,
+            texture_filtering: None,
             fog: true,
+            translucent_water: true,
             brightness: 0.0,
             fullscreen: false,
             gui_scale: 1.0,
             hud_scale: 1.0,
             load_budget_ms: 2.0,
+            upload_budget_mib: 4.0,
             mouse_sensitivity: 2.0,
             fov_degrees: 70.0,
             autosave_seconds: 30,
@@ -186,7 +197,11 @@ impl Settings {
         if let Some(on) = self.ambient_occlusion {
             rs.ambient_occlusion = on;
         }
+        if let Some(on) = self.texture_filtering {
+            rs.mipmaps = on;
+        }
         rs.fog = self.fog;
+        rs.translucent_water = self.translucent_water;
         rs.brightness = self.brightness.clamp(0.0, 1.0);
         rs
     }
@@ -209,12 +224,15 @@ impl Settings {
             show_fps: draft.show_fps,
             smooth_lighting: draft.smooth_lighting,
             ambient_occlusion: draft.ambient_occlusion,
+            texture_filtering: draft.texture_filtering,
             fog: draft.fog,
+            translucent_water: draft.translucent_water,
             brightness: draft.brightness,
             fullscreen: draft.fullscreen,
             gui_scale: draft.gui_scale,
             hud_scale: draft.hud_scale,
             load_budget_ms: draft.load_budget_ms,
+            upload_budget_mib: draft.upload_budget_mib,
             fov_degrees: draft.fov_degrees,
             mouse_sensitivity: draft.mouse_sensitivity,
             ..self.clone()
@@ -245,6 +263,15 @@ impl Settings {
             .find(|p| p.apply(self) == *self)
     }
 
+    /// GPU upload bytes per frame (T1-50); `None` = unlimited.
+    #[must_use]
+    pub fn upload_budget(&self) -> Option<usize> {
+        let mib = self
+            .upload_budget_mib
+            .clamp(UPLOAD_BUDGET_MIB.0, UPLOAD_BUDGET_MIB.1);
+        (mib > 0.0).then(|| (f64::from(mib) * f64::from(1u32 << 20)) as usize)
+    }
+
     /// Worker threads to start.
     #[must_use]
     pub fn threads(&self) -> usize {
@@ -262,6 +289,8 @@ pub const GUI_SCALE: (f32, f32) = (0.5, 2.0);
 pub const HUD_SCALE: (f32, f32) = (0.5, 2.0);
 /// Loading time per frame range, ms (T1-48).
 pub const LOAD_BUDGET_MS: (f32, f32) = (0.5, 8.0);
+/// GPU upload per frame range, MiB (T1-50; 0 = unlimited).
+pub const UPLOAD_BUDGET_MIB: (f32, f32) = (0.0, 16.0);
 
 /// A named set of the quality and performance settings (T1-48). A preset
 /// sets the quality profile, the far view and the loading time, and gives
@@ -308,12 +337,12 @@ impl GraphicsPreset {
     /// `settings` with this preset's values.
     #[must_use]
     pub fn apply(self, settings: &Settings) -> Settings {
-        let (quality, far_view, load_budget_ms) = match self {
-            Self::WeakPc => (QualityProfile::Low, 0, 1.0),
-            Self::Low => (QualityProfile::Low, 64, 2.0),
-            Self::Medium => (QualityProfile::Default, 128, 2.0),
-            Self::High => (QualityProfile::High, 256, 2.0),
-            Self::Ultra => (QualityProfile::Ultra, 512, 2.0),
+        let (quality, far_view, load_budget_ms, upload_budget_mib) = match self {
+            Self::WeakPc => (QualityProfile::Low, 0, 1.0, 1.0),
+            Self::Low => (QualityProfile::Low, 64, 2.0, 4.0),
+            Self::Medium => (QualityProfile::Default, 128, 2.0, 4.0),
+            Self::High => (QualityProfile::High, 256, 2.0, 4.0),
+            Self::Ultra => (QualityProfile::Ultra, 512, 2.0, 4.0),
         };
         let shader_pack = if self == Self::WeakPc {
             None
@@ -327,8 +356,11 @@ impl GraphicsPreset {
             far_view,
             smooth_lighting: None,
             ambient_occlusion: None,
+            texture_filtering: None,
             fog: true,
+            translucent_water: self != Self::WeakPc,
             load_budget_ms,
+            upload_budget_mib,
             ..settings.clone()
         }
     }
@@ -410,6 +442,7 @@ mod tests {
         // Weak PC: everything optional off.
         let weak = GraphicsPreset::WeakPc.apply(&Settings::default()).render();
         assert!(!weak.smooth_light && !weak.ambient_occlusion);
+        assert!(!weak.mipmaps, "Weak PC: no texture filtering");
         assert_eq!(weak.render_distance, MIN_RENDER_DISTANCE);
         assert_eq!(
             GraphicsPreset::WeakPc.apply(&Settings::default()).far_view,
@@ -422,6 +455,10 @@ mod tests {
         s.ambient_occlusion = Some(false);
         assert_eq!(s.preset(), None);
         assert!(!s.render().ambient_occlusion && s.render().smooth_light);
+        // Texture filtering follows the profile until changed (T1-50).
+        assert!(s.render().mipmaps);
+        s.texture_filtering = Some(false);
+        assert!(!s.render().mipmaps);
         // Fog and brightness reach the render settings.
         s.fog = false;
         s.brightness = 3.0;

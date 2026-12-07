@@ -8,7 +8,8 @@
 //! - The terrain is not loaded into Rapier: the sections a grid's swept
 //!   bounds touch become static colliders, cached by section version and
 //!   dropped when no grid is near.
-//! - Forces: the dimension's gravity (Rapier's), quadratic drag scaled by air
+//! - Forces: the dimension's gravity (Rapier's) plus its point sources
+//!   (T4-07, a force at the center of mass), quadratic drag scaled by air
 //!   pressure, buoyancy in fluid blocks, `lift` blocks, and the native force
 //!   API ([`GridWorld::apply_force`], batched per tick; the WIT API is T4-04).
 //! - Rapier's sleeping puts grids at rest to sleep. Over the physics time
@@ -655,6 +656,16 @@ impl GridWorld {
                 ((i.x_axis.x + i.y_axis.y + i.z_axis.z) / (3.0 * p.mass)).sqrt()
             }) as f32;
             let com_world = grid.pose.to_world(com);
+            // Point gravity sources of a space dimension (T4-07): the
+            // uniform part is Rapier's gravity, the sources' pull is a force
+            // at the center of mass.
+            if !dim.sources.is_empty()
+                && let Some(p) = props
+            {
+                let total = dim.gravity_at(com_world.to_array());
+                let extra = DVec3::from_array(total) - DVec3::from_array(dim.gravity);
+                body.add_force(rv((extra * p.mass).as_vec3()), false);
+            }
             let pressure = dim.pressure_at(com_world.y) as f32;
             // Quadratic drag on the cross-section ≈ blocks^(2/3).
             let area = (mass.solid as f32).powf(2.0 / 3.0);

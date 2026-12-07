@@ -103,6 +103,8 @@ pub struct Column {
     /// Per `(z * 16 + x)`: world y of the lowest block from which the column is
     /// open to the sky (topmost block with `light_opacity > 0`, plus one).
     heightmap: Box<[i32; COLUMN_AREA]>,
+    /// Per `(z * 16 + x)`: index into the dimension's biome list (T1-46).
+    biomes: Box<[u8; COLUMN_AREA]>,
     /// Loading state, managed by the loader.
     pub state: ColumnState,
 }
@@ -116,6 +118,7 @@ impl Column {
             bounds,
             sections: (0..bounds.section_count).map(|_| Section::new()).collect(),
             heightmap: Box::new([bounds.min_y(); COLUMN_AREA]),
+            biomes: Box::new([0; COLUMN_AREA]),
             state: ColumnState::default(),
         }
     }
@@ -138,6 +141,7 @@ impl Column {
             bounds,
             sections: sections.into_boxed_slice(),
             heightmap: Box::new([bounds.min_y(); COLUMN_AREA]),
+            biomes: Box::new([0; COLUMN_AREA]),
             state: ColumnState::default(),
         };
         column.recompute_heightmap(registry);
@@ -173,6 +177,35 @@ impl Column {
     #[must_use]
     pub fn height(&self, x: usize, z: usize) -> i32 {
         self.heightmap[(z & 15) * 16 + (x & 15)]
+    }
+
+    /// Biome index at local `(x, z)` (`0..16`): an index into the dimension's
+    /// biome list (0 when the column was stored without biomes).
+    #[must_use]
+    pub fn biome(&self, x: usize, z: usize) -> u8 {
+        self.biomes[(z & 15) * 16 + (x & 15)]
+    }
+
+    /// All biome indices, per `(z * 16 + x)`.
+    #[must_use]
+    pub fn biomes(&self) -> &[u8; COLUMN_AREA] {
+        &self.biomes
+    }
+
+    /// Sets the biome indices from a stored or received list: 256 entries per
+    /// `(z * 16 + x)`. Any other length (an old record without biomes) leaves
+    /// every block column at biome 0. Returns whether the list was used.
+    pub fn set_biomes(&mut self, biomes: &[u8]) -> bool {
+        match <&[u8; COLUMN_AREA]>::try_from(biomes) {
+            Ok(b) => {
+                *self.biomes = *b;
+                true
+            }
+            Err(_) => {
+                *self.biomes = [0; COLUMN_AREA];
+                false
+            }
+        }
     }
 
     /// Block at local `x, z` (`0..16`) and world `y`; `None` outside the bounds.

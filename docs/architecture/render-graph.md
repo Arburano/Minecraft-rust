@@ -177,6 +177,24 @@ Not supported. A possible later adapter (open question 17) would read the public
 - entity boxes drawn through a graph (they are not drawn while a version 2 pack is active);
 - laptop numbers for the frame budget.
 
+## Shadows and anti-aliasing switches (T1-53, design)
+
+The Advanced graphics page has "Shadows" and "Anti-aliasing". With a version 2 pack they should cut the pack's cost instead of dropping the pack (the Weak PC preset does that today).
+
+- **Shadows off. No contract change:**
+  - the engine skips the `shadow` stage (the pack's shadow pass, or its own caster drawing) and `TerrainRenderer::prepare_shadows`, so there is no caster culling on the CPU and no cascades on the GPU;
+  - `shadowtex0` stays bound with its declared size and layers, cleared once to the "no occluder" depth, so `pack_shadow` returns 1 (lit) and a pack that samples the map itself also sees light everywhere;
+  - `shadow_info` is unchanged, so pack math does not divide by a new zero;
+  - the memory stays allocated; shrinking it is a later step.
+- **Anti-aliasing off:**
+  - the jitter becomes zero, which needs no contract change;
+  - the pack's TAA pass keeps running, because the engine cannot tell which pass it is;
+  - [ADR-0021](../adr/0021-optional-pack-passes.md) (accepted 2026-12-07) adds `when = "<setting>"` on a `[[pass]]` (`shadows`, `anti_aliasing`, `blur`, `light_rays`, `dynamic_light`). Such a pass is skipped while the setting is off, and it must be in-place (it writes only targets it reads), so skipping it is always valid. It also adds `pack_frame.settings`.
+- **Weak PC:** both off, with the pack kept.
+- **Test:** golden images of `sunlit-shadows` on software Vulkan:
+  - with shadows off, the image equals a frame whose `shadowtex0` holds no casters (no shadowed pixels);
+  - with anti-aliasing off, consecutive frames of a still camera are equal.
+
 ## Implementation (T1-22 part 2a: shadows and TAA jitter)
 
 **Shadows:**

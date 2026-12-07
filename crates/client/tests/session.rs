@@ -181,6 +181,8 @@ fn unloaded_columns_are_reported_for_the_renderer() {
     s.adjust_fly_speed(100);
     let start = s.player().pos;
     let mut removed = std::collections::HashSet::new();
+    // T1-46: the latest biome tints handed over per column.
+    let mut tints = std::collections::HashMap::new();
     let fly = PlayerInput {
         forward: 1.0,
         jump: true,
@@ -198,10 +200,36 @@ fn unloaded_columns_are_reported_for_the_renderer() {
             |_, _| {},
             |_, _| {},
         );
+        s.tint_updates(|c, t| {
+            tints.insert(c, t.clone());
+        });
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!((s.player().pos - start).length() >= 300.0, "flew away");
     assert!(!removed.is_empty(), "unloaded sections were reported");
+    // Every loaded column got its tints; one with all eight neighbours loaded
+    // was blended with them (complete), whatever order they came in.
+    let mut complete = 0;
+    for c in s.map().column_positions() {
+        let t = tints
+            .get(&c)
+            .unwrap_or_else(|| panic!("no tints for {c:?}"));
+        let all = (-1..=1).all(|dz| {
+            (-1..=1).all(|dx| {
+                s.map()
+                    .column(ColumnPos {
+                        x: c.x + dx,
+                        z: c.z + dz,
+                    })
+                    .is_some()
+            })
+        });
+        if all {
+            assert!(t.complete, "{c:?}: blended before its neighbours came");
+            complete += 1;
+        }
+    }
+    assert!(complete > 0);
     for sp in &removed {
         assert!(
             s.map().column(ColumnPos { x: sp.x, z: sp.z }).is_none(),
@@ -248,6 +276,7 @@ fn stage_1_saves_open_on_the_embedded_server() {
                 sections,
                 light: Vec::new(),
                 entities: Vec::new(),
+                biomes: Vec::new(),
             })
             .expect("save");
     }

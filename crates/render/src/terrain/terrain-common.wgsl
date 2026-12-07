@@ -18,18 +18,25 @@ struct Camera {
 @group(0) @binding(1) var<uniform> batches: array<vec4<i32>, 4096>;
 @group(0) @binding(2) var block_textures: texture_2d_array<f32>;
 @group(0) @binding(3) var block_sampler: sampler;
-// x = face direction, y = block state id -> texture layer.
+// x = face direction, y = block state id -> texture layer (bits 0-27) and
+// biome tint kind (bits 28-29: 0 none, 1 grass, 2 foliage, 3 grass where the
+// texel's alpha marks an overlay; T1-46).
 @group(0) @binding(4) var layers: texture_2d<u32>;
 // 16³ light bricks; texel = block | sky << 4. Brick axes: (x, z, y).
 @group(0) @binding(5) var light_atlas: texture_3d<u32>;
 // Per section (toroidal 64 x 32 x 64): bit 31 = brick slot, else uniform light.
 @group(0) @binding(6) var light_index: texture_3d<u32>;
+// Biome tints per block column (T1-46): layer 0 grass, layer 1 foliage,
+// toroidal over world x, z.
+@group(0) @binding(8) var tint_atlas: texture_2d_array<f32>;
+const TINT_ATLAS = 1024;
 
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) @interpolate(flat) normal: vec3<f32>,
     @location(2) @interpolate(flat) layer: u32,
+    @location(3) @interpolate(flat) tint: u32,
 }
 
 const PLANE_AXIS = array<u32, 6>(1u, 1u, 0u, 0u, 2u, 2u);
@@ -87,8 +94,27 @@ fn terrain_vertex(quad: vec2<u32>, corner: u32, slot: u32) -> VertexOutput {
     out.clip = camera.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
     out.normal = NORMALS[dir];
-    out.layer = textureLoad(layers, vec2<u32>(dir, quad.y & 65535u), 0).r;
+    let entry = textureLoad(layers, vec2<u32>(dir, quad.y & 65535u), 0).r;
+    out.layer = entry & 0x0fffffffu;
+    out.tint = entry >> 28u;
     return out;
+}
+
+/// The texture color with the biome tint of the block column (T1-46):
+/// tinted layers are stored gray. Kind 3 tints only the overlay, whose
+/// coverage the texel's alpha carries (255 none … 128 full).
+fn biome_tint(color: vec4<f32>, kind: u32, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    if (kind == 0u) {
+        return color;
+    }
+    let cell = vec2<i32>(floor(world.xz - normal.xz * 0.5));
+    let idx = ((cell % TINT_ATLAS) + TINT_ATLAS) % TINT_ATLAS;
+    let tint = textureLoad(tint_atlas, idx, select(0, 1, kind == 2u), 0).rgb;
+    if (kind == 3u) {
+        let mask = clamp((1.0 - color.a) * (255.0 / 127.0), 0.0, 1.0);
+        return vec4<f32>(mix(color.rgb, color.rgb * tint, mask), 1.0);
+    }
+    return vec4<f32>(color.rgb * tint, color.a);
 }
 
 fn light_at(cell: vec3<i32>) -> vec2<f32> {
@@ -255,7 +281,10 @@ fn terrain_shade(in: VertexOutput, color: vec4<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let color = textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer);
+    let color = biome_tint(
+        textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer),
+        in.tint, in.world, in.normal,
+    );
     if (color.a < 0.5) {
         discard;
     }
@@ -266,7 +295,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// with the texture's alpha.
 @fragment
 fn fs_translucent(in: VertexOutput) -> @location(0) vec4<f32> {
-    let color = textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer);
+    let color = biome_tint(
+        textureSample(block_textures, block_sampler, terrain_uv(in.normal, in.world), in.layer),
+        in.tint, in.world, in.normal,
+    );
     if (color.a < 1.0 / 255.0) {
         discard;
     }

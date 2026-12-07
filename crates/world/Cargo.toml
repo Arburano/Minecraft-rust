@@ -29,6 +29,10 @@ name = "map"
 harness = false
 
 [[bench]]
+name = "map_walk"
+harness = false
+
+[[bench]]
 name = "storage"
 harness = false
 

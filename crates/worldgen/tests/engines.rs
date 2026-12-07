@@ -492,3 +492,71 @@ fn the_top_block_matches_the_generated_column() {
     }
     assert!(matched * 10 >= checked * 9, "{matched} of {checked} match");
 }
+
+/// T1-46: a finished column keeps the biome of every block column, as the
+/// cheap surface pass picks it.
+#[test]
+fn generated_columns_keep_their_biome_index() {
+    let reg = registry();
+    let ctx = context(&reg, 2026);
+    let pipeline = Pipeline::overworld();
+    let mut seen = HashSet::new();
+    for (cx, cz) in [(0, 0), (40, -7), (-90, 130), (300, 300)] {
+        let pos = ColumnPos { x: cx, z: cz };
+        let column = pipeline
+            .generate(&ctx, pos)
+            .into_column(&reg)
+            .expect("column");
+        for z in 0..16 {
+            for x in 0..16 {
+                let s = ctx.surface(cx * 16 + x as i32, cz * 16 + z as i32);
+                assert_eq!(column.biome(x, z), s.biome, "({cx}, {cz}) local ({x}, {z})");
+                seen.insert(s.biome);
+            }
+        }
+    }
+    assert!(!seen.is_empty());
+}
+
+/// T1-46: biome tints come from the data; a biome without them takes the
+/// defaults, and a malformed color is refused.
+#[test]
+fn biome_tints_are_read_and_checked() {
+    let reg = registry();
+    let cfg = context(&reg, 1).config;
+    let swamp = cfg.biomes.iter().find(|b| b.id == "swamp").expect("swamp");
+    let desert = cfg
+        .biomes
+        .iter()
+        .find(|b| b.id == "desert")
+        .expect("desert");
+    assert_ne!(swamp.grass_tint, desert.grass_tint);
+    let src = source();
+    let stripped: String = src
+        .lines()
+        .filter(|l| !l.starts_with("grass_tint") && !l.starts_with("foliage_tint"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let plain = WorldgenConfig::from_toml(&stripped, &reg).expect("valid without tints");
+    assert!(plain.biomes.iter().all(|b| {
+        b.grass_tint == worldgen::DEFAULT_GRASS_TINT
+            && b.foliage_tint == worldgen::DEFAULT_FOLIAGE_TINT
+    }));
+    for bad in ["91bd59", "#91bd5", "#91bd5g", "#ééé"] {
+        let mut first = true;
+        let broken: String = src
+            .lines()
+            .map(|l| {
+                if first && l.starts_with("grass_tint") {
+                    first = false;
+                    format!("grass_tint = {bad:?}")
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = WorldgenConfig::from_toml(&broken, &reg).expect_err("refused");
+        assert!(err.to_string().contains("grass_tint"), "{bad}: {err}");
+    }
+}

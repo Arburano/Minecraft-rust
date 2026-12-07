@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use auth::Identity;
 use client::packs::{self, ShaderPack};
 use client::settings::{
-    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, Settings, default_threads,
+    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, Settings, UPLOAD_BUDGET_MIB,
+    default_threads,
 };
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
@@ -703,7 +704,10 @@ impl Menu {
             Opt::SmoothLighting,
             Opt::AmbientOcclusion,
             Opt::Fog,
+            Opt::TranslucentWater,
+            Opt::TextureFiltering,
             Opt::LoadBudget,
+            Opt::UploadBudget,
             Opt::WorkerThreads,
         ] {
             self.option(ui, opt);
@@ -917,6 +921,21 @@ impl Menu {
                 }
             }
             Opt::Fog => check_row(ui, &mut d.fog, t.get("settings.fog"), cost, &t),
+            Opt::TextureFiltering => {
+                let mut on = d.render().mipmaps;
+                let before = on;
+                check_row(ui, &mut on, t.get("settings.texture_filtering"), cost, &t);
+                if on != before {
+                    d.texture_filtering = Some(on);
+                }
+            }
+            Opt::TranslucentWater => check_row(
+                ui,
+                &mut d.translucent_water,
+                t.get("settings.translucent_water"),
+                cost,
+                &t,
+            ),
             Opt::LoadBudget => {
                 let v = d.load_budget_ms;
                 slider_row(
@@ -926,6 +945,25 @@ impl Menu {
                     &t,
                     egui::Slider::new(&mut d.load_budget_ms, LOAD_BUDGET_MS.0..=LOAD_BUDGET_MS.1)
                         .step_by(0.5),
+                );
+            }
+            Opt::UploadBudget => {
+                let v = d.upload_budget_mib;
+                let label = if v > 0.0 {
+                    t.fmt("settings.upload_budget", &[&format!("{v:.1}")])
+                } else {
+                    t.get("settings.upload_budget_off").to_owned()
+                };
+                slider_row(
+                    ui,
+                    &label,
+                    cost,
+                    &t,
+                    egui::Slider::new(
+                        &mut d.upload_budget_mib,
+                        UPLOAD_BUDGET_MIB.0..=UPLOAD_BUDGET_MIB.1,
+                    )
+                    .step_by(0.5),
                 );
             }
             Opt::WorkerThreads => {
@@ -1330,7 +1368,10 @@ enum Opt {
     SmoothLighting,
     AmbientOcclusion,
     Fog,
+    TranslucentWater,
+    TextureFiltering,
     LoadBudget,
+    UploadBudget,
     WorkerThreads,
     Backend,
     Gpu,
@@ -1457,7 +1498,9 @@ const ENTRIES: &[Entry] = {
             Advanced,
             "settings.name.ambient_occlusion",
             Some("settings.note.ambient_occlusion"),
-            Some(Cost::Low),
+            // T1-52: AO runs the same light gather as smooth lighting, so
+            // it costs as much when smooth lighting is off (lavapipe, VM).
+            Some(Cost::Medium),
         ),
         entry(
             Opt::Fog,
@@ -1467,10 +1510,31 @@ const ENTRIES: &[Entry] = {
             Some(Cost::Free),
         ),
         entry(
+            Opt::TranslucentWater,
+            Advanced,
+            "settings.name.translucent_water",
+            Some("settings.note.translucent_water"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::TextureFiltering,
+            Advanced,
+            "settings.name.texture_filtering",
+            Some("settings.note.texture_filtering"),
+            Some(Cost::Low),
+        ),
+        entry(
             Opt::LoadBudget,
             Advanced,
             "settings.name.load_budget",
             Some("settings.note.load_budget"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::UploadBudget,
+            Advanced,
+            "settings.name.upload_budget",
+            Some("settings.note.upload_budget"),
             Some(Cost::Low),
         ),
         entry(

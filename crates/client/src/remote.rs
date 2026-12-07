@@ -100,6 +100,8 @@ pub enum RemoteEvent {
     /// A far-LOD height tile of a dimension (T1-28), states in this
     /// client's block IDs.
     Lod(u8, lod::LodTile),
+    /// Edits changed these far-LOD tiles of a dimension (T1-43).
+    LodChanged(u8, Vec<lod::TileKey>),
     /// The server's answer to one of our edits.
     EditAck {
         /// Our sequence number.
@@ -431,7 +433,9 @@ fn decode_payload(
             s.remap(table, registry.missing());
         }
     }
-    Column::from_sections(record.pos, bounds, record.sections, registry)
+    let mut column = Column::from_sections(record.pos, bounds, record.sections, registry)?;
+    column.set_biomes(&record.biomes);
+    Some(column)
 }
 
 /// A far-LOD tile in this client's block IDs (unknown states become the
@@ -534,6 +538,17 @@ async fn receive_events(
                     ServerEvent::BlockAck { seq, accepted } => {
                         RemoteEvent::EditAck { seq, accepted }
                     }
+                    ServerEvent::LodChanged { dimension, tiles } => RemoteEvent::LodChanged(
+                        dimension,
+                        tiles
+                            .iter()
+                            .map(|t| lod::TileKey {
+                                level: t.level,
+                                x: t.x,
+                                z: t.z,
+                            })
+                            .collect(),
+                    ),
                     ServerEvent::Chat { .. } => continue,
                 };
                 if events.send(out).is_err() {

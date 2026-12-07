@@ -22,6 +22,8 @@ max_below_surface = 6   # do not carve within this many blocks under the surface
 
 [[biomes]]
 id = "plains"
+grass_tint = "#91bd59"     # sRGB, T1-46: multiplied into gray grass and leaf textures
+foliage_tint = "#77ab2f"
 max_temperature = 0.47   # temperature = Perlin * 0.5 + 0.5, mostly within 0.25..0.75
 top = "core:grass_block"
 filler = "core:dirt"
@@ -30,6 +32,8 @@ trees_per_column = 0.2
 
 [[biomes]]
 id = "forest"
+grass_tint = "#7fb24e"
+foliage_tint = "#5f9a2c"
 max_temperature = 0.6
 top = "core:grass_block"
 filler = "core:dirt"
@@ -38,6 +42,8 @@ trees_per_column = 3.0
 
 [[biomes]]
 id = "desert"
+grass_tint = "#b7b46a"
+foliage_tint = "#a3a64a"
 max_temperature = 1.0
 top = "core:sand"
 filler = "core:sand"

@@ -153,6 +153,8 @@ impl WorldView {
             },
             |sp, l| pending_light.push((IVec3::new(sp.x, sp.y, sp.z), l.clone())),
         );
+        let terrain = &self.terrain;
+        session.tint_updates(|c, t| terrain.upload_tints(queue, c.x, c.z, &t.grass, &t.foliage));
         let t1 = Instant::now();
         cost.batch_time = t1 - t0;
         cost.removed_sections = removed.len() as u32;
@@ -198,6 +200,11 @@ impl WorldView {
             },
             &textures.layer_table,
         );
+    }
+
+    /// Texture filtering (mip levels) on or off (T1-50); cheap when unchanged.
+    pub fn set_mipmaps(&mut self, device: &wgpu::Device, on: bool) {
+        self.terrain.set_mipmaps(device, on);
     }
 
     /// Uses a shader pack's terrain hooks (`None` = built-in); errors leave
@@ -414,6 +421,7 @@ impl WorldView {
         self.terrain.set_smooth_light(settings.smooth_light);
         self.terrain
             .set_ambient_occlusion(settings.ambient_occlusion);
+        self.terrain.set_translucent(settings.translucent_water);
         self.terrain.set_brightness(settings.brightness);
         let t0 = Instant::now();
         let visible = if settings.cave_culling {

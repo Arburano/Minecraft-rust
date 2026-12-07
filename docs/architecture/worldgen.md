@@ -68,6 +68,7 @@ A **landscape engine** decides the shape of the land: height and biome of every 
   - Heights never change.
   - Where the climate changes very slowly (a flat temperature gradient), the dithered strip is wider.
 - **Mountain width (2026-12-01, owner: "mountains too thin"):** `ridge_scale` 0.0035 → 0.0018, and a ridge spline that rises earlier. Ranges are now ~550 blocks apart, and 60 blocks below a peak a mountain is 200–400 blocks wide (it was 40–130). Neighbors still differ by at most 5 blocks, and land above y 124 covers 5–6% instead of 3% (`worldgen` example `profile`, seeds 2026, 12345, 7).
+- **Biome tints (T1-46):** each biome may set `grass_tint` and `foliage_tint` (sRGB `"#rrggbb"`); without them it takes the defaults (`worldgen::DEFAULT_GRASS_TINT`, `DEFAULT_FOLIAGE_TINT`). Every generated column keeps its 16 × 16 biome index (`Column::biome`), stored in column record version 2 and sent with the column, so clients can tint grass and leaves.
 - `overworld_plus` adds the biomes `river`, `badlands` (new blocks `overworld_plus:red_sand` and `overworld_plus:terracotta`), `savanna` and `swamp`.
 - `cargo run --release -p worldgen --example map_preview -- out.bmp [seed] [radius] classic_plus` draws a top-down map; `--example steep_probe` finds the steepest step.
 - Not yet: ground cover (grass, flowers: needs block models), animals per biome (the `mobs` module, stage 4: biomes will get spawn lists), water above the sea level (lakes and rivers in highlands), aquifers.

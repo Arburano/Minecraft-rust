@@ -9,13 +9,7 @@ use world::{Column, Registry};
 /// A column as a storage record (light is computed on clients, ADR-0011).
 #[must_use]
 pub fn record(col: &Column) -> ColumnRecord {
-    ColumnRecord {
-        pos: col.pos(),
-        bounds: col.bounds(),
-        sections: col.sections().to_vec(),
-        light: Vec::new(),
-        entities: Vec::new(),
-    }
+    ColumnRecord::of_column(col, Vec::new(), Vec::new())
 }
 
 /// The encoded `ChunkStream` message of a column of `dimension`.
@@ -31,5 +25,7 @@ pub fn decode(bytes: &[u8], registry: &Registry) -> Option<Column> {
         return None;
     };
     let record = payload.decode().ok()?;
-    Column::from_sections(record.pos, record.bounds, record.sections, registry)
+    let mut column = Column::from_sections(record.pos, record.bounds, record.sections, registry)?;
+    column.set_biomes(&record.biomes);
+    Some(column)
 }

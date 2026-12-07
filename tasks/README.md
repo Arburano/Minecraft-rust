@@ -99,6 +99,11 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-49](stage-1/T1-49-hud.md) | HUD: hotbar with block icons, block names, debug screen, F1 | T1-38, T1-40 | agent (cloud) | done (owner: look check) |
 | [T1-36](stage-1/T1-36-smooth-light-and-ao.md) | Smooth light and ambient occlusion in the fragment shader | T1-35 | agent (cloud) | done (owner: look and GPU cost) |
 | [T1-48](stage-1/T1-48-graphics-settings.md) | Graphics settings for weak PCs: presets, simple and advanced pages, search, HUD scale | T1-36, T1-49 | agent (cloud) | done (owner: look check) |
+| [T1-50](stage-1/T1-50-graphics-follow-ups.md) | Graphics follow-ups: GPU upload budget, translucent water switch, texture filtering | T1-48 | agent (cloud autopilot) | done (owner: laptop checks) |
+| [T1-52](stage-1/T1-52-measurements.md) | Measurements: frame cost per graphics option; faster world-map `get_block` / `set_block` | T1-50 | agent (cloud autopilot) + laptop | needs-owner (laptop run of the option table) |
+| [T1-46](stage-1/T1-46-biome-tints.md) | Biome tints for grass and leaves: biome index per column, tint atlas, shader | T1-38 | agent (cloud autopilot) + laptop | needs-owner (laptop look check) |
+| [T1-43](stage-1/T1-43-edits-in-far-lod.md) | Edits in the far LOD: edited column surfaces in the tiles, `LodChanged`, saved surfaces | T1-28 | agent (cloud autopilot) | done |
+| [T1-53](stage-1/T1-53-shadows-switch-for-packs.md) | Shadows and anti-aliasing switches for shader packs | T1-48 | agent (cloud autopilot) | todo (ADR-0021 accepted) |
 
 ### Stage 1: order and parallel work
 

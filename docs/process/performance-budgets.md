@@ -24,6 +24,7 @@ The single source of numbers. Change here and in PRD §1 at the same time. Statu
 | Terrain renderer CPU per frame (cave traversal + `prepare` + pass recording), 12 chunks | inside the ≤ 1 ms recording budget | Measured (bare-metal Ryzen 7 3750H + Vega 10 DX12: cave traversal 48–61 µs, `prepare` 8.9–9.3 µs, recording 9–17 µs, total prepare + record median **0.06 ms**, p95 **0.12 ms**; [Wave 2 summary](../research/bare-metal-2026-11-22-wave2/summary.md)) |
 | Cave culling | ≥ 50% of units discarded in a cave | Measured (generated world seed 7, camera in a cave at y −49.5: 76% at 8 chunks, 77% at 12 chunks of mesh chunks with geometry in the frustum; [T1-11 report](../../task-reports/t1-11-renderer-terrain.md)) |
 | Block edit until ready for upload (set_block + re-mesh of affected mesh chunks + batch re-copy) | inside one frame (≤ 16.7 ms at 60 FPS) | Measured after T1-16 (bare-metal Ryzen 7 3750H, 3 runs × 100 edits, `client` example `edit_latency`): break surface block p50 **0.92–1.02 ms** (p95 ≤ 1.71 ms), place block in air p50 **0.84–1.01 ms** (p95 ≤ 2.08 ms), underground torch p50 **0.75–1.06 ms** (p95 ≤ 1.63 ms) ➔ all edits complete in ~1 ms, 16× inside ≤ 16.7 ms frame budget; [Wave 3 summary](../research/bare-metal-2026-11-22-wave3/summary.md), [T1-16 report](../../task-reports/t1-16-light-fast-world-path.md) |
+| GPU upload per frame (mesh batches + light bricks handed to the GPU in one frame, T1-50) | within the "Chunk uploads per frame" setting (default 4 MiB, Weak PC 1 MiB); nearest first, the rest next frame | Measured (cloud VM, 4 vCPU, 1 run each, `load_rate 16 3 classic_plus 4`, 60 FPS simulated, load budget 2 ms; bytes counted, no GPU): no limit p99 **1.41–1.42 MiB**, max **2.35 MiB** per frame; 4 MiB: p99 1.48, max 2.21 (never binds on the VM); 1 MiB: p99 0.99, max **1.00**; 0.5 MiB: max **0.50**. Fill time of radius 16 unchanged (3.1–3.2 s), nothing left pending. `render_updates` max 5.3–5.8 ms without a limit vs 2.0–3.3 ms with one (VM noise; 1 run). GPU frame-time spikes: laptop check pending. [T1-50](../../tasks/stage-1/T1-50-graphics-follow-ups.md) |
 | `fast_mesh` of a 32³ mesh chunk | ≤ 0.2 ms p50 on a 4-core desktop | Measured (bare-metal Ryzen 7 3750H: ≈ 54 µs on the T0-12 corpus, seed 0, median of 3 runs [VM: ≈ 49 µs]; `mesh` bench `mesh_chunk/fast_mesh`, [T0-16 summary](../research/bare-metal-2026-11-21/summary.md)) |
 | Gather + masks of a 32³ mesh chunk | ≤ 100 µs p50 | Measured (bare-metal Ryzen 7 3750H: 79.6–83.6 µs, median 82.0 µs [was 112.8 µs in T0-16]; target met after T1-04 division-free addressing; `mesh` bench `mesh_chunk/gather_masks`, [T1-04 summary](../research/bare-metal-2026-11-22-t1-04/summary.md)) |
 | Mask update per edit | ≤ 20 ns | Measured (bare-metal Ryzen 7 3750H: ≈ 4.4 ns on the T0-12 corpus [VM: ≈ 3.7 ns]; `mesh` bench `mesh_chunk/mask_update`, [T0-16 summary](../research/bare-metal-2026-11-21/summary.md)) |
@@ -33,7 +34,7 @@ The single source of numbers. Change here and in PRD §1 at the same time. Statu
 | `get` in a section | ≈ 3.8 ns | Measured (bare-metal Ryzen 7 3750H: 3.03–3.15 ns paletted, 0.85 ns single, 1.14 ns direct; T0-12 corpus 2.91–2.99 ns paletted; target met after T1-04 division-free addressing [was 8.3–8.8 ns in T0-16]; `world` bench `section_get` / `section_corpus/get`, [T1-04 summary](../research/bare-metal-2026-11-22-t1-04/summary.md)) |
 | `set` in a section, any bit width | ≤ 10 ns | Measured deviation (bare-metal Ryzen 7 3750H: 11.4–17.5 ns across widths [improved ~1.8× from 12.7–29.4 ns in T0-16]; T0-12 corpus 11.7–20.4 ns; target kept, follow-up in stage 1; `world` bench `section_set` / `section_corpus/set`, [T1-04 summary](../research/bare-metal-2026-11-22-t1-04/summary.md)) |
 | `unpack_into` per section | ≤ 5 µs | Measured (bare-metal Ryzen 7 3750H: ≈ 2.8–3.0 µs paletted, 0.14–0.16 µs single/direct; T0-12 corpus ≤ 3.91 µs paletted, 0.15 µs single [VM: ≈ 2.9–4.1 µs paletted, < 0.1 µs single/direct; corpus ≈ 3.3 µs / 0.08 µs]; `world` bench `section_unpack_into` / `section_corpus/unpack`, [T0-16 summary](../research/bare-metal-2026-11-21/summary.md)) |
-| World map `get_block` / `set_block` | within 2× of section `get` / `set` (owner decision 2026-11-22: target kept, optimize later where possible) | Measured deviation (VM 4 vCPU Xeon 2.1 GHz, 3 runs, 4,096 random cells on the T0-12 corpus, 64 columns): `get_block` ≈ 9.2–9.7 ns (2.8× section `get` ≈ 3.3 ns), `set_block` ≈ 44–50 ns (2.4× section `set` ≈ 19 ns, includes heightmap and dirty tracking); the 2× proposal is not met; `world` bench `world_map`, [T1-01 report](../../task-reports/t1-01-world-columns-registry.md). T4-03 section versions (grid terrain cache): `map_set_4096` +≈ 6% (VM, 2 before/after pairs: 134→143 µs and 147→157 µs per 4,096 edits, ≈ 2 ns per changed block); `get_block` unchanged |
+| World map `get_block` / `set_block` | within 2× of section `get` / `set` (owner decision 2026-11-22: target kept, optimize later where possible) | Measured deviation (VM 4 vCPU Xeon 2.1 GHz, 3 runs, 4,096 random cells on the T0-12 corpus, 64 columns): `get_block` ≈ 9.2–9.7 ns (2.8× section `get` ≈ 3.3 ns), `set_block` ≈ 44–50 ns (2.4× section `set` ≈ 19 ns, includes heightmap and dirty tracking); the 2× proposal is not met; `world` bench `world_map`, [T1-01 report](../../task-reports/t1-01-world-columns-registry.md). T4-03 section versions (grid terrain cache): `map_set_4096` +≈ 6% (VM, 2 before/after pairs: 134→143 µs and 147→157 µs per 4,096 edits, ≈ 2 ns per changed block); `get_block` unchanged. T1-52 (VM 4 vCPU Xeon 2.3 GHz, 3 runs): random cells: section `get` 8.2–8.5 µs, `get_block` 22.7–25.0 µs (**2.7–3.0×**, not met: one more dependent load, column slot → sections → section; arithmetic is already shifts), section `set` 74–80 µs, `set_block` 155–166 µs (**2.0–2.1×**). Coherent 16³ walk over 8 sections (`world` bench `map_walk`): section `get` 7.2–7.9 µs, `get_block` 19.2–20.6 µs (2.6–2.7×), read cursor `WorldMap::reader` 11.4–12.1 µs (**1.5–1.6×**, met for runs of nearby reads) |
 | Fallback asset conversion | — (feeds "Cold start to menu ≤ 5 s") | Measured (VM 4 vCPU Xeon 2.1 GHz, 3 runs): all 16 fallback textures generated + converted with mip chains ≈ 39–42 µs, 21,824 bytes; cache entry decode ≈ 1.2–1.5 µs; `assets` bench, [T1-07 report](../../task-reports/t1-07-assets-fallback-and-cache.md) |
 | World save / load (region format v1) | — (background job; no frame budget) | Measured (VM 4 vCPU Xeon 2.1 GHz, 3 runs, T0-12 corpus, 8 sections/column, no light): one column save 0.34–0.38 ms incl. 2 fsyncs, load 42–47 µs; 625 columns (12-chunk radius) save 31.7–32.1 ms, load 28.6–34.2 ms; 680 B/column compressed (3.9 KB raw); `world` bench `world_storage`, [T1-02 report](../../task-reports/t1-02-world-save-format.md) |
 | World generation per column | ≤ 1 ms per core incl. packing (owner 2026-11-22: reach it where reasonable, not at the cost of rewriting the project) | Measured (VM 4 vCPU Xeon 2.1 GHz, 3+2 runs): all stages 0.28–0.37 ms, packing into sections 0.26–0.32 ms (was 1.46–1.66 ms before the `from_blocks` rewrite), 64 columns on 4 threads 6.0–7.8 ms; `worldgen` bench `pipeline`, [T1-03 report](../../task-reports/t1-03-worldgen-pipeline.md). Climate engine (T1-17, VM, 1 run): all stages 0.35–0.39 ms (classic in the same run 0.32–0.38 ms), surface pass 58 µs per 256 block columns (classic 16 µs), 64 columns on 4 threads 7.1–8.0 ms. T1-17 part 2 (VM, 2026-11-30, before 1 run / after 2 runs): climate all stages 0.50 → 0.46–0.48 ms with rivers, spaghetti tunnels and frayed borders (the cave stage got faster), surface pass 73 → 102–105 µs, packing 0.32–0.40 ms; classic all stages 0.27 ms |
@@ -55,6 +56,41 @@ are the boost-state ones. The misses (`get`, `set`, gather + masks) are
 recorded as deviations with targets unchanged, per the owner decision —
 see the [T0-16 summary](../research/bare-metal-2026-11-21/summary.md) and the
 stage 1 carry-over in `tasks/README.md`.
+
+### T1-52 graphics option costs (lavapipe, VM)
+
+Software rasterizer numbers: they show which options share work, not what a
+real GPU pays. `FRAMES=120 OPTIONS=1 cargo run --release -p client --example
+screenshot -- 12` (radius 12, 1280×720, the surface view, opaque +
+translucent terrain, Default profile as the baseline). Cloud VM, 4 vCPU Xeon
+2.3 GHz, llvmpipe (LLVM 20.1.2, 256 bits); two runs of two interleaved
+rounds each, the lower median per round kept. Between identical cases the
+GPU median moves by up to ±7 %, so single-digit changes are noise.
+
+| Case (from Default) | GPU pass ms, run 1 / run 2 | vs baseline | CPU prepare + record ms |
+| --- | --- | --- | --- |
+| Baseline (smooth light, AO, translucent water, texture filtering on) | 119.0 / 115.3 | — | 0.055–0.059 |
+| Smooth lighting off | 134.0 / 120.2 | +13 % / +4 % (no saving) | 0.060–0.066 |
+| Ambient occlusion off | 125.8 / 112.1 | +6 % / −3 % (noise) | 0.053–0.055 |
+| Smooth lighting **and** AO off | 80.3 / 81.0 | **−33 % / −30 %** | 0.053–0.056 |
+| Translucent water off | 120.5 / 107.2 | +1 % / −7 % (noise) | 0.051–0.053 |
+| Texture filtering off | 122.5 / 112.8 | +3 % / −2 % (noise) | 0.059–0.060 |
+| All four off | 80.9 / 75.0 | −32 % / −35 % | 0.054–0.057 |
+
+- Smooth lighting and AO share one cost: either of them runs the 9-cell
+  light gather in the fragment shader (`terrain-common.wgsl`,
+  `terrain_shade`), so turning one off alone saves nothing. The AO cost
+  label changed from Low to Medium (same as smooth lighting). A shader
+  that reads only the occupancy for AO-only would make AO cheaper; not
+  done here.
+- Translucent water and texture filtering do not show on a software
+  rasterizer (no blending or bandwidth cost visible above noise); their Low
+  labels stay until the laptop run.
+- CPU cost of every option is within noise (≈ 0.05 ms per frame for
+  `prepare` + recording).
+- Not measured here (not part of the terrain renderer): clouds, weather,
+  shader-pack shadows, far LOD, upload and load budgets, resolution scale.
+- Laptop run (owner check): same command with `ADAPTER_NAME=<gpu>`.
 
 ## Server
 

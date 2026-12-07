@@ -287,6 +287,20 @@ impl WorldMap {
         )
     }
 
+    /// A read cursor for runs of nearby reads (mesh gather, light, physics
+    /// sweeps): it keeps the last section, so reads inside one section skip
+    /// the column lookup. Random cells gain nothing over [`Self::get_block`].
+    #[must_use]
+    pub fn reader(&self) -> BlockReader<'_> {
+        BlockReader {
+            map: self,
+            // No block maps here: block coordinates shifted by 4 stay within
+            // ±2^27.
+            key: (i32::MIN, i32::MIN, i32::MIN),
+            section: None,
+        }
+    }
+
     /// Sky heightmap at a block column, if loaded.
     #[must_use]
     pub fn height(&self, x: i32, z: i32) -> Option<i32> {
@@ -368,5 +382,36 @@ impl WorldMap {
                 out.push(pos);
             }
         }
+    }
+}
+
+/// A read cursor over a [`WorldMap`] (see [`WorldMap::reader`]). It caches
+/// the last section looked up, loaded or not, so a run of reads in one section
+/// costs one lookup.
+pub struct BlockReader<'a> {
+    map: &'a WorldMap,
+    /// The cached section's position as `(x, y, z)`; a sentinel at first.
+    key: (i32, i32, i32),
+    section: Option<&'a crate::Section>,
+}
+
+impl BlockReader<'_> {
+    /// Block at `pos`; the same result as [`WorldMap::get_block`].
+    #[inline]
+    #[must_use]
+    pub fn get(&mut self, pos: BlockPos) -> Option<BlockStateId> {
+        // `>> 4` is `div_euclid(16)` for i32.
+        let key = (pos.x >> 4, pos.y >> 4, pos.z >> 4);
+        if self.key != key {
+            self.key = key;
+            self.section = self.map.section(SectionPos {
+                x: key.0,
+                y: key.1,
+                z: key.2,
+            });
+        }
+        let index =
+            ((pos.y & 15) as usize * 16 + (pos.z & 15) as usize) * 16 + (pos.x & 15) as usize;
+        self.section.map(|s| s.get(index))
     }
 }

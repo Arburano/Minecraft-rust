@@ -60,7 +60,11 @@ fn faces_come_from_the_installation_with_tints() {
 
     let layer = |block: &str, face: usize| {
         let id = reg.state_id(block).expect(block);
-        t.layer_table[usize::from(id.0) * 6 + face] as usize
+        client::textures::layer_of(t.layer_table[usize::from(id.0) * 6 + face]) as usize
+    };
+    let kind = |block: &str, face: usize| {
+        let id = reg.state_id(block).expect(block);
+        client::textures::tint_of(t.layer_table[usize::from(id.0) * 6 + face])
     };
     let pixel = |layer: usize| {
         let level0 = &t.set.arrays()[0].levels()[0];
@@ -72,11 +76,18 @@ fn faces_come_from_the_installation_with_tints() {
         [100, 110, 120],
         "stone from the archive"
     );
+    // T1-46: the top is stored as it is (white) and tinted in the shader;
+    // with the default tint it shows as before.
     assert_eq!(
         pixel(layer("core:grass_block", 0)),
-        [145, 189, 89],
-        "white top tinted grass green"
+        [255, 255, 255],
+        "white top stored untinted"
     );
+    assert_eq!(kind("core:grass_block", 0), client::textures::TINT_GRASS);
+    assert_eq!(kind("core:stone", 0), client::textures::TINT_NONE);
+    let shown =
+        client::textures::default_tinted(client::textures::TINT_GRASS, [255, 255, 255, 255]);
+    assert_eq!(&shown[..3], &[145, 189, 89], "white top tinted grass green");
     assert_eq!(
         pixel(layer("core:grass_block", 1)),
         [90, 60, 30],

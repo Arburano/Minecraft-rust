@@ -4,8 +4,8 @@
 //!
 //! The column body reuses the on-disk record encoding of T1-02
 //! (`world::storage::encode_column`), so the server can stream what it loads
-//! without re-encoding sections. Changing `world::storage::FORMAT_VERSION`
-//! therefore also requires a [`crate::PROTOCOL_VERSION`] bump (the golden
+//! without re-encoding sections. Changing `world::storage::RECORD_VERSION`
+//! (version 2 added the biome index, T1-46) therefore also requires a [`crate::PROTOCOL_VERSION`] bump (the golden
 //! files catch it). Light is computed on the client (ADR-0011), so the light
 //! blob is normally empty.
 

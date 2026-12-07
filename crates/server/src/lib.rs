@@ -369,6 +369,19 @@ impl Server {
                 dimensions.keys().cloned().collect::<Vec<_>>().join(", ")
             )));
         }
+        // Gravity sources and approach zones are the `space` capability (T4-07).
+        let spatial: Vec<&str> = dimensions
+            .values()
+            .filter(|d| !d.transitions.is_empty() || !d.physics.sources.is_empty())
+            .map(|d| d.id.as_str())
+            .collect();
+        if !spatial.is_empty() && !mods.capabilities().contains(world::Capability::Space) {
+            return Err(data(&format!(
+                "build {}: dimensions {} have gravity sources or approach zones; a mod must require the `space` capability",
+                mods.build(),
+                spatial.join(", ")
+            )));
+        }
         let storage = Storage::start(
             store,
             Arc::clone(&registry),
@@ -500,6 +513,13 @@ impl Server {
             .local_addr()
             .map_err(|e| ServerError::Net(e.to_string()))?;
 
+        // Far LOD (T1-28): tiles for every dimension; the worlds hand it the
+        // surfaces of edited columns (T1-43).
+        let lod_service = lod::LodService::start(lod_contexts, lod::worker_threads(config.threads));
+        world.set_lod(Arc::clone(&lod_service));
+        for w in &mut others {
+            w.set_lod(Arc::clone(&lod_service));
+        }
         let (world_tx, world_rx) = crossbeam_channel::unbounded();
         let control = world_tx.clone();
         let dimension_ids: Vec<String> = dimensions.keys().cloned().collect();
@@ -510,7 +530,7 @@ impl Server {
             motd: config.motd.clone(),
             block_states: Arc::new(registry.id_table().names),
             capabilities: active.names(),
-            lod: lod::LodService::start(lod_contexts, lod::worker_threads(config.threads)),
+            lod: Arc::clone(&lod_service),
         });
         let accept = endpoint.clone();
         runtime.spawn(async move {
@@ -533,7 +553,9 @@ impl Server {
                 } else {
                     let mut worlds = vec![world];
                     worlds.extend(others);
-                    node::Node::new(worlds, dir, commands).run(world_rx, world_stop);
+                    node::Node::new(worlds, dir, commands)
+                        .with_transitions(&dimensions)
+                        .run(world_rx, world_stop);
                 }
             })
             .map_err(|e| ServerError::World(e.to_string()))?;

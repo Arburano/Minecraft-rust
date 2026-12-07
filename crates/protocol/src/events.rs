@@ -113,7 +113,18 @@ pub enum ServerEvent {
         /// The column.
         column: ColumnXz,
     },
+    /// Edits changed these far-LOD tiles of `dimension` (T1-43): a client
+    /// holding one asks for it again.
+    LodChanged {
+        /// The dimension.
+        dimension: u8,
+        /// The tiles, at most [`MAX_LOD_CHANGED`].
+        tiles: Vec<LodTileXz>,
+    },
 }
+
+/// Tiles in one [`ServerEvent::LodChanged`] at most.
+pub const MAX_LOD_CHANGED: usize = 1024;
 
 impl Message for ClientEvent {
     const MAX_LEN: usize = 1024;
@@ -147,6 +158,9 @@ impl Message for ServerEvent {
                 check(changes.len() <= MAX_BLOCK_CHANGES, "too many block changes")
             }
             Self::BlockAck { .. } | Self::ForgetColumn { .. } => Ok(()),
+            Self::LodChanged { tiles, .. } => {
+                check(tiles.len() <= MAX_LOD_CHANGED, "too many changed LOD tiles")
+            }
         }
     }
 }

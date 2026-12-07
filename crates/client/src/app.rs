@@ -313,6 +313,8 @@ impl App {
                 .set_render_distance(self.settings.render().render_distance as i32);
             game.session
                 .set_load_budget_ms(self.settings.load_budget_ms);
+            game.session
+                .set_upload_budget(self.settings.upload_budget());
         }
         if old.fullscreen != self.settings.fullscreen || old.gui_scale != self.settings.gui_scale {
             self.apply_display();
@@ -526,6 +528,7 @@ impl App {
                 ));
                 session.set_far_view(self.settings.far_view);
                 session.set_load_budget_ms(self.settings.load_budget_ms);
+                session.set_upload_budget(self.settings.upload_budget());
                 self.textures_line = line;
                 let view = WorldView::new(
                     &gpu.device,
@@ -1019,6 +1022,7 @@ impl App {
             let mut rs = self.settings.render();
             // What the session loads (a server may allow less).
             rs.render_distance = game.session.render_distance().max(1) as u32;
+            game.view.set_mipmaps(&gpu.device, rs.mipmaps);
             game.view.prepare(
                 &gpu.queue,
                 &game.session,

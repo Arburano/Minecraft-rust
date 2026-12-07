@@ -180,12 +180,21 @@ pub struct TerrainRenderer {
     pipeline: wgpu::RenderPipeline,
     /// Blended pipeline of the translucent layer (T1-41).
     translucent_pipeline: wgpu::RenderPipeline,
+    /// The translucent layer drawn solid (T1-50, translucent water off).
+    solid_water_pipeline: wgpu::RenderPipeline,
+    /// Whether the translucent layer blends (T1-50; on by default).
+    translucent: bool,
     pipeline_layout: wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
     layout0: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Whether `sampler` blends mip levels (T1-50; on by default).
+    mipmaps: bool,
     atlas_view: wgpu::TextureView,
     index_view: wgpu::TextureView,
+    /// Biome tints per block column (T1-46): grass and foliage layers.
+    tint_tex: wgpu::Texture,
+    tint_view: wgpu::TextureView,
     pack_buf: wgpu::Buffer,
     bind0: wgpu::BindGroup,
     bind1: Option<wgpu::BindGroup>,
@@ -346,14 +355,82 @@ fn create_block_textures(
     )
 }
 
+/// Edge of the biome tint atlas in block columns (T1-46): toroidal over world
+/// x and z, like `TINT_ATLAS` in the shader. 1,024 blocks cover a render
+/// distance of 32 chunks.
+pub const TINT_ATLAS: u32 = 1024;
+/// Grass tint before a column's tints arrive (sRGB): the generator's default
+/// (`worldgen::DEFAULT_GRASS_TINT`; the client checks they agree).
+pub const DEFAULT_GRASS_TINT: [u8; 3] = [145, 189, 89];
+/// Foliage tint before a column's tints arrive (sRGB).
+pub const DEFAULT_FOLIAGE_TINT: [u8; 3] = [119, 171, 47];
+
+/// The biome tint atlas, filled with the default tints.
+fn create_tint_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
+    let extent = wgpu::Extent3d {
+        width: TINT_ATLAS,
+        height: TINT_ATLAS,
+        depth_or_array_layers: 2,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("biome tints"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let texels = (TINT_ATLAS * TINT_ATLAS) as usize;
+    let mut data = Vec::with_capacity(texels * 8);
+    for c in [DEFAULT_GRASS_TINT, DEFAULT_FOLIAGE_TINT] {
+        for _ in 0..texels {
+            data.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    queue.write_texture(
+        tex.as_image_copy(),
+        &data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(TINT_ATLAS * 4),
+            rows_per_image: Some(TINT_ATLAS),
+        },
+        extent,
+    );
+    tex
+}
+
+/// The block texture sampler: nearest texels; `mipmaps` blends the mip
+/// levels by distance (less shimmer far away), off reads only the full-size
+/// level (T1-50 texture filtering: sharper and a little cheaper far away).
+fn create_block_sampler(device: &wgpu::Device, mipmaps: bool) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(if mipmaps {
+            "block sampler"
+        } else {
+            "block sampler (no mipmaps)"
+        }),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        lod_max_clamp: if mipmaps { 32.0 } else { 0.0 },
+        ..Default::default()
+    })
+}
+
 /// Bind group 0: buffers (camera, batch origins, pack params), the sampler,
-/// and views (block textures, layer table, light atlas, light indirection).
+/// and views (block textures, layer table, light atlas, light indirection,
+/// biome tint atlas).
 fn make_bind0(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffers: [&wgpu::Buffer; 3],
     sampler: &wgpu::Sampler,
-    views: [&wgpu::TextureView; 4],
+    views: [&wgpu::TextureView; 5],
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("terrain globals"),
@@ -391,6 +468,10 @@ fn make_bind0(
                 binding: 7,
                 resource: buffers[2].as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(views[4]),
+            },
         ],
     })
 }
@@ -426,18 +507,32 @@ fn create_translucent_pipeline(
     color_format: wgpu::TextureFormat,
     source: &str,
 ) -> wgpu::RenderPipeline {
+    create_water_pipeline(device, pipeline_layout, path, color_format, source, true)
+}
+
+/// The translucent layer's pipeline: blended (depth write off) or, with
+/// translucent water off (T1-50), drawn solid (no blending, depth write on,
+/// no sort needed).
+fn create_water_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    path: TerrainPath,
+    color_format: wgpu::TextureFormat,
+    source: &str,
+    blend: bool,
+) -> wgpu::RenderPipeline {
     create_pipeline_with(
         device,
         pipeline_layout,
         path,
         &[Some(wgpu::ColorTargetState {
             format: color_format,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })],
         source,
         "fs_translucent",
-        false,
+        !blend,
     )
 }
 
@@ -546,15 +641,7 @@ impl TerrainRenderer {
         });
 
         let (block_view, layers_view) = create_block_textures(device, queue, textures, layer_table);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("block sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = create_block_sampler(device, true);
         let pack_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shader pack params"),
             // v1: 8 options and the time (48 bytes); v2 adds 24 options.
@@ -658,6 +745,11 @@ impl TerrainRenderer {
                     wgpu::TextureViewDimension::D3,
                 ),
                 uniform_entry(7),
+                tex_entry(
+                    8,
+                    wgpu::TextureSampleType::Float { filterable: true },
+                    wgpu::TextureViewDimension::D2Array,
+                ),
             ],
         });
         let view = |t: &wgpu::Texture, dim| {
@@ -668,12 +760,20 @@ impl TerrainRenderer {
         };
         let atlas_view = view(&light_atlas_tex, wgpu::TextureViewDimension::D3);
         let index_view = view(&light_index_tex, wgpu::TextureViewDimension::D3);
+        let tint_tex = create_tint_atlas(device, queue);
+        let tint_view = view(&tint_tex, wgpu::TextureViewDimension::D2Array);
         let bind0 = make_bind0(
             device,
             &layout0,
             [&camera_buf, &batch_buf, &pack_buf],
             &sampler,
-            [&block_view, &layers_view, &atlas_view, &index_view],
+            [
+                &block_view,
+                &layers_view,
+                &atlas_view,
+                &index_view,
+                &tint_view,
+            ],
         );
         let (layouts, bind1) = match path {
             TerrainPath::Pulling | TerrainPath::PullingIndexed => {
@@ -714,6 +814,8 @@ impl TerrainRenderer {
         let pipeline = create_pipeline(device, &pipeline_layout, path, color_format, &source);
         let translucent_pipeline =
             create_translucent_pipeline(device, &pipeline_layout, path, color_format, &source);
+        let solid_water_pipeline =
+            create_water_pipeline(device, &pipeline_layout, path, color_format, &source, false);
 
         let index_buf = (path == TerrainPath::PullingIndexed).then(|| {
             let indices: Vec<u32> = (0..INDEX_QUADS)
@@ -732,12 +834,17 @@ impl TerrainRenderer {
             path,
             pipeline,
             translucent_pipeline,
+            solid_water_pipeline,
+            translucent: true,
             pipeline_layout,
             color_format,
             layout0,
             sampler,
+            mipmaps: true,
             atlas_view,
             index_view,
+            tint_tex,
+            tint_view,
             pack_buf,
             index_buf,
             bind0,
@@ -776,6 +883,49 @@ impl TerrainRenderer {
         self.path
     }
 
+    /// Uploads the biome tints of column `(cx, cz)` (T1-46): 16 × 16 RGBA8
+    /// sRGB texels per `(z * 16 + x)` for grass and for foliage. The atlas is
+    /// toroidal, so a column replaces whatever column was 1,024 blocks away.
+    pub fn upload_tints(
+        &self,
+        queue: &wgpu::Queue,
+        cx: i32,
+        cz: i32,
+        grass: &[[u8; 4]; 256],
+        foliage: &[[u8; 4]; 256],
+    ) {
+        let side = (TINT_ATLAS / 16) as i32;
+        let (x, z) = (
+            cx.rem_euclid(side) as u32 * 16,
+            cz.rem_euclid(side) as u32 * 16,
+        );
+        for (layer, texels) in [grass, foliage].into_iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.tint_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x,
+                        y: z,
+                        z: layer as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(16 * 4),
+                    rows_per_image: Some(16),
+                },
+                wgpu::Extent3d {
+                    width: 16,
+                    height: 16,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
     /// Replaces the block textures and the layer table (resource packs),
     /// keeping everything uploaded.
     ///
@@ -800,6 +950,7 @@ impl TerrainRenderer {
                 &layers_view,
                 &self.atlas_view,
                 &self.index_view,
+                &self.tint_view,
             ],
         );
         self.block_view = block_view;
@@ -831,6 +982,14 @@ impl TerrainRenderer {
             self.path,
             self.color_format,
             &source,
+        );
+        self.solid_water_pipeline = create_water_pipeline(
+            device,
+            &self.pipeline_layout,
+            self.path,
+            self.color_format,
+            &source,
+            false,
         );
         Ok(())
     }
@@ -869,6 +1028,52 @@ impl TerrainRenderer {
     /// T1-48; off by default). Works with flat light too.
     pub fn set_ambient_occlusion(&mut self, on: bool) {
         self.ambient_occlusion = on;
+    }
+
+    /// Translucent water on or off (T1-50; on by default). Off draws the
+    /// translucent layer solid, without blending and without the back to
+    /// front sort (cheaper on weak GPUs; water is not see-through).
+    pub fn set_translucent(&mut self, on: bool) {
+        self.translucent = on;
+    }
+
+    /// Whether the translucent layer blends (see [`Self::set_translucent`]).
+    #[must_use]
+    pub fn translucent(&self) -> bool {
+        self.translucent
+    }
+
+    /// Texture filtering on or off (T1-50; on by default): on blends the
+    /// block textures' mip levels by distance, off always reads the
+    /// full-size level. Rebuilds the sampler and its bindings only when the
+    /// value changes.
+    pub fn set_mipmaps(&mut self, device: &wgpu::Device, on: bool) {
+        if on == self.mipmaps {
+            return;
+        }
+        self.mipmaps = on;
+        self.sampler = create_block_sampler(device, on);
+        self.bind0 = make_bind0(
+            device,
+            &self.layout0,
+            [&self.camera_buf, &self.batch_buf, &self.pack_buf],
+            &self.sampler,
+            [
+                &self.block_view,
+                &self.layers_view,
+                &self.atlas_view,
+                &self.index_view,
+                &self.tint_view,
+            ],
+        );
+        // Rebuilt with the new sampler on the next `prepare_shadows`.
+        self.shadows.clear();
+    }
+
+    /// Whether the block textures blend mip levels (see [`Self::set_mipmaps`]).
+    #[must_use]
+    pub fn mipmaps(&self) -> bool {
+        self.mipmaps
     }
 
     /// Brightness, `0..=1` (T1-48): lifts dark light levels towards full;
@@ -1041,6 +1246,7 @@ impl TerrainRenderer {
                     &self.layers_view,
                     &self.atlas_view,
                     &self.index_view,
+                    &self.tint_view,
                 ],
             );
             self.shadows.push(ShadowCascade {
@@ -1378,7 +1584,17 @@ impl TerrainRenderer {
                 self.translucent_sort.push((d2, b.slot, t));
             }
         }
-        back_to_front(&mut self.translucent_sort, &mut self.translucent_draws);
+        if self.translucent {
+            back_to_front(&mut self.translucent_sort, &mut self.translucent_draws);
+        } else {
+            // Solid water needs no order (T1-50).
+            self.translucent_draws.clear();
+            self.translucent_draws.extend(
+                self.translucent_sort
+                    .drain(..)
+                    .map(|(_, slot, r)| (slot, r)),
+            );
+        }
         for (_, r) in &self.draws {
             stats.quads_drawn += r.end - r.start;
         }
@@ -1400,12 +1616,12 @@ impl TerrainRenderer {
     /// with the blended pipeline. Call after [`Self::render`] in the same
     /// pass or a later one that loads its color and depth.
     pub fn render_translucent(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_list(
-            pass,
-            &self.translucent_pipeline,
-            &self.bind0,
-            &self.translucent_draws,
-        );
+        let pipeline = if self.translucent {
+            &self.translucent_pipeline
+        } else {
+            &self.solid_water_pipeline
+        };
+        self.draw_list(pass, pipeline, &self.bind0, &self.translucent_draws);
     }
 
     /// Records the translucent draws of the last `prepare` with another

@@ -26,8 +26,14 @@ use crate::column::{Column, ColumnPos, WorldBounds};
 use crate::registry::{IdTable, Registry};
 use crate::section::{Section, SectionDecodeError};
 
-/// Version of the column record and region file format.
+/// Version of the region file and metadata format.
 pub const FORMAT_VERSION: u32 = 1;
+/// Version of the column record written now. Version 2 (T1-46) appends the
+/// biome index blob; version 1 records (no biomes) still decode, with an empty
+/// biome list.
+pub const RECORD_VERSION: u32 = 2;
+/// Oldest column record version that still decodes.
+pub const OLDEST_RECORD_VERSION: u32 = 1;
 /// Columns per region edge.
 pub const REGION_SIZE: i32 = 32;
 /// zstd level for saves (world-storage.md; backups use 9).
@@ -110,13 +116,32 @@ pub struct ColumnRecord {
     pub light: Vec<u8>,
     /// Encoded block entities and entities.
     pub entities: Vec<u8>,
+    /// Biome index per block column, `(z * 16 + x)`: 256 bytes, or empty if
+    /// the column has none (records older than version 2).
+    pub biomes: Vec<u8>,
+}
+
+impl ColumnRecord {
+    /// The storage record of a live column: its sections and biomes, with
+    /// the given light and entity blobs.
+    #[must_use]
+    pub fn of_column(column: &Column, light: Vec<u8>, entities: Vec<u8>) -> Self {
+        Self {
+            pos: column.pos(),
+            bounds: column.bounds(),
+            sections: column.sections().to_vec(),
+            light,
+            entities,
+            biomes: column.biomes().to_vec(),
+        }
+    }
 }
 
 /// Encodes an uncompressed column record.
 #[must_use]
 pub fn encode_column(record: &ColumnRecord, table: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(4096);
-    for v in [FORMAT_VERSION, table] {
+    for v in [RECORD_VERSION, table] {
         out.extend_from_slice(&v.to_le_bytes());
     }
     for v in [record.pos.x, record.pos.z, record.bounds.min_section_y] {
@@ -126,7 +151,7 @@ pub fn encode_column(record: &ColumnRecord, table: u32) -> Vec<u8> {
     for s in &record.sections {
         s.encode(&mut out);
     }
-    for blob in [&record.light, &record.entities] {
+    for blob in [&record.light, &record.entities, &record.biomes] {
         out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
         out.extend_from_slice(blob);
     }
@@ -148,7 +173,7 @@ pub fn decode_column(bytes: &[u8]) -> Result<(ColumnRecord, u32), StorageError> 
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     };
     let version = u32_()?;
-    if version != FORMAT_VERSION {
+    if !(OLDEST_RECORD_VERSION..=RECORD_VERSION).contains(&version) {
         return Err(StorageError::Version(version));
     }
     let table = u32_()?;
@@ -177,6 +202,10 @@ pub fn decode_column(bytes: &[u8]) -> Result<(ColumnRecord, u32), StorageError> 
     };
     let light = blob()?;
     let entities = blob()?;
+    let biomes = if version >= 2 { blob()? } else { Vec::new() };
+    if !biomes.is_empty() && biomes.len() != 256 {
+        return Err(StorageError::Corrupt("biome index size".into()));
+    }
     if at != bytes.len() {
         return Err(StorageError::Corrupt(
             "trailing bytes in column record".into(),
@@ -192,6 +221,7 @@ pub fn decode_column(bytes: &[u8]) -> Result<(ColumnRecord, u32), StorageError> 
             sections,
             light,
             entities,
+            biomes,
         },
         table,
     ))
@@ -570,8 +600,9 @@ impl WorldStore {
             return Ok(None);
         };
         let sections = std::mem::take(&mut record.sections);
-        let column = Column::from_sections(pos, self.bounds, sections, registry)
+        let mut column = Column::from_sections(pos, self.bounds, sections, registry)
             .ok_or(StorageError::Bounds)?;
+        column.set_biomes(&record.biomes);
         Ok(Some((column, record)))
     }
 
@@ -615,6 +646,7 @@ mod tests {
                 sections: vec![Section::uniform(BlockStateId(fill)), Section::new()],
                 light: vec![1, 2, 3],
                 entities: Vec::new(),
+                biomes: Vec::new(),
             },
             0,
         )

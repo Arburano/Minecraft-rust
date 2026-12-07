@@ -72,7 +72,7 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 
   With the far view on, the fog ends at the far view distance, so the terrain edge meets the LOD instead of fading into the sky.
 - **Not yet:**
-  - edits in tiles;
+  - edits in tiles (T1-43, below);
   - a disk cache;
   - checking requests against the player's position;
   - tiles meshed on workers instead of the main thread.
@@ -93,6 +93,18 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 - **No holes on a swap.** `FarView` keeps a tile that is no longer needed (zoom, ring change) drawn until every needed tile over its square is shown, for at most 3 s; a tile no needed tile overlaps goes at once.
 - **Colors.** Linear-light, alpha-weighted averages (a cut-out leaves texture is the leaves' color, not darkened by its holes), with separate side colors for walls: a grass block's walls are its side texture, not its green top.
 - **Not yet:** sampling the block textures in the LOD shader (their mip chain is the multi-level form of each texture; the GPU would pick the level by distance). Per-sample colors are enough at 4+ blocks per sample, and this needs the texture array bound to the far pass and a check on a real GPU.
+
+### Edits in the far LOD (T1-43, design)
+
+Height tiles come from the generator, so a building, a crater or a lake drained by a player is missing from the far view. Design:
+
+- **Source of truth stays the server (ADR-0011).** The client never computes LOD from what it has loaded; it only learns which of its tiles are stale.
+- **Edited surfaces.** For every column changed by an edit, the server keeps its *surface*: for each of the 256 block columns the y of the topmost non-air block and that block (`server::lod::ColumnSurface`, 1 KiB per column). The world thread recomputes it from the real column right after the tick's edits (`Game::exchange`, where edited columns are already re-encoded for the column cache) and hands it to `LodService::column_edited`. Recomputing a whole column skips all-air sections, so it costs a few microseconds and needs no per-block bookkeeping.
+- **Tiles read edited surfaces.** A tile sample is a point sample at the middle of its cell (as from the generator). When the point lies in an edited column, the sample is that column's surface at the point, instead of the generator's top and canopy (the real column already has its trees). Unedited columns cost nothing: one hash lookup per sample.
+- **Invalidation (the pyramid).** A column lies in exactly one tile per level, so an edit dirties at most 5 tiles (levels 1–5), and only those whose sample points fall in the column change at all. `column_edited` drops them from the shared tile cache and returns them. An edit epoch guards the cache: a worker that started encoding before the edit does not store its stale bytes.
+- **Clients.** The world thread gathers the dirtied tiles and, at most once per second (so building does not re-send tiles for every block), sends `ServerEvent::LodChanged { dimension, tiles }` to the players of that dimension. `FarView` re-requests the listed tiles it holds and keeps drawing the old mesh until the new one is ready (no holes). Tiles it does not hold are ignored. This changes the protocol (a new event; version bump), but not the pack or mod contract, so no ADR is needed.
+- **Persistence.** Edited surfaces are saved next to the world (`lod_surfaces.bin` per dimension: column position + 256 heights + 256 states, zstd) when the world saves, and loaded at start, so a restarted server serves edited tiles without loading the columns. A column loaded from storage refreshes its surface when it is next edited.
+- **Not in this step:** the voxel rings (L1–L3 sections) stay a later step; a thin structure narrower than a sample spacing can fall between sample points (as a narrow generator feature does); block light far away; memory beyond ≈ 1 KiB per edited column (100,000 edited columns ≈ 100 MiB: a later step can drop surfaces equal to the generator's).
 
 ## Budget
 

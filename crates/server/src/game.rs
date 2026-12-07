@@ -301,7 +301,17 @@ pub struct World {
     /// `moving_grids`, T4-03); `None` unless [`World::enable_grids`] ran.
     #[cfg(feature = "moving_grids")]
     grids: Option<crate::grids::NodeGrids>,
+    /// The far-LOD service that learns the surfaces of edited columns
+    /// (T1-43); `None` until [`World::set_lod`].
+    lod: Option<Arc<crate::lod::LodService>>,
+    /// LOD tiles dirtied by edits since they were last announced.
+    lod_dirty: HashSet<protocol::LodTileXz>,
+    /// Edited surfaces changed since the last save.
+    lod_unsaved: bool,
 }
+
+/// Ticks between two announcements of far-LOD tiles edits changed (1 s).
+const LOD_CHANGED_TICKS: u64 = TICK_RATE as u64;
 
 /// A player's saved state in dimension `dim` (T4-02).
 fn saved_in(p: &Player, dim: &str) -> players::SavedPlayer {
@@ -404,7 +414,38 @@ impl World {
             dimension: setup.dimension,
             #[cfg(feature = "moving_grids")]
             grids: None,
+            lod: None,
+            lod_dirty: HashSet::new(),
+            lod_unsaved: false,
         })
+    }
+
+    /// Hands the surfaces of edited columns to `lod` from now on, so far
+    /// tiles show edits (T1-43).
+    pub fn set_lod(&mut self, lod: Arc<crate::lod::LodService>) {
+        if let Err(e) = lod.load_edits(self.dimension.0, &self.lod_store()) {
+            eprintln!("server: reading LOD surfaces: {e}");
+        }
+        self.lod = Some(lod);
+    }
+
+    /// The file of this dimension's edited LOD surfaces (T1-43).
+    fn lod_store(&self) -> PathBuf {
+        self.dir
+            .join("lod")
+            .join(format!("{}.surfaces", self.dimension.1))
+    }
+
+    /// Writes the edited LOD surfaces when edits changed them.
+    fn save_lod(&mut self) {
+        if !std::mem::take(&mut self.lod_unsaved) {
+            return;
+        }
+        if let Some(lod) = &self.lod
+            && let Err(e) = lod.save_edits(self.dimension.0, &self.lod_store())
+        {
+            eprintln!("server: saving LOD surfaces: {e}");
+        }
     }
 
     /// Records every tick into `log` from now on.
@@ -1274,6 +1315,28 @@ impl World {
                 && let Ok(bytes) = encode(col, self.dimension.0)
             {
                 self.cache.insert(c, bytes);
+                if let Some(lod) = &self.lod {
+                    let surface = crate::lod::ColumnSurface::of(col);
+                    let tiles = lod.column_edited(self.dimension.0, c, surface);
+                    self.lod_dirty.extend(tiles);
+                    self.lod_unsaved = true;
+                }
+            }
+        }
+        // Far-LOD tiles edits changed, at most once a second (T1-43): a
+        // player building does not make clients refetch tiles every tick.
+        if !self.lod_dirty.is_empty() && self.ticks % LOD_CHANGED_TICKS == 0 {
+            let tiles: Vec<protocol::LodTileXz> = self.lod_dirty.drain().collect();
+            for r in &self.regions {
+                for id in r.player_ids() {
+                    let Some(p) = r.player(id) else { continue };
+                    for chunk in tiles.chunks(protocol::MAX_LOD_CHANGED) {
+                        let _ = p.out.send(ToConn::Event(ServerEvent::LodChanged {
+                            dimension: self.dimension.0,
+                            tiles: chunk.to_vec(),
+                        }));
+                    }
+                }
             }
         }
         if !all_changes.is_empty() {
@@ -1408,11 +1471,13 @@ impl World {
         }
         #[cfg(feature = "moving_grids")]
         self.save_grids();
+        self.save_lod();
     }
 
     fn shutdown(&mut self) {
         #[cfg(feature = "moving_grids")]
         self.save_grids();
+        self.save_lod();
         self.subsystems.shutdown();
         let mut records = Vec::new();
         let (physics, swim) = (self.physics.clone(), self.swim.clone());
@@ -1639,6 +1704,50 @@ impl World {
         node.next_id = node.next_id.max(id.0 + 1);
         node.dormant.insert(id, grid);
         Ok(id)
+    }
+
+    /// Takes out every grid whose center of mass lies in one of `zones`
+    /// (T4-07 approach zones), simulated or dormant, with the index of the
+    /// zone. Called by the node between ticks, which puts them in the
+    /// target dimension.
+    pub fn take_grids_in(
+        &mut self,
+        zones: &[world::dimension::Transition],
+    ) -> Vec<(sim::grids::Grid, usize)> {
+        let mut out = Vec::new();
+        let Some(node) = self.grids.as_mut() else {
+            return out;
+        };
+        if zones.is_empty() {
+            return out;
+        }
+        let zone_of = |com: DVec3| zones.iter().position(|z| z.contains(com.to_array()));
+        for r in &mut self.regions {
+            let Some(gw) = r.grids.as_mut() else {
+                continue;
+            };
+            let leaving: Vec<(sim::grids::GridId, usize)> = gw
+                .ids()
+                .filter_map(|id| Some((id, zone_of(gw.center_of_mass(id)?)?)))
+                .collect();
+            for (id, k) in leaving {
+                if let Some(g) = gw.remove(id) {
+                    node.owner.remove(&id);
+                    out.push((g, k));
+                }
+            }
+        }
+        let dormant: Vec<(sim::grids::GridId, usize)> = node
+            .dormant
+            .iter()
+            .filter_map(|(&id, g)| Some((id, zone_of(crate::grids::center_of(g))?)))
+            .collect();
+        for (id, k) in dormant {
+            if let Some(g) = node.dormant.remove(&id) {
+                out.push((g, k));
+            }
+        }
+        out
     }
 
     /// Every grid id of this world, sorted.

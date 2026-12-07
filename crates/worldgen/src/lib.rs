@@ -14,7 +14,9 @@ pub mod pipeline;
 pub mod stages;
 pub mod test_corpus;
 
-pub use config::{ConfigError, Engine, TreeShape, WorldgenConfig};
+pub use config::{
+    ConfigError, DEFAULT_FOLIAGE_TINT, DEFAULT_GRASS_TINT, Engine, TreeShape, WorldgenConfig,
+};
 pub use pipeline::{ClimateSample, GenContext, Pipeline, ProtoColumn, Stage, Surface};
 
 pub use test_corpus::{CorpusArea, TestColumn, test_column, test_corpus};
