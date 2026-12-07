@@ -12,7 +12,7 @@ Three cloud autopilot sessions: part 2 by session_01LdVRbvm2sUzZrJoAmyvRFS (and 
   - The example now applies the Default profile's options before rendering and records the translucent layer as well, so the timed frames match the game's terrain passes (earlier `FRAMES` numbers from this example had no water and flat light).
   - Run on lavapipe (llvmpipe, LLVM 20.1.2; cloud VM, 4 vCPU Xeon 2.3 GHz; radius 12, 1280×720; two runs of 120 frames, one exploratory run of 60 frames without the "both off" case). Table in `docs/process/performance-budgets.md` ("T1-52 graphics option costs"). Main result: smooth lighting and AO together cost ≈ 30–35 % of the GPU pass on lavapipe; either alone costs the same as both, because both run the 9-cell light gather in `terrain_shade`. Translucent water and texture filtering: within noise (±7 %). CPU per option: within noise (≈ 0.05 ms).
   - Cost label: ambient occlusion Low → Medium in `crates/client/src/menu.rs` (the numbers clearly contradict "Low" when smooth lighting is off). Other labels unchanged.
-- **Checks:** `cargo fmt --all`; `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets`; `cargo test --release -p client -p world` (results in the commit that closes the task; see "Issues").
+- **Checks:** `cargo fmt --all`; `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets`; `cargo test --release -p client -p world`: clippy clean, all tests pass (cloud VM).
 
 ## What went wrong
 
