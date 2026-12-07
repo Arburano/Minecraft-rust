@@ -17,7 +17,21 @@
 - **Tried and reverted:** shift / mask arithmetic in `Column::get`, `WorldMap::get_block` and an unsigned-compare `WorldBounds::section_index`: map get 24.5–27.1 µs (3 runs), no change beyond VM noise. LLVM already turns the euclidean div / rem by 16 into shifts. The gap is memory, not arithmetic.
 - **Where the time goes:** the map path has one more dependent load than the direct path. The chain is `slots[i]` (the `Loaded` with the column's pos check), then `Column::sections` (`Box<[Section]>`), then the section's `Arc<SectionBlocks>`, then the palette and data. The bench's direct path indexes one flat `Vec<Section>`. The cells are random over 64 columns, so a per-caller column cache does not help this bench, and a batch API cannot remove dependent loads either.
 
-## Options for part 2 (next step)
+## Part 2 result (done)
+
+- **`WorldMap::reader()`** (`crates/world/src/map.rs`): a read cursor (`BlockReader`) that keeps the last section looked up (loaded or not) under a sentinel key, so a run of reads in one section costs one lookup. Same answers as `get_block` (checked in the `world_map` proptest on a walk across sections, unloaded columns and the vertical bounds).
+- **Bench** `world` `map_walk` (new binary): a 16³ box at (8, 40, 8) spanning 8 sections, YZX order. In the `map` binary these cases changed the code generation of the unchanged `get_block` (`map_get_4096` ≈ 33 µs instead of ≈ 24 µs, VM), so they live in their own binary.
+- **Numbers** (cloud VM, 4 vCPU Xeon 2.3 GHz, 3 runs each, VM numbers):
+
+| Case (4,096 reads) | Section direct | `get_block` | `reader().get` |
+| --- | --- | --- | --- |
+| Random cells over 64 columns | 8.2–8.5 µs | 22.7–25.0 µs (2.7–3.0×) | not a use case (≈ 42 µs: a miss on almost every read) |
+| Coherent 16³ walk, 8 sections | 7.2–7.9 µs | 19.2–20.6 µs (2.6–2.7×) | 11.4–12.1 µs (**1.5–1.6×**) |
+| `set` random | 74–80 µs | `set_block` 155–166 µs (2.0–2.1×) | — |
+
+- Random-cell `get_block` stays at ≈ 2.8× (memory, see above); option (b), a flat section table, was not tried: it changes the map storage for a case no hot caller has. Callers with runs of nearby reads should use the cursor (follow-up: `sim` `MapBlocks` takes `&self`, so it would need a `Cell`; the light and edit paths read a few cells per edit and gain nothing).
+
+## Options for part 2 (considered)
 
 - (a) **Cursor API for real callers** (`WorldMap::reader()` keeping the last column and section): helps coherent access (mesh gather, light, physics), not random cells. Add a coherent bench case (for example a 16³ walk) and measure there. It does not move the random-cell ratio.
 - (b) **Flat section table** in `WorldMap`: `Box<[SectionRef]>` indexed by `slot * section_count + s` beside the slots. This removes the `Column::sections` hop for random cells but changes the map storage, and every `insert_column` / `remove_column` and copy-on-write `set` must keep the table in sync.
@@ -26,4 +40,4 @@
 ## Exit checks
 
 - Part 1: the option table (lavapipe, VM) in `performance-budgets.md`; laptop run as an owner check.
-- Part 2: `world_map` bench before / after (3 runs each, VM marked), `world` tests pass, the performance-budgets row updated.
+- Part 2: `world_map` bench before / after (3 runs each, VM marked), `world` tests pass, the performance-budgets row updated. **Done** (see "Part 2 result").
