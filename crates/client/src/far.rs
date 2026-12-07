@@ -51,7 +51,9 @@ pub struct FarView {
     needed: Vec<TileKey>,
     needed_set: HashSet<TileKey>,
     pending: HashMap<TileKey, Instant>,
-    received: VecDeque<LodTile>,
+    /// Tiles to mesh, and whether each came from the server (written to
+    /// the disk cache) or from the cache.
+    received: VecDeque<(LodTile, bool)>,
     shown: HashSet<TileKey>,
     /// Shown tiles edits changed (T1-43): asked for again, drawn until the
     /// new one is meshed.
@@ -72,6 +74,17 @@ pub struct FarView {
     meshed_rx: Receiver<(u64, TileKey, Vec<LodVertex>)>,
     /// Bumped by [`Self::clear`]: meshes of an older generation are dropped.
     generation: u64,
+    /// The disk cache of this world and dimension (T1-60).
+    cache: Option<Arc<crate::far_cache::FarCache>>,
+    /// Needed tiles already looked up in the cache.
+    cache_tried: HashSet<TileKey>,
+    /// Cache lookups on workers and not back yet.
+    cache_loads: usize,
+    /// Tiles read from the cache: (generation, key, tile if found).
+    cached_tx: Sender<(u64, TileKey, Option<LodTile>)>,
+    cached_rx: Receiver<(u64, TileKey, Option<LodTile>)>,
+    /// Tiles shown from the disk cache so far (statistics).
+    pub cache_hits: u64,
     /// Tiles meshed so far (statistics).
     pub meshed: u64,
 }
@@ -81,6 +94,7 @@ impl FarView {
     #[must_use]
     pub fn new(inner_chunks: i32) -> Self {
         let (meshed_tx, meshed_rx) = channel();
+        let (cached_tx, cached_rx) = channel();
         Self {
             outer: 0.0,
             inner: f64::from(inner_chunks.max(1) * 16),
@@ -100,6 +114,12 @@ impl FarView {
             meshed_tx,
             meshed_rx,
             generation: 0,
+            cache: None,
+            cache_tried: HashSet::new(),
+            cache_loads: 0,
+            cached_tx,
+            cached_rx,
+            cache_hits: 0,
             meshed: 0,
         }
     }
@@ -147,8 +167,17 @@ impl FarView {
         self.pending.clear();
         self.stale.clear();
         self.meshing.clear();
+        self.cache_tried.clear();
+        self.cache_loads = 0;
         self.generation += 1;
         self.center = None;
+    }
+
+    /// Sets the disk cache for the current world and dimension (`None`: no
+    /// cache). Used with a job pool only: reads and writes run on workers.
+    pub fn set_cache(&mut self, cache: Option<crate::far_cache::FarCache>) {
+        self.cache = cache.map(Arc::new);
+        self.cache_tried.clear();
     }
 
     /// Edits changed these tiles on the server (T1-43): the shown ones are
@@ -165,7 +194,7 @@ impl FarView {
     pub fn receive(&mut self, tile: LodTile) {
         self.pending.remove(&tile.key);
         if self.needed_set.contains(&tile.key) {
-            self.received.push_back(tile);
+            self.received.push_back((tile, true));
         }
     }
 
@@ -227,7 +256,8 @@ impl FarView {
             }
             self.pending.retain(|k, _| self.needed_set.contains(k));
             self.stale.retain(|k| self.shown.contains(k));
-            self.received.retain(|t| self.needed_set.contains(&t.key));
+            self.received.retain(|t| self.needed_set.contains(&t.0.key));
+            self.cache_tried.retain(|k| self.needed_set.contains(k));
         }
         self.retire();
         // Requests, nearest first, while there is room.
@@ -241,7 +271,7 @@ impl FarView {
             if (!self.shown.contains(k) || self.stale.contains(k))
                 && !self.pending.contains_key(k)
                 && !self.meshing.contains(k)
-                && !self.received.iter().any(|t| t.key == *k)
+                && !self.received.iter().any(|t| t.0.key == *k)
             {
                 ask.push(*k);
             }
@@ -262,6 +292,7 @@ impl FarView {
     /// Hands received tiles to background workers and collects finished
     /// meshes of tiles still needed.
     fn mesh_on_workers(&mut self, pool: &JobPool) {
+        self.read_cache(pool);
         while let Ok((generation, key, vertices)) = self.meshed_rx.try_recv() {
             if generation != self.generation || !self.meshing.remove(&key) {
                 continue;
@@ -276,9 +307,11 @@ impl FarView {
             let Some(tile) = self.received.pop_front() else {
                 break;
             };
+            let (tile, from_server) = tile;
             if !self.meshing.insert(tile.key) {
-                // A newer copy while one is meshed (an edit): mesh it after.
-                self.received.push_front(tile);
+                // A newer copy while one is meshed (an edit, or the server's
+                // copy of a cached tile): mesh it after.
+                self.received.push_front((tile, from_server));
                 break;
             }
             let (colors, tx, generation) = (
@@ -286,7 +319,12 @@ impl FarView {
                 self.meshed_tx.clone(),
                 self.generation,
             );
+            let cache = self.cache.clone().filter(|_| from_server);
             pool.submit(Priority::Background, CancelToken::new(), move |_| {
+                if let Some(c) = cache {
+                    // A failed write only costs a round trip next time.
+                    let _ = c.store(&tile);
+                }
                 let mut out = Vec::new();
                 mesh_tile(&tile, |b| color_of(&colors, b), &mut out);
                 // The session may be gone: nothing to deliver to then.
@@ -295,11 +333,52 @@ impl FarView {
         }
     }
 
+    /// Looks needed tiles that are not shown up in the disk cache, on
+    /// workers, and queues the hits for meshing. The server is asked for
+    /// them as usual: its copy replaces the cached one when it arrives.
+    fn read_cache(&mut self, pool: &JobPool) {
+        /// Lookups on workers at once, at most.
+        const MAX_LOADS: usize = 32;
+        while let Ok((generation, key, tile)) = self.cached_rx.try_recv() {
+            if generation != self.generation {
+                continue;
+            }
+            self.cache_loads = self.cache_loads.saturating_sub(1);
+            let Some(tile) = tile else { continue };
+            let busy = self.shown.contains(&key)
+                || self.meshing.contains(&key)
+                || self.received.iter().any(|t| t.0.key == key);
+            if self.needed_set.contains(&key) && !busy {
+                self.cache_hits += 1;
+                self.received.push_back((tile, false));
+            }
+        }
+        let Some(cache) = &self.cache else { return };
+        for k in &self.needed {
+            if self.cache_loads >= MAX_LOADS {
+                break;
+            }
+            if self.shown.contains(k) || self.meshing.contains(k) || !self.cache_tried.insert(*k) {
+                continue;
+            }
+            let (cache, tx, generation, key) = (
+                Arc::clone(cache),
+                self.cached_tx.clone(),
+                self.generation,
+                *k,
+            );
+            self.cache_loads += 1;
+            pool.submit(Priority::Background, CancelToken::new(), move |_| {
+                let _ = tx.send((generation, key, cache.load(key)));
+            });
+        }
+    }
+
     /// Meshes received tiles on this thread within [`MESH_BUDGET`].
     fn mesh_inline(&mut self) {
         let start = Instant::now();
         while start.elapsed() < MESH_BUDGET {
-            let Some(tile) = self.received.pop_front() else {
+            let Some((tile, _)) = self.received.pop_front() else {
                 break;
             };
             let colors = &self.colors;
@@ -444,6 +523,49 @@ mod tests {
         let mut shown_other = false;
         far.take_changes(|c| shown_other |= matches!(c, LodChange::Mesh(k, _) if k == other));
         assert!(!shown_other, "work from before the clear is dropped");
+    }
+
+    /// T1-60: tiles from the server are written to the disk cache; a new
+    /// far view with the same cache shows them before any answer, and still
+    /// asks the server (whose copy replaces the cached one).
+    #[test]
+    fn cached_tiles_show_before_the_server_answers() {
+        let dir = std::env::temp_dir().join(format!("far-view-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = || Some(crate::far_cache::FarCache::new(dir.clone(), 9));
+        let pool = JobPool::new(2).expect("pool");
+        let wait = |far: &mut FarView, key: TileKey| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(10), "shown in time");
+                far.update([0.0, 0.0], None, Some(&pool), |_| {});
+                let mut got = false;
+                far.take_changes(|c| got |= matches!(c, LodChange::Mesh(k, _) if k == key));
+                if got {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut first = FarView::new(12);
+        first.set_cache(cache());
+        first.set_distance(64);
+        let mut asked = Vec::new();
+        first.update([0.0, 0.0], None, Some(&pool), |t| asked.extend_from_slice(t));
+        let key = asked[0];
+        first.receive(LodTile::sample(key, |_, _| (70, 1)));
+        wait(&mut first, key);
+        assert_eq!(first.cache_hits, 0);
+
+        let mut again = FarView::new(12);
+        again.set_cache(cache());
+        again.set_distance(64);
+        let mut asked_again = Vec::new();
+        again.update([0.0, 0.0], None, Some(&pool), |t| asked_again.extend_from_slice(t));
+        assert!(asked_again.contains(&key), "the server is still asked");
+        wait(&mut again, key);
+        assert_eq!(again.cache_hits, 1, "shown from the cache, no answer yet");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// T1-43: a shown tile edits changed is asked for again and stays drawn

@@ -905,6 +905,7 @@ dependencies = [
  "world",
  "worldgen",
  "zip",
+ "zstd 0.14.4",
 ]
 
 [[package]]

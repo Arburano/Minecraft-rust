@@ -61,6 +61,10 @@ pub struct SessionConfig {
     /// The player's name in single-player (offline identity; its ID names
     /// the player file of the embedded server).
     pub player_name: String,
+    /// The far-LOD disk cache (T1-60): where server worlds keep theirs (a
+    /// single-player world keeps it in its folder) and the size limit per
+    /// world. `None` (the default, tests and bots): no cache.
+    pub far_cache: Option<(PathBuf, u64)>,
 }
 
 impl SessionConfig {
@@ -77,6 +81,7 @@ impl SessionConfig {
             headless: false,
             runtime: None,
             player_name: "Player".into(),
+            far_cache: None,
         }
     }
 }
@@ -277,6 +282,8 @@ pub struct Session {
     tick_cost: TickCost,
     /// Far LOD height tiles (T1-28).
     far: crate::far::FarView,
+    /// The far-LOD disk cache folder of this world (T1-60), if any.
+    far_cache_root: Option<PathBuf>,
     /// Zoom (T1-33): how many levels finer far tiles ahead are, and the
     /// cone's half angle.
     zoom_levels: u8,
@@ -300,6 +307,7 @@ impl Session {
         let mut session = Self::connect(addr, &name, config)?;
         session.info = info;
         session.embedded = Some((server, dir.to_owned()));
+        session.use_far_cache(dir.join("lod_cache"));
         Ok(session)
     }
 
@@ -499,6 +507,7 @@ impl Session {
             cost: UpdateCost::default(),
             tick_cost: TickCost::default(),
             far: crate::far::FarView::new(radius),
+            far_cache_root: None,
             zoom_levels: 0,
             zoom_half_angle: 0.0,
             digging: crate::digging::Digging::new(),
@@ -846,6 +855,12 @@ impl Session {
                             Editor::new(&self.map)
                         };
                         self.dimension = spawn.dimension;
+                        // (Field by field: `self` is borrowed by the link.)
+                        let dim = self.dimension;
+                        let fp = crate::far_cache::fingerprint(&self.registry);
+                        self.far.set_cache(self.far_cache_root.as_ref().map(|r| {
+                            crate::far_cache::FarCache::new(r.join(format!("dim{dim}")), fp)
+                        }));
                         self.travels += 1;
                         let scale = self
                             .gravity_scales
@@ -1071,6 +1086,41 @@ impl Session {
     #[must_use]
     pub fn pending_uploads(&self) -> (usize, usize) {
         (self.sync.pending(), self.light_pending.len())
+    }
+
+    /// Keeps far-LOD tiles of this world in `root` (T1-60): a dimension per
+    /// folder, pruned to the configured limit on a background thread. Needs
+    /// `SessionConfig::far_cache` and a job pool; otherwise does nothing.
+    /// Single-player worlds use their folder; the app calls this for
+    /// servers with [`server_far_cache`].
+    pub fn use_far_cache(&mut self, root: PathBuf) {
+        let Some((_, limit)) = self.config.far_cache.clone() else {
+            return;
+        };
+        if self.pool.is_none() {
+            return;
+        }
+        let prune_root = root.clone();
+        let _ = std::thread::Builder::new()
+            .name("far cache prune".into())
+            .spawn(move || crate::far_cache::prune(&prune_root, limit));
+        self.far_cache_root = Some(root);
+        self.far.set_cache(self.far_cache_for(self.dimension));
+    }
+
+    fn far_cache_for(&self, dimension: u8) -> Option<crate::far_cache::FarCache> {
+        self.far_cache_root.as_ref().map(|r| {
+            crate::far_cache::FarCache::new(
+                r.join(format!("dim{dimension}")),
+                crate::far_cache::fingerprint(&self.registry),
+            )
+        })
+    }
+
+    /// Far-LOD tiles shown from the disk cache so far.
+    #[must_use]
+    pub fn far_cache_hits(&self) -> u64 {
+        self.far.cache_hits
     }
 
     /// The far view distance in chunks (T1-28; 0 turns it off). Headless
@@ -1870,4 +1920,22 @@ fn light_upload_bytes(l: &SectionLight) -> usize {
         (light::Nibbles::Single(_), light::Nibbles::Single(_)) => 0,
         _ => 4096,
     }
+}
+
+/// Where a server's far-LOD cache lives under the servers folder: one folder
+/// per address (`:` is replaced, so the name is valid on every system).
+#[must_use]
+pub fn server_far_cache(servers: &Path, addr: std::net::SocketAddr) -> PathBuf {
+    let name: String = addr
+        .to_string()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    servers.join(name).join("lod_cache")
 }

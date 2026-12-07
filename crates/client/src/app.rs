@@ -471,6 +471,10 @@ impl App {
         if let Some(name) = &self.settings.offline_name {
             config.player_name = name.clone();
         }
+        config.far_cache = Some((
+            self.opts.data_dir.join("servers"),
+            client::far_cache::DEFAULT_LIMIT_BYTES,
+        ));
         config
     }
 
@@ -524,7 +528,11 @@ impl App {
             return;
         };
         let config = self.session_config();
-        self.start_session(Session::connect(addr, &name, config));
+        let servers = self.opts.data_dir.join("servers");
+        self.start_session(Session::connect(addr, &name, config).map(|mut s| {
+            s.use_far_cache(client::session::server_far_cache(&servers, addr));
+            s
+        }));
     }
 
     fn start_session(&mut self, opened: Result<Session, client::session::SessionError>) {
