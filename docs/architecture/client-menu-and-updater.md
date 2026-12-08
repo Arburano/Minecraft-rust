@@ -168,7 +168,9 @@ release build, the repository ships a launcher script and its own icon:
 
 - `launcher/launch.cmd` (Windows), `launcher/launch.sh` (Linux, macOS): start
   the client in offline mode from a release build of the repository
-  (`cargo build --release -p client`). Extra arguments go to the client.
+  (`cargo build --release -p client`). Extra arguments go to the client; a
+  `--offline-name` of the caller replaces the default one (`Player`), because
+  the client takes that option once.
 - `launcher/voxel-engine-launcher.ico`: the icon of the launcher (16–256 px).
 
 It is not the launcher of ADR-0010: that one is the in-game menu and the
@@ -176,13 +178,16 @@ updater, which ship with a release. These scripts only start a client built
 from a source checkout, in offline mode (development and private tests only,
 `docs/legal.md` rule 7).
 
-A desktop shortcut on Windows is one command:
+A desktop shortcut on Windows is one command. The shortcut must have no
+arguments of its own: the script already passes the offline name, and the
+client refuses the option twice.
 
 ```powershell
 $root = "<repository>"
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Voxel Engine.lnk")
 $lnk.TargetPath = "$root\launcher\launch.cmd"
+$lnk.Arguments = ""
 $lnk.WorkingDirectory = $root
 $lnk.IconLocation = "$root\launcher\voxel-engine-launcher.ico,0"
 $lnk.Save()

@@ -12,4 +12,9 @@ if not exist "target\release\client.exe" (
     exit /b 1
 )
 
-start "Voxel Engine" "target\release\client.exe" --offline-name Player %*
+rem The client takes the offline name once: the default is added only when the
+rem caller does not pass one of its own.
+set "NAME=--offline-name Player"
+echo %* | findstr /C:"--offline-name" >nul && set "NAME="
+
+start "Voxel Engine" "target\release\client.exe" %NAME% %*

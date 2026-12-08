@@ -14,7 +14,9 @@ launcher instead.
   (`cargo build --release -p client`). Extra arguments go to the client. When
   the build is missing, the launcher says so and how to build it instead of
   failing silently. Offline mode is development and private tests only
-  (`docs/legal.md` rule 7), like the `--offline-name` flag itself.
+  (`docs/legal.md` rule 7), like the `--offline-name` flag itself. A
+  `--offline-name` of the caller replaces the default one, because the client
+  takes that option only once.
 - **The icon** (`launcher/voxel-engine-launcher.ico`): a rocket lifting off a
   grass block, drawn in the pixel-art style of the game. Seven sizes in one
   file (16, 24, 32, 48, 64, 128, 256 px).
@@ -40,7 +42,8 @@ by a short script.
   that file as its icon.
 - The desktop shortcut starts the game: the process comes up with the window
   "Voxel Engine (working title)". The script also works when it is started
-  from another directory (it changes to the repository itself).
+  from another directory (it changes to the repository itself), with the
+  default name and with a name of the caller.
 - `launcher/launch.sh` was not run on Windows; it is the same three steps as
   the Windows script (change the directory, check the build, start the
   client).
@@ -62,6 +65,14 @@ involved.
   offsets of the 16-byte directory entries were written relative to the whole
   header instead of relative to the entry, so the file was rejected with
   `ERR_OUT_OF_RANGE`. Fixed by writing each entry into its own buffer.
+- **The launcher did not start the game on the owner's machine.** The desktop
+  shortcut carried the argument `--offline-name Player` and the script passed
+  the same option, so the client refused to start with "the argument
+  '--offline-name <NAME>' cannot be used multiple times" and the window never
+  appeared. The script now adds the default name only when the caller does
+  not pass one, the shortcut has no arguments of its own, and the stale
+  `Minecraft-Rust.lnk` from an older checkout was repointed to the new
+  launcher.
 
 ## Issues encountered
 
