@@ -161,7 +161,7 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **Preview:** `menu_preview` draws `settings-graphics`, `settings-advanced`, `settings-gpu`, `settings-search` and `hud-large` (HUD scale 1.5).
 
 
-## Development launcher (T1-64)
+## Development launcher (T1-65)
 
 For a developer who wants the game on the desktop without waiting for a
 release build, the repository ships a launcher script and its own icon:

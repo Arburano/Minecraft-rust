@@ -1,8 +1,11 @@
-# T1-64. Development launcher with its own icon
+# T1-65. Development launcher with its own icon
 
 - **Status:** done (2026-12-07, laptop; owner: the game on the desktop)
 - **Depends on:** —
 - **Owner:** agent (laptop)
+
+The number was T1-64 at first; the branch `autopilot` took T1-64 for the
+launcher window (ADR-0022), so this task was renumbered to T1-65.
 
 ## Goal
 
@@ -25,8 +28,8 @@ starts a client built from a source checkout, in offline mode.
 - `launcher/voxel-engine-launcher.ico`: the icon of the launcher (16, 24, 32,
   48, 64, 128 and 256 px in one file, classic DIB entries).
 - `docs/architecture/client-menu-and-updater.md`: the section "Development
-  launcher (T1-64)", with the command that creates the desktop shortcut.
-- Task report `task-reports/t1-64-launcher.md`.
+  launcher (T1-65)", with the command that creates the desktop shortcut.
+- Task report `task-reports/t1-65-launcher.md`.
 
 ## Out of scope / follow-up
 

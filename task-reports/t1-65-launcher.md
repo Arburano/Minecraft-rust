@@ -1,4 +1,7 @@
-# T1-64 report: development launcher with its own icon
+# T1-65 report: development launcher with its own icon
+
+The number was T1-64 at first; the branch `autopilot` took T1-64 for the
+launcher window (ADR-0022), so this task was renumbered to T1-65.
 
 ## What was done
 
@@ -21,9 +24,9 @@ launcher instead.
   grass block, drawn in the pixel-art style of the game. Seven sizes in one
   file (16, 24, 32, 48, 64, 128, 256 px).
 - **The documentation** (`docs/architecture/client-menu-and-updater.md`,
-  section "Development launcher (T1-64)"): what the launcher is, that it is not
+  section "Development launcher (T1-65)"): what the launcher is, that it is not
   the launcher of ADR-0010, and the command that creates the desktop shortcut.
-- **Task and report:** `tasks/stage-1/T1-64-launcher.md`, this report, a row in
+- **Task and report:** `tasks/stage-1/T1-65-launcher.md`, this report, a row in
   `tasks/README.md`.
 
 **The icon format.** The first build of the `.ico` stored the sizes as PNG
