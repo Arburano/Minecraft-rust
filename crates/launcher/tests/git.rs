@@ -67,6 +67,8 @@ fn setup(tag: &str) -> (PathBuf, Config, PathBuf) {
         repo: player,
         branch: "main".to_owned(),
         home: root.join("home"),
+        machine: "test".to_owned(),
+        auto_push: false,
     };
     (root, cfg, publisher)
 }
@@ -138,6 +140,8 @@ fn check_fails_clearly_without_a_repository() {
         repo: root.join("nothing"),
         branch: "main".to_owned(),
         home: root.join("home"),
+        machine: "test".to_owned(),
+        auto_push: false,
     };
     let e = launcher::check(&cfg).expect_err("no repo");
     assert!(e.0.contains("not a git repository"), "{e}");
@@ -186,6 +190,8 @@ fn settings_round_trip() {
         repo: root.join("repo"),
         branch: "autopilot".to_owned(),
         home: root.join("home"),
+        machine: "test".to_owned(),
+        auto_push: false,
     };
     cfg.save().expect("save");
     assert_eq!(Config::load_or_default(&cfg.home), cfg);

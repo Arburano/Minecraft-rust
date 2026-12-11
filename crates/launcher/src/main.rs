@@ -1,39 +1,58 @@
 //! The developer launcher window (ADR-0022): Check for updates, Download and
-//! build, Play. See `launcher` (the library) for what each step does.
+//! build, Play; since T1-65 also Run tests and Push reports, with every
+//! action logged. See `launcher` (the library) for what each step does.
 //!
 //! Command line (for scripts and CI; the window is the default):
 //!
 //! ```text
-//! launcher [--repo <dir>] [--branch <name>] [--check | --update | --play]
+//! launcher [--repo <dir>] [--branch <name>] [--check | --update | --play | --test | --push]
 //! ```
 //!
 //! `--check` exits with 0 when nothing is due and 10 when an update or a build
-//! is; `--update` pulls, builds and installs; `--play` starts the game.
+//! is; `--update` pulls, builds and installs; `--play` starts the game;
+//! `--test` runs the workspace tests and files a report (pushed when
+//! automatic pushing is on); `--push` pushes the saved reports and logs.
 
 // Release builds on Windows open no console behind the window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
-use std::process::{Child, ExitCode};
+use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
-use launcher::{Config, Status};
+use launcher::logbook::{Kind, Logbook};
+use launcher::reports::{self, Report};
+use launcher::testrun::{self, TestRun};
+use launcher::{Config, Game, Status};
 
 const REPO_URL: &str = "https://github.com/arburano/Minecraft-rust.git";
 const MAX_LOG: usize = 5_000;
+/// Lines of a failed build or a crashed game in the report's summary (the
+/// whole log is attached next to it, up to [`MAX_ATTACHED`]).
+const TAIL_LINES: usize = 300;
+const MAX_ATTACHED: usize = 4 << 20;
+/// Action logs (one per day) and game logs (one per run) kept on disk.
+const KEEP_LOGS: usize = 10;
 
 enum Msg {
     Log(String),
+    /// A line for the action log as well as the window.
+    Act(Kind, String),
     Checked(launcher::Result<Status>),
     Built(launcher::Result<PathBuf>, bool),
     Cloned(launcher::Result<()>),
+    Tested(launcher::Result<TestRun>),
+    Done,
 }
 
 struct App {
     cfg: Config,
+    book: Logbook,
+    gpus: Vec<String>,
     repo_text: String,
     branch_text: String,
+    machine_text: String,
     status: Option<Status>,
     error: Option<String>,
     missing: Vec<String>,
@@ -41,15 +60,22 @@ struct App {
     busy: Option<&'static str>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-    game: Option<Child>,
+    game: Option<Game>,
+    last_tests: Option<String>,
 }
 
 impl App {
-    fn new(cfg: Config) -> Self {
+    fn new(cfg: Config, gpus: Vec<String>) -> Self {
         let (tx, rx) = channel();
+        let book = Logbook::new(&cfg.home);
+        book.prune(KEEP_LOGS);
+        book.line(Kind::Info, "launcher opened");
         let mut app = Self {
             repo_text: cfg.repo.display().to_string(),
             branch_text: cfg.branch.clone(),
+            machine_text: cfg.machine.clone(),
+            book,
+            gpus,
             cfg,
             status: None,
             error: None,
@@ -59,7 +85,11 @@ impl App {
             tx,
             rx,
             game: None,
+            last_tests: None,
         };
+        for m in app.missing.clone() {
+            app.act(Kind::Error, m);
+        }
         if app.missing.is_empty() && app.cfg.repo.join(".git").exists() {
             app.check();
         }
@@ -69,6 +99,7 @@ impl App {
     fn spawn(&mut self, what: &'static str, job: impl FnOnce(&Sender<Msg>) + Send + 'static) {
         self.busy = Some(what);
         self.error = None;
+        self.book.line(Kind::Action, what);
         let tx = self.tx.clone();
         std::thread::spawn(move || job(&tx));
     }
@@ -86,13 +117,32 @@ impl App {
             return;
         };
         let cfg = self.cfg.clone();
+        let gpus = self.gpus.clone();
         self.spawn("Downloading and building", move |tx| {
+            let mut output = String::new();
             let mut log = |l: String| {
+                output.push_str(&l);
+                output.push('\n');
                 let _ = tx.send(Msg::Log(l));
             };
             let r = launcher::update_and_build(&cfg, &status, &mut log);
+            // The whole output of every build, next to the action log.
+            let file_name = format!(
+                "build-{}.log",
+                launcher::logbook::stamp(launcher::logbook::now())
+            );
+            let saved = launcher::logbook::logs_dir(&cfg.home).join(file_name);
+            if std::fs::write(&saved, &output).is_ok() {
+                let _ = tx.send(Msg::Act(
+                    Kind::Info,
+                    format!("build output saved: {}", saved.display()),
+                ));
+            }
             let changed =
                 r.is_ok() && launcher::launcher_changed(&cfg, &status.local, &status.remote);
+            if let Err(e) = &r {
+                file(tx, &cfg, build_failure(&cfg, &gpus, &e.0, &output));
+            }
             let _ = tx.send(Msg::Built(r, changed));
         });
     }
@@ -108,11 +158,47 @@ impl App {
         });
     }
 
+    fn run_tests(&mut self) {
+        let cfg = self.cfg.clone();
+        let gpus = self.gpus.clone();
+        self.push("Running the tests (the first run builds them: several minutes)...".to_owned());
+        self.spawn("Running tests", move |tx| {
+            let mut log = |l: String| {
+                let _ = tx.send(Msg::Log(l));
+            };
+            match testrun::run(&cfg, &mut log) {
+                Ok((run, raw)) => {
+                    file(tx, &cfg, test_report(&cfg, &gpus, &run, &raw));
+                    let _ = tx.send(Msg::Tested(Ok(run)));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Tested(Err(e)));
+                }
+            }
+        });
+    }
+
+    fn push_reports(&mut self) {
+        let cfg = self.cfg.clone();
+        self.spawn("Pushing reports", move |tx| {
+            let mut log = |l: String| {
+                let _ = tx.send(Msg::Log(l));
+            };
+            let r = reports::push_all(&cfg, &mut log);
+            let _ = tx.send(match r {
+                Ok(m) => Msg::Act(Kind::Ok, m),
+                Err(e) => Msg::Act(Kind::Error, format!("push failed: {e}")),
+            });
+            let _ = tx.send(Msg::Done);
+        });
+    }
+
     fn play(&mut self) {
+        self.book.line(Kind::Action, "play");
         match launcher::play(&self.cfg) {
-            Ok(child) => {
+            Ok(game) => {
                 self.push("The game is starting.".to_owned());
-                self.game = Some(child);
+                self.game = Some(game);
             }
             Err(e) => self.fail(e.0),
         }
@@ -121,12 +207,25 @@ impl App {
     fn apply_settings(&mut self) {
         self.cfg.repo = PathBuf::from(self.repo_text.trim());
         self.cfg.branch = self.branch_text.trim().to_owned();
-        if let Err(e) = self.cfg.save() {
-            self.fail(e.0);
-        }
+        self.cfg.machine = reports::sanitize(&self.machine_text);
+        self.machine_text = self.cfg.machine.clone();
+        self.save();
         self.status = None;
         if self.cfg.repo.join(".git").exists() {
             self.check();
+        }
+    }
+
+    fn save(&mut self) {
+        match self.cfg.save() {
+            Ok(()) => self.book.line(
+                Kind::Info,
+                &format!(
+                    "settings saved: branch {}, machine {}, automatic push {}",
+                    self.cfg.branch, self.cfg.machine, self.cfg.auto_push
+                ),
+            ),
+            Err(e) => self.fail(e.0),
         }
     }
 
@@ -137,8 +236,19 @@ impl App {
         }
     }
 
+    /// A line for the window and the action log.
+    fn act(&mut self, kind: Kind, line: String) {
+        self.book.line(kind, &line);
+        let shown = if kind == Kind::Error {
+            format!("Error: {line}")
+        } else {
+            line
+        };
+        self.push(shown);
+    }
+
     fn fail(&mut self, e: String) {
-        self.push(format!("Error: {e}"));
+        self.act(Kind::Error, e.clone());
         self.error = Some(e);
     }
 
@@ -146,11 +256,13 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Log(l) => self.push(l),
+                Msg::Act(k, l) => self.act(k, l),
+                Msg::Done => self.busy = None,
                 Msg::Checked(r) => {
                     self.busy = None;
                     match r {
                         Ok(s) => {
-                            self.push(summary(&s));
+                            self.act(Kind::Ok, summary(&s));
                             self.status = Some(s);
                         }
                         Err(e) => self.fail(e.0),
@@ -159,10 +271,19 @@ impl App {
                 Msg::Built(r, launcher_changed) => {
                     self.busy = None;
                     match r {
-                        Ok(_) => {
-                            self.push("Done: press Play.".to_owned());
+                        Ok(dir) => {
+                            self.act(
+                                Kind::Ok,
+                                format!(
+                                    "built and installed {}: press Play",
+                                    dir.file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default()
+                                ),
+                            );
                             if launcher_changed {
-                                self.push(
+                                self.act(
+                                    Kind::Info,
                                     "The launcher itself changed: reinstall it with \
                                      `cargo install --path crates/launcher` when it is closed."
                                         .to_owned(),
@@ -170,7 +291,7 @@ impl App {
                             }
                             self.check();
                         }
-                        Err(e) => self.fail(e.0),
+                        Err(e) => self.fail(format!("build failed: {e}")),
                     }
                 }
                 Msg::Cloned(r) => {
@@ -180,18 +301,125 @@ impl App {
                         Err(e) => self.fail(e.0),
                     }
                 }
+                Msg::Tested(r) => {
+                    self.busy = None;
+                    match r {
+                        Ok(run) => {
+                            let kind = if run.ok && run.failed == 0 {
+                                Kind::Ok
+                            } else {
+                                Kind::Error
+                            };
+                            self.last_tests = Some(run.headline());
+                            self.act(kind, format!("tests: {}", run.headline()));
+                        }
+                        Err(e) => self.fail(format!("tests could not run: {e}")),
+                    }
+                }
             }
         }
-        if let Some(g) = &mut self.game
-            && let Ok(Some(code)) = g.try_wait()
+        let exited = self
+            .game
+            .as_mut()
+            .and_then(|g| g.child.try_wait().ok().flatten());
+        if let Some(code) = exited
+            && let Some(game) = self.game.take()
         {
-            self.game = None;
-            self.push(format!("The game exited ({code})."));
+            if code.success() {
+                self.act(Kind::Info, "the game exited normally".to_owned());
+            } else {
+                self.act(Kind::Error, format!("the game crashed or failed ({code})"));
+                let (cfg, gpus) = (self.cfg.clone(), self.gpus.clone());
+                let text = format!("{code}");
+                self.spawn("Reporting the crash", move |tx| {
+                    file(tx, &cfg, crash_report(&cfg, &gpus, &text, &game.log));
+                    let _ = tx.send(Msg::Done);
+                });
+            }
         }
     }
 }
 
-/// A large button: these three are the whole launcher.
+/// Files a report from a worker thread and says what happened.
+fn file(tx: &Sender<Msg>, cfg: &Config, report: Report) {
+    let mut log = |l: String| {
+        let _ = tx.send(Msg::Log(l));
+    };
+    let _ = tx.send(
+        match reports::submit(cfg, &report, cfg.auto_push, &mut log) {
+            Ok(m) => Msg::Act(Kind::Ok, m),
+            Err(e) => Msg::Act(Kind::Error, format!("report: {e}")),
+        },
+    );
+}
+
+fn attach(text: &str) -> String {
+    if text.len() <= MAX_ATTACHED {
+        return text.to_owned();
+    }
+    let mut cut = text.len() - MAX_ATTACHED;
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    format!("[first {cut} bytes cut]\n{}", &text[cut..])
+}
+
+fn test_report(cfg: &Config, gpus: &[String], run: &TestRun, raw: &str) -> Report {
+    Report {
+        kind: "tests".to_owned(),
+        headline: run.headline(),
+        files: vec![
+            (
+                "report.md".to_owned(),
+                format!(
+                    "{}\n{}",
+                    reports::header(cfg, "Test run", gpus),
+                    run.markdown()
+                ),
+            ),
+            ("cargo-test.log".to_owned(), attach(raw)),
+        ],
+    }
+}
+
+fn build_failure(cfg: &Config, gpus: &[String], error: &str, output: &str) -> Report {
+    Report {
+        kind: "build-failed".to_owned(),
+        headline: error.to_owned(),
+        files: vec![
+            (
+                "report.md".to_owned(),
+                format!(
+                    "{}\n**Error:** {error}\n\n## Last {TAIL_LINES} lines\n\n```text\n{}\n```\n\nThe whole output is in `build.log`.\n",
+                    reports::header(cfg, "Build failed", gpus),
+                    reports::tail(output, TAIL_LINES)
+                ),
+            ),
+            ("build.log".to_owned(), attach(output)),
+        ],
+    }
+}
+
+fn crash_report(cfg: &Config, gpus: &[String], code: &str, log: &std::path::Path) -> Report {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    Report {
+        kind: "crash".to_owned(),
+        headline: format!("the game exited with {code}"),
+        files: vec![
+            (
+                "report.md".to_owned(),
+                format!(
+                    "{}\n**Exit:** {code}\n\n## Last {TAIL_LINES} lines of the game's output\n\n```text\n{}\n```\n\nThe whole output is in `game.log`.\n",
+                    reports::header(cfg, "Game crash", gpus),
+                    reports::tail(&text, TAIL_LINES)
+                ),
+            ),
+            ("game.log".to_owned(), attach(&text)),
+        ],
+    }
+}
+
+/// A large button: these are the whole launcher.
 fn big(text: &str) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).size(16.0)).min_size(egui::vec2(120.0, 32.0))
 }
@@ -228,9 +456,24 @@ impl eframe::App for App {
                 ui.label("Branch");
                 ui.add(egui::TextEdit::singleline(&mut self.branch_text).desired_width(160.0));
                 ui.end_row();
+                ui.label("Machine name in reports");
+                ui.add(egui::TextEdit::singleline(&mut self.machine_text).desired_width(160.0));
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut self.cfg.auto_push,
+                        "Push reports automatically (tests, failed builds, crashes)",
+                    )
+                    .changed()
+                {
+                    self.save();
+                }
             });
             let changed = self.repo_text.trim() != self.cfg.repo.display().to_string()
-                || self.branch_text.trim() != self.cfg.branch;
+                || self.branch_text.trim() != self.cfg.branch
+                || self.machine_text.trim() != self.cfg.machine;
             if changed && ui.add_enabled(idle, egui::Button::new("Save")).clicked() {
                 self.apply_settings();
             }
@@ -242,8 +485,8 @@ impl eframe::App for App {
         egui::Panel::bottom("actions").show(ui, |ui| {
             ui.add_space(6.0);
             let has_repo = self.cfg.repo.join(".git").exists();
+            let tools = self.missing.is_empty();
             ui.horizontal(|ui| {
-                let tools = self.missing.is_empty();
                 if !has_repo {
                     if ui
                         .add_enabled(idle && tools, big("Clone the repository"))
@@ -272,11 +515,27 @@ impl eframe::App for App {
                 if ui.add_enabled(can_play, big("Play")).clicked() {
                     self.play();
                 }
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(idle && tools && has_repo, egui::Button::new("Run tests"))
+                    .clicked()
+                {
+                    self.run_tests();
+                }
+                if ui
+                    .add_enabled(idle && has_repo, egui::Button::new("Push reports and logs"))
+                    .clicked()
+                {
+                    self.push_reports();
+                }
                 if let Some(what) = self.busy {
                     ui.spinner();
                     ui.label(what);
                 } else if self.game.is_some() {
                     ui.label("The game is running.");
+                } else if let Some(t) = &self.last_tests {
+                    ui.label(format!("Last tests: {t}"));
                 }
             });
             ui.add_space(6.0);
@@ -340,6 +599,8 @@ struct Args {
     mode: Option<String>,
 }
 
+const USAGE: &str = "usage: launcher [--repo <dir>] [--branch <name>] [--check | --update | --play | --test | --push]";
+
 fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         repo: None,
@@ -351,21 +612,86 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "--repo" => a.repo = it.next().map(PathBuf::from),
             "--branch" => a.branch = it.next(),
-            "--check" | "--update" | "--play" => a.mode = Some(arg),
-            other => {
-                return Err(format!(
-                    "unknown argument {other}\nusage: launcher [--repo <dir>] [--branch <name>] [--check | --update | --play]"
-                ));
-            }
+            "--check" | "--update" | "--play" | "--test" | "--push" => a.mode = Some(arg),
+            other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
     Ok(a)
 }
 
+/// Runs a future to completion on this thread (for wgpu's adapter list in
+/// command-line mode; no async runtime needed).
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
+fn describe(info: &eframe::wgpu::AdapterInfo) -> String {
+    format!(
+        "{} ({:?}, {:?}, driver {} {})",
+        info.name, info.device_type, info.backend, info.driver, info.driver_info
+    )
+    .replace(" )", ")")
+}
+
+/// Every GPU wgpu sees (command-line mode).
+fn list_gpus() -> Vec<String> {
+    let instance = eframe::wgpu::Instance::default();
+    let mut v: Vec<String> = block_on(instance.enumerate_adapters(eframe::wgpu::Backends::all()))
+        .iter()
+        .map(|a| describe(&a.get_info()))
+        .collect();
+    v.dedup();
+    v
+}
+
 fn cli(cfg: &Config, mode: &str) -> ExitCode {
+    let book = Logbook::new(&cfg.home);
+    book.line(Kind::Action, &format!("command line {mode}"));
     let mut log = |l: String| println!("{l}");
     let result = match mode {
-        "--play" => launcher::play(cfg).map(|_| ExitCode::SUCCESS),
+        "--play" => launcher::play(cfg).map(|g| {
+            println!("The game's output goes to {}", g.log.display());
+            ExitCode::SUCCESS
+        }),
+        "--push" => reports::push_all(cfg, &mut log).map(|m| {
+            println!("{m}");
+            ExitCode::SUCCESS
+        }),
+        "--test" => testrun::run(cfg, &mut log).and_then(|(run, raw)| {
+            println!("{}", run.headline());
+            book.line(
+                if run.failed == 0 && run.ok {
+                    Kind::Ok
+                } else {
+                    Kind::Error
+                },
+                &format!("tests: {}", run.headline()),
+            );
+            let report = test_report(cfg, &list_gpus(), &run, &raw);
+            let m = reports::submit(cfg, &report, cfg.auto_push, &mut log)?;
+            println!("{m}");
+            Ok(ExitCode::from(if run.ok && run.failed == 0 {
+                0
+            } else {
+                1
+            }))
+        }),
         _ => launcher::check(cfg).and_then(|s| {
             println!("{}", summary(&s));
             for c in &s.new_commits {
@@ -376,12 +702,26 @@ fn cli(cfg: &Config, mode: &str) -> ExitCode {
                 return Ok(ExitCode::from(if due { 10 } else { 0 }));
             }
             if due {
-                launcher::update_and_build(cfg, &s, &mut log)?;
+                let mut output = String::new();
+                let r = launcher::update_and_build(cfg, &s, &mut |l| {
+                    output.push_str(&l);
+                    output.push('\n');
+                    println!("{l}");
+                });
+                if let Err(e) = &r {
+                    let report = build_failure(cfg, &list_gpus(), &e.0, &output);
+                    match reports::submit(cfg, &report, cfg.auto_push, &mut log) {
+                        Ok(m) => println!("{m}"),
+                        Err(e) => eprintln!("report: {e}"),
+                    }
+                }
+                r?;
             }
             Ok(ExitCode::SUCCESS)
         }),
     };
     result.unwrap_or_else(|e| {
+        book.line(Kind::Error, &e.0);
         eprintln!("error: {e}");
         ExitCode::FAILURE
     })
@@ -409,13 +749,20 @@ fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Voxel engine launcher")
-            .with_inner_size([760.0, 520.0]),
+            .with_inner_size([780.0, 580.0]),
         ..Default::default()
     };
     match eframe::run_native(
         "voxel-engine-launcher",
         options,
-        Box::new(|_cc| Ok(Box::new(App::new(cfg)))),
+        Box::new(|cc| {
+            let gpus = cc
+                .wgpu_render_state
+                .as_ref()
+                .map(|r| vec![describe(&r.adapter.get_info())])
+                .unwrap_or_default();
+            Ok(Box::new(App::new(cfg, gpus)))
+        }),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

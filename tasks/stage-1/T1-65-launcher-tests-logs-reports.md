@@ -1,6 +1,6 @@
 # T1-65. Launcher: run tests, log every action, push reports to the repository
 
-- **Status:** in-progress
+- **Status:** needs-owner (check: press "Run tests" once on the laptop and see the report on the `test-reports` branch)
 - **Depends on:** T1-64 (the launcher)
 - **Owner:** agent (cloud); the first real push from the owner's PC is an owner check
 

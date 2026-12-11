@@ -24,6 +24,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 
+pub mod logbook;
+pub mod reports;
+pub mod testrun;
+
 /// A failed step, as text for the person (it is shown in the log).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
@@ -39,7 +43,7 @@ impl std::error::Error for Error {}
 /// Result of the launcher's steps.
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn err<T>(msg: impl Into<String>) -> Result<T> {
+pub(crate) fn err<T>(msg: impl Into<String>) -> Result<T> {
     Err(Error(msg.into()))
 }
 
@@ -59,6 +63,22 @@ pub struct Config {
     pub branch: String,
     /// The launcher's own folder: `versions/`, `current.txt`, `launcher.toml`.
     pub home: PathBuf,
+    /// The machine's name in pushed reports (`reports/<machine>/…`, T1-65).
+    /// Never the host name: the owner chooses it.
+    #[serde(default = "default_machine")]
+    pub machine: String,
+    /// Push reports after a test run, a benchmark, a failed build and a
+    /// game crash (T1-65).
+    #[serde(default = "yes")]
+    pub auto_push: bool,
+}
+
+fn default_machine() -> String {
+    "laptop".to_owned()
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The game's data folder (the same rule as the client's
@@ -108,6 +128,8 @@ impl Config {
             repo,
             branch,
             home: home.to_path_buf(),
+            machine: default_machine(),
+            auto_push: true,
         }
     }
 
@@ -128,7 +150,7 @@ impl Config {
 
 /// A command with its console window hidden on Windows (the launcher is a
 /// window; `git` and `cargo` would each flash a console).
-fn command(program: &str) -> Command {
+pub(crate) fn command(program: &str) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
     #[cfg(windows)]
@@ -141,7 +163,7 @@ fn command(program: &str) -> Command {
 }
 
 /// Runs `git` in `repo` and returns its trimmed standard output.
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = command("git")
         .arg("-C")
         .arg(repo)
@@ -163,7 +185,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
 
 /// Runs a command, sending every line of its output to `log`; fails on a
 /// non-zero exit.
-fn stream(mut cmd: Command, what: &str, log: &mut dyn FnMut(String)) -> Result<()> {
+pub(crate) fn stream(mut cmd: Command, what: &str, log: &mut dyn FnMut(String)) -> Result<()> {
     let mut child: Child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -491,18 +513,39 @@ fn prune(cfg: &Config, keep: &str, log: &mut dyn FnMut(String)) {
     }
 }
 
-/// Starts the installed game and returns at once.
-pub fn play(cfg: &Config) -> Result<Child> {
+/// A started game: the process and the file its output goes to.
+pub struct Game {
+    /// The game process.
+    pub child: Child,
+    /// `logs/game-<time>.log`: everything the game printed (T1-65).
+    pub log: PathBuf,
+}
+
+/// Starts the installed game and returns at once. Its standard output and
+/// error go to `logs/game-<time>.log`, so a crash can be reported.
+pub fn play(cfg: &Config) -> Result<Game> {
     let Some(id) = installed(cfg) else {
         return err("no version is installed yet: press Download and build");
     };
     let dir = cfg.versions().join(id);
-    // Not `command()`: the game keeps its console on Windows, where it
-    // prints its log.
-    Command::new(dir.join(CLIENT_EXE))
+    let logs = logbook::logs_dir(&cfg.home);
+    std::fs::create_dir_all(&logs)
+        .map_err(|e| Error(format!("cannot create {}: {e}", logs.display())))?;
+    let log = logs.join(format!("game-{}.log", logbook::stamp(logbook::now())));
+    let out = std::fs::File::create(&log)
+        .map_err(|e| Error(format!("cannot write the game log: {e}")))?;
+    let err_out = out
+        .try_clone()
+        .map_err(|e| Error(format!("cannot write the game log: {e}")))?;
+    // The output goes to the file, so no console window is needed.
+    let child = command(&dir.join(CLIENT_EXE).to_string_lossy())
         .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err_out)
         .spawn()
-        .map_err(|e| Error(format!("cannot start the game: {e}")))
+        .map_err(|e| Error(format!("cannot start the game: {e}")))?;
+    Ok(Game { child, log })
 }
 
 /// [`update`], [`build`] and [`install`] in a row: the "Download and build"

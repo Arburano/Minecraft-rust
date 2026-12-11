@@ -33,6 +33,8 @@ Only one session works at a time. `queue.md` is the lock.
 
 ## Working
 
+- **Read the owner's machine reports first.** `git fetch origin test-reports` and read `reports/*/INDEX.md` there (`git show origin/test-reports:reports/<machine>/INDEX.md`). A failed test, a failed build or a crash newer than the last session is the first thing to fix (a new `todo` row at the top of the queue, or the running task's "Next step"). Logs are under `reports/<machine>/logs/`. (T1-65.)
+
 - Follow `AGENTS.md`:
   - read the docs the task needs;
   - create the task file `tasks/stage-N/<id>-<slug>.md` and add its row in `tasks/README.md`;
