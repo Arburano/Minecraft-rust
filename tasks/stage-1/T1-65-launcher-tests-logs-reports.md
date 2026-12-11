@@ -1,6 +1,6 @@
 # T1-65. Launcher: run tests, log every action, push reports to the repository
 
-- **Status:** todo
+- **Status:** in-progress
 - **Depends on:** T1-64 (the launcher)
 - **Owner:** agent (cloud); the first real push from the owner's PC is an owner check
 

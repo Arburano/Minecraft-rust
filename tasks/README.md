@@ -112,7 +112,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-62](stage-1/T1-62-hiz-occlusion-culling.md) | Hierarchical-Z occlusion culling for the far view | T1-61 | agent (cloud autopilot) + laptop | todo |
 | [T1-63](stage-1/T1-63-ssao.md) | Screen-space ambient occlusion, a visual-only setting | — | agent (cloud autopilot) | todo |
 | [T1-64](stage-1/T1-64-developer-launcher.md) | Developer launcher window: check for updates, pull and build, play (ADR-0022 Proposed) | — | agent (cloud) | done |
-| [T1-65](stage-1/T1-65-launcher-tests-logs-reports.md) | Launcher: run tests, log every action, push reports and logs to the `test-reports` branch | T1-64 | agent (cloud) | todo |
+| [T1-65](stage-1/T1-65-launcher-tests-logs-reports.md) | Launcher: run tests, log every action, push reports and logs to the `test-reports` branch | T1-64 | agent (cloud) | in-progress |
 | [T1-66](stage-1/T1-66-game-test-mode.md) | Test mode: automatic flight benchmark in the real game (scenarios, speed, FPS chart, screenshots, report) | T1-65 | agent (cloud) | todo |
 
 ### Stage 1: order and parallel work
