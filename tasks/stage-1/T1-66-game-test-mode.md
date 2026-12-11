@@ -1,6 +1,6 @@
 # T1-66. Test mode: an automatic flight benchmark in the real game
 
-- **Status:** todo
+- **Status:** in-progress
 - **Depends on:** T1-65 (reports are pushed by the launcher); builds on the T1-15 / T1-25 bench route (`client --bench-route`)
 - **Owner:** agent (cloud); the runs on the laptop are the owner's checks
 
