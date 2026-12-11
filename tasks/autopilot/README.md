@@ -22,7 +22,7 @@ Only one session works at a time. `queue.md` is the lock.
 
 1. If a row has status `in-progress` and its "Updated (UTC)" is **less than 75 minutes ago**, another session is running. Stop and change nothing.
 2. If a row is `in-progress` but older than 75 minutes, its session died or ran out of time. Take it over: read its "Next step" and its commits, and continue.
-3. Otherwise take the first `todo` row, top to bottom, whose "Depends on" rows are all `done`.
+3. Otherwise take the first `todo` row, top to bottom, whose "Depends on" rows are all **met**. A dependency is met when it is `done`, or `needs-owner` with only an owner *check* left (a look, a feel review, laptop numbers): its code is in, so work can build on it. A dependency is **not** met while it waits for an owner *decision* (an ADR that is Proposed, an open question, a design choice named in its "Next step"). (Owner request 2026-12-11, audit: before this rule, look checks blocked T1-44, T1-45 and T1-61 for days.)
 4. **Claim before any other work.** In the row, set:
    - Status: `in-progress`;
    - Session: the session link;
@@ -76,5 +76,8 @@ A new ADR goes in as "Proposed"; mark the task `needs-owner` until the owner acc
 ## Statuses
 
 `todo` · `in-progress` · `needs-owner` · `done` · `dropped` (only by the owner)
+
+- `needs-owner` means the session's part is done and the owner is left: a check (look, feel, laptop numbers) or a decision. "Next step" says which. `tasks/README.md` uses the same word, with the owner's part in brackets; it does not say `done` until the owner's part is done too.
+- Owner checks that produce numbers or screenshots go through the launcher's test mode once it exists (T1-65, T1-66): the owner runs it, the launcher pushes the report to the `test-reports` branch, and the next session reads it and closes the row.
 
 Only the owner adds, reorders or drops rows. A session may add rows only at the end, as follow-ups it found, with status `todo` and its own id under "Notes for the owner".

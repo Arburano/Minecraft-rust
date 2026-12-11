@@ -1,6 +1,6 @@
 # T1-59. Voxel LOD sections and mips (hierarchical voxelization)
 
-- **Status:** needs-owner (part 1 done 2026-12-07: [ADR-0023](../../docs/adr/0023-voxel-lod-levels.md) Proposed, open question 27; the owner accepts it before part 2)
+- **Status:** todo (part 2; part 1 done 2026-12-07; [ADR-0023](../../docs/adr/0023-voxel-lod-levels.md) accepted by the owner 2026-12-11, open question 27 answered: generate the rings ahead, serve every player from memory)
 - **Depends on:** T1-43
 - **Owner:** agent (cloud autopilot) + owner decision
 
@@ -53,3 +53,7 @@ Owner request (2026-12-07), from the [Voxy review](../../docs/research/voxy-revi
 - `lod::voxel`: the mip rule (reference), `remip_at` for edits, 10 tests.
 - `lod` example `voxel_lod_size`: the numbers in the ADR.
 - Report: `task-reports/t1-59-voxel-lod-and-mips.md`.
+
+## Owner decision (2026-12-11)
+
+ADR-0023 accepted. Open question 27: **generate ahead**. The server first generates the columns of the voxel LOD rings in the background (below play priority), builds the pyramid, and serves every player from the encoded sections it keeps in memory (ADR-0023 decision 6). Part 2 implements this.

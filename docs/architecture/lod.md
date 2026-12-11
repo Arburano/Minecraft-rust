@@ -1,6 +1,6 @@
 # LOD
 
-Crate: `lod`. ADR: 0011 (light on the client, LOD from the server), 0023 (voxel LOD levels, Proposed).
+Crate: `lod`. ADR: 0011 (light on the client, LOD from the server), 0023 (voxel LOD levels).
 
 ## Model
 
@@ -97,9 +97,9 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 - **Colors.** Linear-light, alpha-weighted averages (a cut-out leaves texture is the leaves' color, not darkened by its holes), with separate side colors for walls: a grass block's walls are its side texture, not its green top.
 - **Not yet:** sampling the block textures in the LOD shader (their mip chain is the multi-level form of each texture; the GPU would pick the level by distance). Per-sample colors are enough at 4+ blocks per sample, and this needs the texture array bound to the far pass and a check on a real GPU.
 
-### Voxel LOD sections (T1-59, design; ADR-0023 Proposed)
+### Voxel LOD sections (T1-59, design; ADR-0023 accepted 2026-12-11)
 
-The voxel rings of "Model" above, planned in detail for the owner's request of 2026-12-07 (3D shapes far away, [Voxy review](../research/voxy-review-2026-12-07.md)). Waits for ADR-0023; nothing is wired into the server or client yet.
+The voxel rings of "Model" above, planned in detail for the owner's request of 2026-12-07 (3D shapes far away, [Voxy review](../research/voxy-review-2026-12-07.md)). ADR-0023 accepted by the owner on 2026-12-11; part 2 wires it into the server and client.
 
 - **Sections.** Level *n* (1–4) is a 16³ palette `Section` of 2ⁿ-block voxels. Level 1 is built from the 8 world sections under it, level *n* from the 8 level-*n − 1* sections under it (`lod::voxel::mip`, a reference implementation).
 - **Mip rule** (`MipRule::PROPOSED`). Classes come from the registry: air, blended (water), cut-out (leaves, glass), opaque.
@@ -113,7 +113,7 @@ The voxel rings of "Model" above, planned in detail for the owner's request of 2
 - **Coverage and hand-over.**
   - Only generated columns are voxelized. A section is served when all its columns exist.
   - Level *n* rings follow the tile rule (2ⁿ⁻¹·D0 … 2ⁿ·D0). Tiles draw beyond level 4 and wherever voxel sections are missing, with one owner per 256 × 256 square.
-  - Generating ahead for LOD is open question 27.
+  - The server generates the rings ahead, in the background, and serves every player from the encoded sections kept in memory (owner, 2026-12-11, open question 27).
 - **Measured** (`lod` example `voxel_lod_size`, 1,024 columns, seed 7, cloud VM 4 vCPU, release; VM numbers, one run per build, two for `classic`'s timings):
   - Levels 1–4 take **17.5 %** of the columns' palette memory: 1.81–1.90 MiB per 1,000 columns. Compressed with zstd they take 0.39–0.43 MiB per 1,000 columns (26–28 %, each section compressed alone), 219–336 bytes per section.
   - Reference mip step: 0.08–0.38 ms per section.

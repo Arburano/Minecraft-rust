@@ -1,6 +1,6 @@
 # 0023. Voxel LOD levels 1–4 built by the server from real columns
 
-Status: Proposed (2026-12-07, T1-59 part 1; the owner accepts or rejects it before part 2)
+Status: Accepted (owner, 2026-12-11), with open question 27 answered: the server generates the world for the voxel LOD rings first and serves every player from memory (decision 6).
 
 ## Context
 
@@ -54,10 +54,8 @@ Status: Proposed (2026-12-07, T1-59 part 1; the owner accepts or rejects it befo
    - The server builds voxel sections only from **generated** columns. A section is served only when all columns under it are generated: 2 × 2 columns at level 1, 16 × 16 at level 4.
    - Around the player, level *n* covers from 2ⁿ⁻¹·D0 to 2ⁿ·D0 (D0: the full-data distance), which is the same ring rule as the tiles. Height tiles draw beyond level 4 and wherever a voxel section is missing.
    - **One owner per area:** within a tile-level-2 square (256 × 256 blocks, the footprint of a level-4 section), the client draws voxel sections when it has the ones the rings ask for, and tiles otherwise. This needs no double drawing and no gap.
-   - **Whether the server should generate columns ahead** (only for LOD) is the owner's choice: [open question 27](../open-questions.md).
-     - With D0 = 12 chunks, level 4 reaches 192 chunks.
-     - Generating that disk around a player is about 116,000 columns: about 11–23 s of 4 threads at the measured speed, plus about 180 MB of columns on disk.
-     - Until the owner answers, nothing is generated ahead: voxel LOD shows where players have been, as in Voxy, and tiles show the rest.
+   - **Generated ahead, served from memory** (owner, 2026-12-11, [open question 27](../open-questions.md)). The server generates the columns of the voxel LOD rings in the background, at a priority below every column a player needs for play. With D0 = 12 chunks, level 4 reaches 192 chunks: about 116,000 columns around a spawn, about 11–23 s of 4 threads at the measured speed and about 180 MB of columns on disk. It builds the pyramid as columns arrive, and keeps the **encoded** sections (zstd, about 0.4 MiB per 1,000 columns, about 50 MiB for that disk) in memory. Every player is served from that shared copy; the columns themselves go to disk and are not kept loaded. Players far apart extend the generated area around each of them; the server's memory limit for the encoded pyramid is a setting (default 256 MiB, least recently requested sections dropped and reloaded from `lod_voxels/`).
+   - While a ring is not generated yet, height tiles draw there (the rule above), so the far view is never empty.
 7. **Server memory and disk.**
    - The pyramid is kept in memory for loaded regions and saved next to the world (`lod_voxels/`, one file per level-4 section).
    - Expected size: about **+18 % of the column memory**, 1.8–1.9 MiB per 1,000 columns, and about **0.4 MiB zstd per 1,000 columns on disk**.

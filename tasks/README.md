@@ -4,9 +4,9 @@ The backlog is split by stage of the roadmap ([docs/process/roadmap.md](../docs/
 
 ## How to work with tasks
 
-1. Take a task with status `todo` whose dependencies are all `done`.
+1. Take a task with status `todo` whose dependencies are all met: `done`, or `needs-owner` with only an owner check left (not an owner decision; `tasks/autopilot/README.md`, "Claiming a task").
 2. Change the status to `in-progress` in the task file and in the table below, in the same PR as the code (or in a separate first commit on the branch).
-3. A task is closed when all acceptance criteria are checked and CI is green. Status → `done`; the file links to the PR.
+3. A task is closed when all acceptance criteria are checked and CI is green. Status → `done`; the file links to the PR. When only the owner's check or decision is left, the status is `needs-owner (<what is left>)`.
 4. Found new work? Add a file `T<stage>-<NN>-<slug>.md` using the same template; do not expand someone else's task.
 5. If a task contradicts a specification or ADR, stop and record the question in [docs/open-questions.md](../docs/open-questions.md); do not resolve it silently.
 
@@ -73,8 +73,8 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-17](stage-1/T1-17-worldgen-modes.md) | World generation modes: normal and extended (Tectonic as reference) | T1-03, T1-13 | agent + owner review | in-progress (parts 1 and 2 done: engines, `climate`, rivers, tunnels, frayed borders, build choice; owner: look review) |
 | [T1-18](stage-1/T1-18-gameplay-slots.md) | Gameplay slots: replaceable movement profile and generator (ADR-0013) | T1-12, T1-13 | agent (cloud) | done (owner: feel review of `classic_agile`) |
 | [T1-19](stage-1/T1-19-resource-and-shader-packs.md) | Resource, texture and shader packs (ADR-0014) | T1-11, T1-13 | agent (cloud) + laptop | done (owner checked on the laptop 2026-12-05) |
-| [T1-15](stage-1/T1-15-stage-1-exit-harness.md) | Stage 1 exit measurement | T1-01 … T1-14 | agent + owner's laptop | in-progress (laptop runs done 2026-11-27; owner: exit decision) |
-| [T1-20](stage-1/T1-20-stage-1-exit-review.md) | Stage 1 exit review and stage 2 backlog | T1-15 | agent + owner | in-progress (review written; owner: exit decision) |
+| [T1-15](stage-1/T1-15-stage-1-exit-harness.md) | Stage 1 exit measurement | T1-01 … T1-14 | agent + owner's laptop | needs-owner (laptop runs done 2026-11-27; owner: exit decision) |
+| [T1-20](stage-1/T1-20-stage-1-exit-review.md) | Stage 1 exit review and stage 2 backlog | T1-15 | agent + owner | needs-owner (review written; owner: exit decision) |
 | [T1-21](stage-1/T1-21-render-reference-scene.md) | Render reference scene and screenshot tests | T1-11, T1-19 | agent (cloud) + laptop | done (owner checked on the laptop 2026-12-05) |
 | [T1-22](stage-1/T1-22-render-graph-hook-v2.md) | Programmable render graph and shader-pack hook version 2 (ADR-0015) | ADR-0015 (accepted 2026-11-27), T1-19, T1-21 | agent (cloud) + laptop | in-progress (part 1 done; part 2: shadows, translucent, TAA, timestamps) |
 | [T1-23](stage-1/T1-23-mesher-trait-and-render-buckets.md) | Mesher trait and render buckets (ADR-0016) | ADR-0016 (accepted 2026-11-27), T1-11 | agent (cloud) | done (owner checked on the laptop 2026-12-05) |
@@ -82,7 +82,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-25](stage-1/T1-25-frame-spike-attribution.md) | Frame spike attribution and fix | T1-15 | agent (cloud) + laptop | done |
 | [T1-26](stage-1/T1-26-single-engine-spikes.md) | Single engine spikes left after T1-25 | T1-25 | agent (cloud) + laptop | done (owner checked on the laptop 2026-12-05) |
 | [T1-27](stage-1/T1-27-build-presentation-and-merged-data.md) | Build presentation and merged data lists (VoxelCore review) | T1-24, T1-17; part 2: open question 23 | agent (cloud) | done |
-| [T1-28](stage-1/T1-28-far-lod-256.md) | Far LOD to 256 chunks (height tiles) | T1-11, T2-02, T1-17 | agent (cloud) + laptop | in-progress |
+| [T1-28](stage-1/T1-28-far-lod-256.md) | Far LOD to 256 chunks (height tiles) | T1-11, T2-02, T1-17 | agent (cloud) + laptop | needs-owner (cloud part done; owner check left) |
 | [T1-29](stage-1/T1-29-pause-menu-and-render-distance-slider.md) | Pause menu and render distance slider | T1-13, T1-28 | agent (cloud) | done |
 | [T1-30](stage-1/T1-30-live-render-distance-and-settings-screen.md) | Live render distance and the new settings screen | T1-29, T1-28 | agent (cloud) | done |
 | [T1-31](stage-1/T1-31-far-view-1024-and-loading.md) | Far view to 1024 chunks, LOD under shader packs, frame cap, faster initial light | T1-30, T1-28, T1-16 | agent (cloud) | done |
@@ -95,10 +95,10 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-39](stage-1/T1-39-lod-depth-under-terrain.md) | LOD drawn over by ready terrain behind it: hand the LOD depth over to the terrain pass | T1-32 | agent (cloud autopilot) + laptop | needs-owner |
 | [T1-40](stage-1/T1-40-menu-localization.md) | Menu localization: string tables in `core`, English and Ukrainian, language setting | — | agent (cloud autopilot) + laptop | needs-owner |
 | [T1-41](stage-1/T1-41-translucent-pass.md) | T1-22 part 2b: translucent pass, setup hooks, GPU timestamps | T1-22 | agent (cloud autopilot) + laptop | needs-owner |
-| [T1-47](stage-1/T1-47-terrain-from-high-above.md) | Terrain disappears when flying high | T1-39 | agent (cloud) | done (owner: look check) |
-| [T1-49](stage-1/T1-49-hud.md) | HUD: hotbar with block icons, block names, debug screen, F1 | T1-38, T1-40 | agent (cloud) | done (owner: look check) |
-| [T1-36](stage-1/T1-36-smooth-light-and-ao.md) | Smooth light and ambient occlusion in the fragment shader | T1-35 | agent (cloud) | done (owner: look and GPU cost) |
-| [T1-48](stage-1/T1-48-graphics-settings.md) | Graphics settings for weak PCs: presets, simple and advanced pages, search, HUD scale | T1-36, T1-49 | agent (cloud) | done (owner: look check) |
+| [T1-47](stage-1/T1-47-terrain-from-high-above.md) | Terrain disappears when flying high | T1-39 | agent (cloud) | needs-owner (owner: look check) |
+| [T1-49](stage-1/T1-49-hud.md) | HUD: hotbar with block icons, block names, debug screen, F1 | T1-38, T1-40 | agent (cloud) | needs-owner (owner: look check) |
+| [T1-36](stage-1/T1-36-smooth-light-and-ao.md) | Smooth light and ambient occlusion in the fragment shader | T1-35 | agent (cloud) | needs-owner (owner: look and GPU cost) |
+| [T1-48](stage-1/T1-48-graphics-settings.md) | Graphics settings for weak PCs: presets, simple and advanced pages, search, HUD scale | T1-36, T1-49 | agent (cloud) | needs-owner (owner: look check) |
 | [T1-50](stage-1/T1-50-graphics-follow-ups.md) | Graphics follow-ups: GPU upload budget, translucent water switch, texture filtering | T1-48 | agent (cloud autopilot) | done (owner: laptop checks) |
 | [T1-52](stage-1/T1-52-measurements.md) | Measurements: frame cost per graphics option; faster world-map `get_block` / `set_block` | T1-50 | agent (cloud autopilot) + laptop | needs-owner (laptop run of the option table) |
 | [T1-46](stage-1/T1-46-biome-tints.md) | Biome tints for grass and leaves: biome index per column, tint atlas, shader | T1-38 | agent (cloud autopilot) + laptop | needs-owner (laptop look check) |
@@ -106,12 +106,14 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-53](stage-1/T1-53-shadows-switch-for-packs.md) | Shadows and anti-aliasing switches for shader packs | T1-48 | agent (cloud autopilot) | todo (ADR-0021 accepted) |
 | [T1-57](stage-1/T1-57-crlf-shader-composition.md) | Shader composition must not depend on the checkout's line endings (Windows: the pack fails to load) | — | agent (laptop) | done |
 | [T1-58](stage-1/T1-58-inventory-and-game-modes.md) | Inventory, items (blocks), survival and creative game modes, F4 switcher | T1-38, T1-49, T2-08 | agent (cloud) | done (owner: look and feel check) |
-| [T1-59](stage-1/T1-59-voxel-lod-and-mips.md) | Voxel LOD sections and mips: real 3D far shapes, server pyramid L1–L4 (ADR first) | T1-43 | agent (cloud autopilot) + owner decision | needs-owner (part 1 done: ADR-0023 Proposed, open question 27) |
+| [T1-59](stage-1/T1-59-voxel-lod-and-mips.md) | Voxel LOD sections and mips: real 3D far shapes, server pyramid L1–L4 (ADR first) | T1-43 | agent (cloud autopilot) + owner decision | todo (part 2; ADR-0023 accepted 2026-12-11) |
 | [T1-60](stage-1/T1-60-async-lod-geometry-and-buffer-arena.md) | Async far geometry: one GPU buffer arena, meshing on workers, never a hole, client disk cache | — | agent (cloud autopilot) | needs-owner (cloud part done; owner: frame-time check while flying) |
 | [T1-61](stage-1/T1-61-gpu-driven-far-rendering.md) | GPU-driven far rendering: screen-space-error hierarchy, compute traversal, indirect draws | T1-60 | agent (cloud autopilot) + laptop | todo |
 | [T1-62](stage-1/T1-62-hiz-occlusion-culling.md) | Hierarchical-Z occlusion culling for the far view | T1-61 | agent (cloud autopilot) + laptop | todo |
 | [T1-63](stage-1/T1-63-ssao.md) | Screen-space ambient occlusion, a visual-only setting | — | agent (cloud autopilot) | todo |
 | [T1-64](stage-1/T1-64-developer-launcher.md) | Developer launcher window: check for updates, pull and build, play (ADR-0022 Proposed) | — | agent (cloud) | done |
+| [T1-65](stage-1/T1-65-launcher-tests-logs-reports.md) | Launcher: run tests, log every action, push reports and logs to the `test-reports` branch | T1-64 | agent (cloud) | todo |
+| [T1-66](stage-1/T1-66-game-test-mode.md) | Test mode: automatic flight benchmark in the real game (scenarios, speed, FPS chart, screenshots, report) | T1-65 | agent (cloud) | todo |
 
 ### Stage 1: order and parallel work
 
@@ -143,13 +145,13 @@ The owner decided on 2026-11-23 to start stage 2 while the T1-15 laptop runs are
 | Task | Name | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
 | [T2-01](stage-2/T2-01-protocol-messages.md) | Protocol crate: messages, versioning, handshake | T0-11, T1-08 | agent (cloud) | done |
-| [T2-02](stage-2/T2-02-dedicated-server-world.md) | Dedicated server: world, join, chunk streaming | T2-01, T1-02, T1-03 | agent (cloud) | in-progress (cloud part done; owner: LAN login time) |
-| [T2-03](stage-2/T2-03-movement-prediction-replication.md) | Player movement: prediction, reconciliation, entity replication | T2-02, T1-12 | agent + owner's feel review | in-progress (cloud part done; owner: feel review) |
+| [T2-02](stage-2/T2-02-dedicated-server-world.md) | Dedicated server: world, join, chunk streaming | T2-01, T1-02, T1-03 | agent (cloud) | needs-owner (cloud part done; owner: LAN login time) |
+| [T2-03](stage-2/T2-03-movement-prediction-replication.md) | Player movement: prediction, reconciliation, entity replication | T2-02, T1-12 | agent + owner's feel review | needs-owner (cloud part done; owner: feel review) |
 | [T2-04](stage-2/T2-04-network-block-edits.md) | Block edits over the network | T2-02, T2-03 | agent (cloud) | done |
 | [T2-05](stage-2/T2-05-headless-bots.md) | Headless bot clients and the load harness | T2-03, T2-04 | agent (cloud) | done |
-| [T2-06](stage-2/T2-06-server-regions.md) | Regional multithreading on the real server | T2-02, T0-09 | agent (cloud) | in-progress (cloud part done; owner: laptop run) |
+| [T2-06](stage-2/T2-06-server-regions.md) | Regional multithreading on the real server | T2-02, T0-09 | agent (cloud) | needs-owner (cloud part done; owner: laptop run) |
 | [T2-07](stage-2/T2-07-entity-sim-lod-pathfinding.md) | Entity simulation LOD and asynchronous pathfinding | T2-06 | agent (cloud) | done |
-| [T2-08](stage-2/T2-08-multiplayer-menu-and-embedded-server.md) | Multiplayer menu and single-player on an embedded server | T2-02, T2-04 | agent + owner's playtest | in-progress (cloud part done; owner: T1-15 route, LAN game) |
+| [T2-08](stage-2/T2-08-multiplayer-menu-and-embedded-server.md) | Multiplayer menu and single-player on an embedded server | T2-02, T2-04 | agent + owner's playtest | needs-owner (cloud part done; owner: T1-15 route, LAN game) |
 | [T2-10](stage-2/T2-10-server-overload-protection.md) | Server overload protection: generation backpressure and entity limits | T2-02, T2-03 | agent (cloud) | done |
 | [T2-11](stage-2/T2-11-client-without-server.md) | The client without the server's code (`netcode` crate, `singleplayer` feature) | T2-08 | agent (cloud) | done |
 | [T2-09](stage-2/T2-09-stage-2-exit-measurement.md) | Stage 2 exit measurement | T2-01 … T2-08, T2-10 | agent + owner's machine | todo |
@@ -179,7 +181,7 @@ Engine work behind [ADR-0018](../docs/adr/0018-engine-capabilities-per-build.md)
 | [T4-04](stage-4/T4-04-grid-assembly-and-api.md) | Grid assembly, disassembly, splitting and the grids mod API | T4-03 (WIT part: stage 3 mod API) | agent (cloud) | todo |
 | [T4-05](stage-4/T4-05-riding-grids-and-network.md) | Riding grids and grid replication | T4-03, T2-03, T2-07 | agent (cloud) + owner feel review | todo |
 | [T4-06](stage-4/T4-06-grid-rendering.md) | Grid rendering | T4-03, T1-22 | agent (cloud) + laptop | todo |
-| [T4-07](stage-4/T4-07-space.md) | Space and planets | T4-02, T4-03 | agent (cloud) | done |
+| [T4-07](stage-4/T4-07-space.md) | Space and planets | T4-02, T4-03 | agent (cloud) | needs-owner (cloud part done; owner check left) |
 | [T4-08](stage-4/T4-08-zones.md) | Zones | T4-01 | agent (cloud) | done |
 | [T4-09](stage-4/T4-09-instances.md) | Instances | T4-02, T4-08 | agent (cloud) | todo |
 | [T4-10](stage-4/T4-10-progression.md) | Progression | T4-01, stage 3 mod API | agent (cloud) | todo |

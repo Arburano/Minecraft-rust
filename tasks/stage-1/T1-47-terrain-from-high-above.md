@@ -1,6 +1,6 @@
 # T1-47. Terrain disappears when flying high
 
-- **Status:** done (2026-12-05, cloud; owner: look check on the laptop)
+- **Status:** needs-owner (2026-12-05, cloud; owner: look check on the laptop)
 - **Depends on:** T1-39
 - **Owner:** agent (cloud)
 

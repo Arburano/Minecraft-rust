@@ -1,6 +1,6 @@
 # T1-28. Far LOD to 256 chunks
 
-- **Status:** in-progress (part 1 done 2026-12-01 in the cloud: tiles, protocol v7, server service, client rings and renderer; owner: laptop look and numbers)
+- **Status:** needs-owner (part 1 done 2026-12-01 in the cloud: tiles, protocol v7, server service, client rings and renderer; owner: laptop look and numbers)
 - **Depends on:** T1-11, T2-02, T1-17 (owner request 2026-12-01: "add loading in LODs up to 256 chunks")
 - **Owner:** agent (cloud) + owner's laptop
 

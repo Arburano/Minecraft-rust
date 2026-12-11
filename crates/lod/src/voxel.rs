@@ -1,4 +1,4 @@
-//! Voxel LOD sections: the mip rule (T1-59 part 1, ADR-0023 Proposed,
+//! Voxel LOD sections: the mip rule (T1-59, ADR-0023,
 //! `docs/architecture/lod.md`, "Voxel LOD sections").
 //!
 //! A level-*n* voxel section is 16³ voxels of 2ⁿ blocks each. Level 1 is

@@ -2,7 +2,7 @@
 //! height tiles in rings around the viewer, their samples and their meshes.
 //! Pure functions: the server samples tiles from its generator, the client
 //! chooses which tiles it needs and meshes them. [`voxel`] holds the mip
-//! rule of the proposed 3D voxel levels (T1-59, ADR-0023 Proposed).
+//! rule of the 3D voxel levels (T1-59, ADR-0023).
 
 pub mod tiles;
 pub mod voxel;
