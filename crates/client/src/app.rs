@@ -46,10 +46,9 @@ pub struct Options {
     pub screenshot: Option<(PathBuf, u32)>,
     /// Ignore resource and shader packs (a pack broke the game).
     pub safe_mode: bool,
-    /// Run the stage 1 exit route for this many seconds, then exit (T1-15).
-    pub bench: Option<u32>,
-    /// The bench route (T1-25: `walk` at 12 chunks, `fly` at 16).
-    pub bench_route: crate::bench::Route,
+    /// Run this test-mode scenario, write its report, then exit (T1-66;
+    /// the stage 1 exit route of T1-15 is one).
+    pub test: Option<client::scenario::Scenario>,
     /// Present without vsync (measurements).
     pub no_vsync: bool,
     /// Prefer the GPU whose name contains this text, for this run only.
@@ -275,6 +274,11 @@ impl App {
         if let Some(g) = &opts.gpu {
             settings.gpu.adapter_name = Some(g.clone());
         }
+        // A test run's settings apply before the GPU starts (vsync) and are
+        // never saved (`save_settings`).
+        if let Some(t) = &opts.test {
+            t.settings.apply(&mut settings);
+        }
         let mut menu = Menu::new(opts.data_dir.join("worlds"), &settings);
         menu.set_build(opts.mods.presentation());
         menu.set_builds(
@@ -366,6 +370,9 @@ impl App {
     }
 
     fn save_settings(&mut self) {
+        if self.opts.test.is_some() {
+            return;
+        }
         let _ = std::fs::create_dir_all(&self.opts.data_dir);
         if let Err(e) = self
             .settings
@@ -695,9 +702,15 @@ impl App {
     fn finish_bench(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(b) = self.bench.take() {
             let profile = format!(
-                "{:?} ({} chunks)",
+                "{:?} ({} chunks), far view {}, smooth lighting {}, ambient occlusion {}",
                 self.settings.quality,
-                self.settings.render().render_distance
+                self.settings.render().render_distance,
+                match self.settings.far_view {
+                    0 => "off".to_owned(),
+                    f => format!("{f} chunks"),
+                },
+                self.settings.render().smooth_light,
+                self.settings.render().ambient_occlusion,
             );
             let gpu = format!(
                 "{}, {}",
@@ -708,7 +721,7 @@ impl App {
                     "vsync"
                 }
             );
-            match b.finish(&self.opts.data_dir.join("bench"), &gpu, &profile) {
+            match b.finish(&gpu, &profile) {
                 Ok((path, summary)) => println!("{summary}saved {}", path.display()),
                 Err(e) => eprintln!("bench: {e}"),
             }
@@ -1341,6 +1354,11 @@ impl App {
         let readback = shot
             .as_ref()
             .map(|_| copy_frame(gpu, &mut encoder, &frame.texture));
+        let bench_shot = self
+            .bench
+            .as_mut()
+            .and_then(crate::bench::Bench::take_shot)
+            .map(|p| (p, copy_frame(gpu, &mut encoder, &frame.texture)));
         self.cost.encode = encode_start.elapsed();
         let submit_start = Instant::now();
         gpu.queue
@@ -1352,6 +1370,9 @@ impl App {
         if let (Some(path), Some(buf)) = (shot, readback) {
             save_frame(gpu, &buf, &path);
             event_loop.exit();
+        }
+        if let Some((path, buf)) = bench_shot {
+            save_frame(gpu, &buf, &path);
         }
         let present_start = Instant::now();
         window.pre_present_notify();
@@ -1852,6 +1873,17 @@ fn save_frame(gpu: &Gpu, buf: &wgpu::Buffer, path: &std::path::Path) {
         gpu.config.format,
         wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
     );
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    {
+        let written = save_png(&data, w, h, row, bgra, path);
+        match written {
+            Ok(()) => println!("screenshot: {}", path.display()),
+            Err(e) => eprintln!("screenshot: {e}"),
+        }
+        return;
+    }
     let out_row = (w * 3).div_ceil(4) * 4;
     let mut bmp = Vec::with_capacity((54 + out_row * h) as usize);
     bmp.extend_from_slice(b"BM");
@@ -1881,6 +1913,36 @@ fn save_frame(gpu: &Gpu, buf: &wgpu::Buffer, path: &std::path::Path) {
         Ok(()) => println!("screenshot: {}", path.display()),
         Err(e) => eprintln!("screenshot: {e}"),
     }
+}
+
+/// Writes a copied frame (rows of `row` bytes, RGBA or BGRA) as an RGB PNG.
+fn save_png(
+    data: &[u8],
+    w: u32,
+    h: u32,
+    row: u32,
+    bgra: bool,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * row + x * 4) as usize;
+            let px = data.get(i..i + 3).ok_or("short frame")?;
+            if bgra {
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            } else {
+                rgb.extend_from_slice(px);
+            }
+        }
+    }
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut wr| wr.write_image_data(&rgb))
+        .map_err(|e| e.to_string())
 }
 
 impl ApplicationHandler for App {
@@ -1917,20 +1979,28 @@ impl ApplicationHandler for App {
         ));
         self.window = Some(window);
         self.apply_display();
-        if let Some(seconds) = self.opts.bench {
+        if let Some(scenario) = self.opts.test.clone() {
             let root = self.opts.data_dir.join("worlds");
-            let route = self.opts.bench_route;
-            // The route sets its own render distance (not saved).
-            self.settings.quality = route.quality();
-            self.settings.render_distance = None;
-            let name = format!("stage1-exit-route-{}", client::worlds::now());
-            match client::worlds::create(&root, &name, crate::bench::SEED) {
+            let stamp = client::worlds::now();
+            let name = format!("test-{}-{stamp}", scenario.name);
+            let dir = client::scenario::bench_dir(&self.opts.data_dir)
+                .join(scenario.run_folder(&client::scenario::utc_stamp(stamp)));
+            let made = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    client::worlds::create(&root, &name, scenario.seed).map_err(|e| e.to_string())
+                });
+            match made {
                 Ok(d) => {
                     println!(
-                        "stage 1 exit route ({route:?}): {seconds} s after a {} s warm-up",
-                        crate::bench::WARMUP.as_secs()
+                        "test mode: {} ({}), {:.0} s after a {:.0} s warm-up, into {}",
+                        scenario.name,
+                        scenario.route.name(),
+                        scenario.seconds,
+                        scenario.warmup,
+                        dir.display()
                     );
-                    self.bench = Some(crate::bench::Bench::new(seconds, route));
+                    self.bench = Some(crate::bench::Bench::new(scenario, dir));
                     self.bench_world = Some(d.clone());
                     self.open_world(d);
                 }

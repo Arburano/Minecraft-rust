@@ -56,3 +56,8 @@ Many `needs-owner` rows only wait for such numbers and pictures: T1-28, T1-36, T
    - the SVG chart of a known series (golden file);
    - a screenshot taken under software Vulkan in CI.
 6. **Docs:** `performance-budgets.md` (how laptop numbers arrive now), the task report.
+
+## Progress
+
+- **Part 1 (2026-12-11, done):** scenarios and their files, the routes, speed, settings, recording, chart, screenshots, the report folder, `client --test-scenario`, docs, tests. Report: `task-reports/t1-66-game-test-mode.md`.
+- **Part 2 (next):** the launcher's "Benchmark" button (binary files in reports), the main-menu "Test mode" entry, Esc keeps a partial run, GPU timestamps and loaded-column / far-tile counts per frame, a screenshot test under software Vulkan in CI.

@@ -2,6 +2,8 @@
 
 The single source of numbers. Change here and in PRD §1 at the same time. Status: **Target** — a commitment; **Hypothesis** — not yet measured; **Measured** — a benchmark exists (marked with what it ran on).
 
+**Where laptop numbers come from (T1-65, T1-66).** In-game numbers (FPS, 1 % lows, frame time, spikes, memory) come from test-mode scenarios run on the owner's machines (`docs/process/testing-and-benchmarks.md`, "Test mode"); the launcher pushes the run's report to the `test-reports` branch, where cloud sessions read it. A row updated from such a report names the scenario, the machine and the report folder.
+
 ## Engine core (client and server)
 
 | What | Value | Status |

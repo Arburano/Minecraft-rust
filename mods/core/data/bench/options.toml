@@ -1,0 +1,9 @@
+description = "A short circle at the default settings, the baseline for one option at a time (T1-52): copy this file, change one setting, compare the two reports."
+route = "circle"
+speed = 8
+seconds = 60
+screenshots = [30]
+
+[settings]
+quality = "default"
+far_view = 128

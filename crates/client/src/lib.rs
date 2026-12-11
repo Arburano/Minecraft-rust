@@ -15,6 +15,7 @@ pub mod loading;
 pub mod others;
 pub mod packs;
 pub mod remote;
+pub mod scenario;
 pub mod session;
 pub mod settings;
 pub mod textures;
