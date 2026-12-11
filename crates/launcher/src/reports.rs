@@ -231,6 +231,80 @@ pub struct Report {
     pub headline: String,
     /// (file name, contents).
     pub files: Vec<(String, String)>,
+    /// (file name, bytes): images (T1-66 screenshots and charts), written
+    /// as they are. Only [`BINARY_EXTENSIONS`] are accepted.
+    pub binaries: Vec<(String, Vec<u8>)>,
+}
+
+/// File types a report may carry as bytes: they hold no text to scrub.
+pub const BINARY_EXTENSIONS: [&str; 2] = ["png", "jpg"];
+
+/// The largest binary file a report carries; bigger ones are left out
+/// (the report says so).
+pub const MAX_BINARY_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A test-mode run's folder (T1-66) as a `bench` report: text files
+/// (`report.md`, `chart.svg`, the CSVs, `summary.txt`) are scrubbed,
+/// screenshots go as bytes. The headline is the scenario and the summary's
+/// first line.
+pub fn bench_report(run: &Path, scenario: &str) -> Result<Report> {
+    let io = |e: std::io::Error| Error(format!("cannot read the run {}: {e}", run.display()));
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(run)
+        .map_err(io)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    entries.sort();
+    let mut files = Vec::new();
+    let mut binaries = Vec::new();
+    let mut left_out = Vec::new();
+    for p in entries {
+        let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if BINARY_EXTENSIONS.contains(&ext.as_str()) {
+            let size = p.metadata().map_err(io)?.len();
+            if size > MAX_BINARY_BYTES {
+                left_out.push(format!("{name} ({size} bytes)"));
+            } else {
+                binaries.push((name, std::fs::read(&p).map_err(io)?));
+            }
+        } else if let Ok(text) = std::fs::read_to_string(&p) {
+            files.push((name, text));
+        } else {
+            left_out.push(format!("{name} (not text)"));
+        }
+    }
+    if !files.iter().any(|(n, _)| n == "report.md") {
+        return Err(Error(format!(
+            "the run {} has no report.md (the game stopped before writing it)",
+            run.display()
+        )));
+    }
+    if !left_out.is_empty() {
+        files.push((
+            "left-out.txt".to_owned(),
+            format!("Files not pushed:\n{}\n", left_out.join("\n")),
+        ));
+    }
+    let first = files
+        .iter()
+        .find(|(n, _)| n == "summary.txt")
+        .and_then(|(_, t)| t.lines().find(|l| !l.trim().is_empty()))
+        .unwrap_or("no summary")
+        .to_owned();
+    Ok(Report {
+        kind: "bench".to_owned(),
+        headline: format!("{scenario}: {first}"),
+        files,
+        binaries,
+    })
 }
 
 impl ReportStore {
@@ -326,6 +400,13 @@ impl ReportStore {
         std::fs::create_dir_all(&dir).map_err(io)?;
         for (name, text) in &report.files {
             std::fs::write(dir.join(sanitize(name)), scrub.clean(text)).map_err(io)?;
+        }
+        for (name, bytes) in &report.binaries {
+            let name = sanitize(name);
+            let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if BINARY_EXTENSIONS.contains(&ext.as_str()) && bytes.len() as u64 <= MAX_BINARY_BYTES {
+                std::fs::write(dir.join(name), bytes).map_err(io)?;
+            }
         }
         // The launcher's logs, whole (they are small: one line per action).
         let logs = self.dir.join(format!("reports/{machine}/logs"));
@@ -467,6 +548,7 @@ pub fn push_all(cfg: &Config, log: &mut dyn FnMut(String)) -> Result<String> {
         cfg,
         &Report {
             kind: "logs".to_owned(),
+            binaries: Vec::new(),
             headline: "launcher logs".to_owned(),
             files: vec![(
                 "report.md".to_owned(),
@@ -507,5 +589,73 @@ mod tests {
         );
         assert!(!sanitize("a/b\\c").contains(['/', '\\']));
         assert_eq!(tail("1\n2\n3\n4", 2), "3\n4");
+    }
+
+    #[test]
+    fn a_bench_run_becomes_a_report_with_its_images() {
+        let base = std::env::temp_dir().join(format!("launcher-bench-{}", std::process::id()));
+        let data = base.join("data");
+        let run = data.join("bench").join("20261211-220000Z-fly-default");
+        std::fs::create_dir_all(&run).expect("run folder");
+        std::fs::write(run.join("report.md"), "# fly-default\n").expect("write");
+        std::fs::write(run.join("summary.txt"), "\n60 FPS average\nmore\n").expect("write");
+        std::fs::write(run.join("chart.svg"), "<svg/>").expect("write");
+        std::fs::write(run.join("shot-0010s.png"), [0x89, b'P', b'N', b'G', 0xff]).expect("write");
+        std::fs::write(
+            run.join("huge.png"),
+            vec![0u8; MAX_BINARY_BYTES as usize + 1],
+        )
+        .expect("write");
+        let r = bench_report(&run, "fly-default").expect("a report");
+        assert_eq!(r.kind, "bench");
+        assert_eq!(r.headline, "fly-default: 60 FPS average");
+        let names: Vec<&str> = r.files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            ["chart.svg", "report.md", "summary.txt", "left-out.txt"]
+        );
+        assert!(r.files[3].1.contains("huge.png"));
+        assert_eq!(r.binaries.len(), 1);
+        assert_eq!(r.binaries[0].0, "shot-0010s.png");
+        assert_eq!(r.binaries[0].1, [0x89, b'P', b'N', b'G', 0xff]);
+
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        assert_eq!(
+            crate::latest_bench_run(&data, "fly-default", since),
+            Some(run.clone())
+        );
+        assert_eq!(
+            crate::latest_bench_run(&data, "default", since),
+            None,
+            "the whole name, not a suffix"
+        );
+        assert_eq!(crate::latest_bench_run(&data, "weak-pc", since), None);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(
+            crate::latest_bench_run(&data, "fly-default", later),
+            None,
+            "an older run is not this one"
+        );
+
+        std::fs::remove_file(run.join("report.md")).expect("remove");
+        assert!(bench_report(&run, "fly-default").is_err(), "no report.md");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scenarios_are_listed_from_every_mod() {
+        let mods = std::env::temp_dir().join(format!("launcher-mods-{}", std::process::id()));
+        for (m, f) in [
+            ("core", "fly-default.toml"),
+            ("core", "weak-pc.toml"),
+            ("extra", "fly-default.toml"),
+            ("extra", "notes.md"),
+        ] {
+            let d = mods.join(m).join("data").join("bench");
+            std::fs::create_dir_all(&d).expect("dir");
+            std::fs::write(d.join(f), "").expect("write");
+        }
+        assert_eq!(crate::scenarios_in(&mods), ["fly-default", "weak-pc"]);
+        let _ = std::fs::remove_dir_all(&mods);
     }
 }

@@ -519,11 +519,86 @@ pub struct Game {
     pub child: Child,
     /// `logs/game-<time>.log`: everything the game printed (T1-65).
     pub log: PathBuf,
+    /// The test scenario it runs (T1-66), if it was started for one.
+    pub scenario: Option<String>,
+    /// When it was started.
+    pub started: std::time::SystemTime,
+}
+
+/// The test scenarios the installed version has (T1-66): the names of the
+/// `mods/*/data/bench/*.toml` files, sorted, without duplicates.
+#[must_use]
+pub fn scenarios(cfg: &Config) -> Vec<String> {
+    let Some(id) = installed(cfg) else {
+        return Vec::new();
+    };
+    scenarios_in(&cfg.versions().join(id).join("mods"))
+}
+
+/// [`scenarios`] in one `mods` folder.
+#[must_use]
+pub fn scenarios_in(mods: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(mods)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|m| {
+            std::fs::read_dir(m.path().join("data").join("bench"))
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .filter_map(|f| {
+            let p = f.path();
+            (p.extension()? == "toml").then(|| p.file_stem()?.to_str().map(str::to_owned))?
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Runs the installed game on a test scenario (the "Benchmark" button,
+/// T1-66): `client --test-scenario <name>`. The game exits by itself when
+/// the run is over and leaves its folder in `<data>/bench/`
+/// (see [`latest_bench_run`]).
+pub fn play_scenario(cfg: &Config, name: &str) -> Result<Game> {
+    let mut g = start(cfg, &["--test-scenario", name])?;
+    g.scenario = Some(name.to_owned());
+    Ok(g)
+}
+
+/// The newest run folder of `scenario` in `<data>/bench/` written after
+/// `since` (folders are named `<YYYYMMDD-HHMMSSZ>-<scenario>`).
+#[must_use]
+pub fn latest_bench_run(
+    data: &Path,
+    scenario: &str,
+    since: std::time::SystemTime,
+) -> Option<PathBuf> {
+    // `YYYYMMDD-HHMMSSZ` is 16 characters, then `-`, then the name.
+    let is_run = |n: &str| n.get(16..17) == Some("-") && n.get(17..) == Some(scenario);
+    std::fs::read_dir(data.join("bench"))
+        .ok()?
+        .flatten()
+        .filter(|e| is_run(&e.file_name().to_string_lossy()))
+        .filter(|e| {
+            e.metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t >= since)
+        })
+        .map(|e| e.path())
+        .max()
 }
 
 /// Starts the installed game and returns at once. Its standard output and
 /// error go to `logs/game-<time>.log`, so a crash can be reported.
 pub fn play(cfg: &Config) -> Result<Game> {
+    start(cfg, &[])
+}
+
+fn start(cfg: &Config, args: &[&str]) -> Result<Game> {
+    let started = std::time::SystemTime::now();
     let Some(id) = installed(cfg) else {
         return err("no version is installed yet: press Download and build");
     };
@@ -539,13 +614,19 @@ pub fn play(cfg: &Config) -> Result<Game> {
         .map_err(|e| Error(format!("cannot write the game log: {e}")))?;
     // The output goes to the file, so no console window is needed.
     let child = command(&dir.join(CLIENT_EXE).to_string_lossy())
+        .args(args)
         .current_dir(&dir)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err_out)
         .spawn()
         .map_err(|e| Error(format!("cannot start the game: {e}")))?;
-    Ok(Game { child, log })
+    Ok(Game {
+        child,
+        log,
+        scenario: None,
+        started,
+    })
 }
 
 /// [`update`], [`build`] and [`install`] in a row: the "Download and build"

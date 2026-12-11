@@ -46,12 +46,14 @@ client --offline-name tester --test-scenario fly-default [--speed 11] [--seconds
 The run creates a fresh world, warms up, measures, writes `<data>/bench/<YYYYMMDD-HHMMSSZ>-<scenario>/` and exits:
 - `report.md`: the numbers against their targets (average and 1 % low FPS, p50/p95/p99, longest frame, frames over 33 ms, memory), the route with its set and measured speed, the GPU, the settings, the chart, the screenshots and the spike causes;
 - `chart.svg`: frame time over the run, the slowest frame of each pixel column drawn so no spike hides, spikes in red (written as text, no dependency);
-- `frames.csv` (`frame,time_s,ms`), `spikes.csv` (T1-25's phases per slow frame), `summary.txt`;
+- `frames.csv` (`frame,time_s,ms,columns,far_tiles`: the frame's length, the columns in the client's world map and the far-LOD tiles on the GPU at that frame), `spikes.csv` (T1-25's phases per slow frame), `summary.txt` (with the columns and far tiles at the end and their peaks);
 - `shot-<s>s.png` and `spike-<n>.png`. The frame interval that contains a screenshot's readback is not measured (it stalls the GPU); the summary counts those frames.
+
+**Esc** during a run ends it: the folder is written with what was recorded so far, and the report and summary say "stopped with Esc after N of M measured seconds".
 
 The speed is set through the fly-speed notches (×1.25 each), so the real speed differs by up to ±12 %; the report gives both. `client --bench-route SECONDS [--bench-mode fly|walk]` still works and runs the same code as a scenario.
 
-**How laptop numbers arrive.** The owner runs a scenario on their machine; the launcher (T1-65) pushes the run's folder to the `test-reports` branch, and the next cloud session reads it (`tasks/autopilot/README.md`). That push of a run's folder comes with the launcher's "Benchmark" button (T1-66 part 2); until then the owner sends the folder by hand.
+**How laptop numbers arrive.** The owner runs a scenario on their machine; the launcher (T1-65) pushes the run's folder to the `test-reports` branch, and the next cloud session reads it (`tasks/autopilot/README.md`). The launcher's **Benchmark** button (next to a list of the installed version's scenarios) starts the game with `--test-scenario`, waits for it to exit, and files the newest `<data>/bench/<time>-<scenario>/` folder as a `bench` report: text files scrubbed, PNG screenshots carried as bytes (up to 4 MiB each; larger ones are named in `left-out.txt`).
 
 ## Load runs with bots (T2-05)
 

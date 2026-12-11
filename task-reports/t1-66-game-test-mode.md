@@ -1,6 +1,6 @@
 # T1-66. Test mode: an automatic run in the real game
 
-Status: part 1 of 2 done (the game side); part 2 (the launcher's "Benchmark" button and the main-menu entry) is next.
+Status: part 1 and part 2a done (the game side, Esc, per-frame counts, the launcher's "Benchmark" button); part 2b (main-menu entry, GPU timestamps, CI screenshot test) is next.
 
 ## What was done
 
@@ -16,6 +16,12 @@ Status: part 1 of 2 done (the game side); part 2 (the launcher's "Benchmark" but
 
 **A real run** (cloud VM, 4 vCPU, Xvfb, software Vulkan llvmpipe; VM numbers, 1 run): `client --test-scenario options --seconds 15` created the world, warmed up 30 s, measured 13 s, took 8 slow-frame screenshots (1280 × 720 PNG, terrain visible), and wrote all files. 6.2 FPS average, every frame over 33 ms, `submit` the longest phase: that is software rendering, not a number about the engine. The circle route was set to 8 blocks/s and flew 9.9 blocks/s (the nearest notch is ×0.80).
 
+**Part 2a (2026-12-11, session_01LdVRbuoPUiy948XHJWSDnb, took over the stale part-1 session):**
+- **Esc** during a test run calls `Bench::stop`: the run is marked "stopped with Esc after N of M measured seconds", the watchdog ends it at the next `about_to_wait`, and the folder is written as for any ended run (`crates/client/src/bench.rs`, `app.rs`).
+- **Per-frame counts:** `frames.csv` is now `frame,time_s,ms,columns,far_tiles` (columns in the client's world map, far-LOD tiles on the GPU at that frame; the app hands them over with `Bench::world_counts` before each `frame`); `summary.txt` adds the values at the end and their peaks.
+- **Launcher "Benchmark"** (`crates/launcher`): a scenario list read from the installed version's `mods/*/data/bench/*.toml` (`scenarios`), `play_scenario` starts the game with `--test-scenario`, and when it exits `latest_bench_run` finds the run's folder (`<data>/bench/<stamp>-<name>`, the whole name after the stamp, written after the start) and `reports::bench_report` turns it into a `bench` report. Reports gained `binaries`: PNG/JPG files written as bytes (no text to scrub), at most 4 MiB each; larger or non-text files are named in `left-out.txt`. A run folder without `report.md` is an error.
+- **Tests** (cloud VM): `bench::frames_carry_the_world_counts_and_esc_keeps_the_run`; `reports::a_bench_run_becomes_a_report_with_its_images` (headline, text vs bytes, size cap, the run lookup by whole name and time, the missing `report.md`), `reports::scenarios_are_listed_from_every_mod`.
+
 ## What went wrong
 
 - The first report printed "GPU: GPU: llvmpipe …" (the menu's GPU line already starts with "GPU:"); fixed.
@@ -23,6 +29,8 @@ Status: part 1 of 2 done (the game side); part 2 (the launcher's "Benchmark" but
 
 ## Issues encountered
 
-- **Part 2 is not done:** the launcher's "Benchmark" button (run a scenario in the installed version and push its folder, which holds PNGs: the report store takes text only so far), the main-menu "Test mode" entry with scenario, speed and duration, Esc stopping a run and keeping what was recorded, GPU timestamps per frame, loaded-column and far-tile counts per frame, and a screenshot test under software Vulkan in CI.
+- **Part 2a:** the first `latest_bench_run` matched the folder name's suffix, so the scenario `default` would have picked a `fly-default` run; it now compares the whole name after the time stamp (and the test checks it). The Benchmark button was not pressed on a real desktop here (no launcher window in the cloud); the owner's first press is the check.
+
+- **Part 2b is not done:** the main-menu "Test mode" entry with scenario, speed and duration, GPU timestamps per frame, and a screenshot test under software Vulkan in CI.
 - **Speed accuracy:** the fly speed moves in ×1.25 notches, so a set speed lands within about ±12 %; the report shows the measured speed next to the set one. A finer control would change the movement protocol (fly-speed steps are sent to the server), which this task does not do.
 - **`FLY_BLOCKS_PER_SECOND` = 11** comes from the T1-15 route (×0.5 ≈ 5.5 blocks/s); the VM run measured ≈ 12.4 blocks/s at ×0.8 around a circle. Laptop runs will tell which constant fits; until then the report's measured speed is the number to trust.

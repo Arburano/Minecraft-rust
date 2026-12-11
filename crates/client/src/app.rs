@@ -801,6 +801,15 @@ impl App {
     }
 
     fn game_key(&mut self, code: KeyCode, down: bool) {
+        // Esc in a test run ends it; the run's folder keeps what was
+        // recorded (T1-66). `about_to_wait` writes it and exits.
+        if code == KeyCode::Escape
+            && down
+            && let Some(b) = &mut self.bench
+        {
+            b.stop();
+            return;
+        }
         // Esc on the settings over the game goes back to the pause screen.
         if code == KeyCode::Escape
             && down
@@ -1380,7 +1389,13 @@ impl App {
         self.cost.present = present_start.elapsed();
 
         let bench_done = match (&mut self.bench, &self.game) {
-            (Some(b), Some(g)) => b.frame(dt, &prev_cost, g.playing_since),
+            (Some(b), Some(g)) => {
+                b.world_counts(crate::bench::WorldCounts {
+                    columns: u32::try_from(g.session.map().len()).unwrap_or(u32::MAX),
+                    far_tiles: u32::try_from(g.view.far_tiles()).unwrap_or(u32::MAX),
+                });
+                b.frame(dt, &prev_cost, g.playing_since)
+            }
             _ => false,
         };
         if bench_done {

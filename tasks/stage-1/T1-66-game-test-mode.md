@@ -60,4 +60,6 @@ Many `needs-owner` rows only wait for such numbers and pictures: T1-28, T1-36, T
 ## Progress
 
 - **Part 1 (2026-12-11, done):** scenarios and their files, the routes, speed, settings, recording, chart, screenshots, the report folder, `client --test-scenario`, docs, tests. Report: `task-reports/t1-66-game-test-mode.md`.
-- **Part 2 (next):** the launcher's "Benchmark" button (binary files in reports), the main-menu "Test mode" entry, Esc keeps a partial run, GPU timestamps and loaded-column / far-tile counts per frame, a screenshot test under software Vulkan in CI.
+- **Part 2a (2026-12-11, done):** Esc ends a run and keeps what was recorded; `frames.csv` carries loaded columns and far tiles per frame; the launcher's scenario list and "Benchmark" button run the installed game on a scenario and file its folder (screenshots as bytes) as a `bench` report on `test-reports`.
+- **Part 2b (next):** the main-menu "Test mode" entry (scenario, speed, duration), GPU timestamps per frame, a screenshot test under software Vulkan in CI.
+- ~~Part 2 (was):~~ the launcher's "Benchmark" button (binary files in reports), the main-menu "Test mode" entry, Esc keeps a partial run, GPU timestamps and loaded-column / far-tile counts per frame, a screenshot test under software Vulkan in CI.

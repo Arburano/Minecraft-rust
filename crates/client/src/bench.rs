@@ -236,6 +236,21 @@ pub struct Bench {
     skip_next: bool,
     /// Frame intervals not measured because of screenshots.
     skipped: u32,
+    /// The world's counts at the latest frame (see [`Bench::world_counts`]).
+    counts: WorldCounts,
+    /// The counts at each measured frame, parallel to `frames`.
+    frame_counts: Vec<WorldCounts>,
+    /// The player pressed Esc: the run ends with what was recorded.
+    stopped: bool,
+}
+
+/// What the world holds at a frame (T1-66): written per frame to `frames.csv`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldCounts {
+    /// Columns in the client's world map.
+    pub columns: u32,
+    /// Far-LOD tiles on the GPU.
+    pub far_tiles: u32,
 }
 
 impl Bench {
@@ -269,6 +284,9 @@ impl Bench {
             spike_shots: 0,
             skip_next: false,
             skipped: 0,
+            counts: WorldCounts::default(),
+            frame_counts: Vec::with_capacity(scenario.seconds as usize * 70),
+            stopped: false,
             scenario,
         }
     }
@@ -354,7 +372,24 @@ impl Bench {
             self.abort(r);
             return true;
         }
-        false
+        self.stopped
+    }
+
+    /// The player pressed Esc: the run ends at the next check and its
+    /// folder holds what was recorded so far (T1-66).
+    pub fn stop(&mut self) {
+        let measured = self.started.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        self.abort(format!(
+            "stopped with Esc after {measured:.0} of {:.0} measured seconds; the numbers cover that part",
+            self.duration.as_secs_f64()
+        ));
+        self.stopped = true;
+    }
+
+    /// The world's counts for the frame being drawn; [`Bench::frame`]
+    /// records them with the frame's time.
+    pub fn world_counts(&mut self, counts: WorldCounts) {
+        self.counts = counts;
     }
 
     /// Gives the run up; the summary says why.
@@ -493,6 +528,7 @@ impl Bench {
             }
         }
         self.frames.push(ms);
+        self.frame_counts.push(self.counts);
         if self.last_ram.elapsed() >= Duration::from_secs(1) {
             self.last_ram = Instant::now();
             if let Some(m) = memory_stats::memory_stats() {
@@ -508,13 +544,7 @@ impl Bench {
     pub fn finish(&self, gpu: &str, profile: &str) -> std::io::Result<(PathBuf, String)> {
         let dir = &self.dir;
         std::fs::create_dir_all(dir)?;
-        let mut csv = String::from("frame,time_s,ms\n");
-        let mut t = 0.0f64;
-        for (i, f) in self.frames.iter().enumerate() {
-            t += f64::from(*f) / 1000.0;
-            let _ = writeln!(csv, "{i},{t:.3},{f:.3}");
-        }
-        std::fs::write(dir.join("frames.csv"), csv)?;
+        std::fs::write(dir.join("frames.csv"), self.frames_csv())?;
         std::fs::write(dir.join("spikes.csv"), self.spikes_csv())?;
         let stats = scenario::Stats::of(&self.frames);
         let title = format!(
@@ -532,7 +562,7 @@ impl Bench {
             .unwrap_or_default();
         let causes = self.causes();
         let summary = format!(
-            "{aborted}{}scenario {}, route {}: {:.0} blocks {}; {} memory samples; {} frames not measured (screenshots)\n{causes}",
+            "{aborted}{}scenario {}, route {}: {:.0} blocks {}; {} memory samples; {} frames not measured (screenshots)\n{}{causes}",
             summarize(&self.frames, &self.ram, gpu, profile),
             self.scenario.name,
             self.scenario.route.name(),
@@ -540,6 +570,7 @@ impl Bench {
             describe(&self.scenario),
             self.ram.len(),
             self.skipped,
+            self.counts_line(),
         );
         std::fs::write(dir.join("summary.txt"), &summary)?;
         let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
@@ -559,6 +590,34 @@ impl Bench {
         let path = dir.join("report.md");
         std::fs::write(&path, report)?;
         Ok((path, summary))
+    }
+
+    /// The loaded columns and far tiles at the last measured frame and
+    /// their peaks (empty before the first measured frame).
+    fn counts_line(&self) -> String {
+        let Some(last) = self.frame_counts.last() else {
+            return String::new();
+        };
+        let peak = |f: fn(&WorldCounts) -> u32| self.frame_counts.iter().map(f).max().unwrap_or(0);
+        format!(
+            "loaded columns {} at the end (peak {}), far tiles on the GPU {} at the end (peak {})\n",
+            last.columns,
+            peak(|c| c.columns),
+            last.far_tiles,
+            peak(|c| c.far_tiles),
+        )
+    }
+
+    /// One row per measured frame: its time into the run, its length and
+    /// the world's counts.
+    fn frames_csv(&self) -> String {
+        let mut csv = String::from("frame,time_s,ms,columns,far_tiles\n");
+        let mut t = 0.0f64;
+        for (i, (f, c)) in self.frames.iter().zip(&self.frame_counts).enumerate() {
+            t += f64::from(*f) / 1000.0;
+            let _ = writeln!(csv, "{i},{t:.3},{f:.3},{},{}", c.columns, c.far_tiles);
+        }
+        csv
     }
 
     /// One row per spike: its length, each phase in ms and the counters.
@@ -904,5 +963,39 @@ mod tests {
             "{:?}",
             b.shots
         );
+    }
+
+    #[test]
+    fn frames_carry_the_world_counts_and_esc_keeps_the_run() {
+        let dir = std::env::temp_dir().join(format!("bench-esc-{}", std::process::id()));
+        let mut b = Bench::new(Route::Fly.scenario(60), dir.clone());
+        let since = Instant::now().checked_sub(b.warmup() + Duration::from_secs(1));
+        let cost = FrameCost::default();
+        b.world_counts(WorldCounts {
+            columns: 100,
+            far_tiles: 7,
+        });
+        assert!(!b.frame(ms(16), &cost, since));
+        b.world_counts(WorldCounts {
+            columns: 120,
+            far_tiles: 5,
+        });
+        assert!(!b.frame(ms(17), &cost, since));
+        b.stop();
+        assert!(b.stopped, "Esc ends the run at the next check");
+        b.finish("gpu", "profile")
+            .expect("the run's folder is written");
+        let csv = std::fs::read_to_string(dir.join("frames.csv")).expect("frames.csv");
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines[0], "frame,time_s,ms,columns,far_tiles");
+        assert_eq!(lines[1], "0,0.016,16.000,100,7");
+        assert_eq!(lines[2], "1,0.033,17.000,120,5");
+        let summary = std::fs::read_to_string(dir.join("summary.txt")).expect("summary.txt");
+        assert!(summary.contains("stopped with Esc"), "{summary}");
+        assert!(
+            summary.contains("loaded columns 120 at the end (peak 120), far tiles on the GPU 5 at the end (peak 7)"),
+            "{summary}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

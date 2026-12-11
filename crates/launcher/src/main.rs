@@ -62,6 +62,8 @@ struct App {
     rx: Receiver<Msg>,
     game: Option<Game>,
     last_tests: Option<String>,
+    /// The scenario the "Benchmark" button runs (T1-66).
+    scenario: String,
 }
 
 impl App {
@@ -86,6 +88,7 @@ impl App {
             rx,
             game: None,
             last_tests: None,
+            scenario: "fly-default".to_owned(),
         };
         for m in app.missing.clone() {
             app.act(Kind::Error, m);
@@ -198,6 +201,22 @@ impl App {
         match launcher::play(&self.cfg) {
             Ok(game) => {
                 self.push("The game is starting.".to_owned());
+                self.game = Some(game);
+            }
+            Err(e) => self.fail(e.0),
+        }
+    }
+
+    /// Runs the chosen test scenario in the installed game (T1-66); its
+    /// folder is filed as a `bench` report when the game exits.
+    fn benchmark(&mut self) {
+        let name = self.scenario.clone();
+        self.book.line(Kind::Action, &format!("benchmark {name}"));
+        match launcher::play_scenario(&self.cfg, &name) {
+            Ok(game) => {
+                self.push(format!(
+                    "Benchmark {name} is running: do not touch the game window; Esc stops it and keeps what was recorded."
+                ));
                 self.game = Some(game);
             }
             Err(e) => self.fail(e.0),
@@ -325,8 +344,44 @@ impl App {
         if let Some(code) = exited
             && let Some(game) = self.game.take()
         {
+            if let Some(name) = game.scenario.clone() {
+                // A benchmark leaves its folder even when it was stopped or
+                // given up; a crash also gets its own report below.
+                let run = launcher::latest_bench_run(&launcher::data_dir(), &name, game.started);
+                match run {
+                    Some(run) => {
+                        self.act(
+                            Kind::Info,
+                            format!("benchmark {name} finished: {}", run.display()),
+                        );
+                        let cfg = self.cfg.clone();
+                        self.spawn("Reporting the benchmark", move |tx| {
+                            match reports::bench_report(&run, &name) {
+                                Ok(r) => file(tx, &cfg, r),
+                                Err(e) => {
+                                    let _ = tx.send(Msg::Act(Kind::Error, format!("report: {e}")));
+                                }
+                            }
+                            let _ = tx.send(Msg::Done);
+                        });
+                    }
+                    None => self.act(
+                        Kind::Error,
+                        format!("benchmark {name} left no run folder (see the game log)"),
+                    ),
+                }
+            }
             if code.success() {
                 self.act(Kind::Info, "the game exited normally".to_owned());
+            } else if self.busy.is_some() {
+                // The benchmark report is being filed; the log says the code.
+                self.act(
+                    Kind::Error,
+                    format!(
+                        "the game crashed or failed ({code}); log {}",
+                        game.log.display()
+                    ),
+                );
             } else {
                 self.act(Kind::Error, format!("the game crashed or failed ({code})"));
                 let (cfg, gpus) = (self.cfg.clone(), self.gpus.clone());
@@ -367,6 +422,7 @@ fn attach(text: &str) -> String {
 fn test_report(cfg: &Config, gpus: &[String], run: &TestRun, raw: &str) -> Report {
     Report {
         kind: "tests".to_owned(),
+        binaries: Vec::new(),
         headline: run.headline(),
         files: vec![
             (
@@ -385,6 +441,7 @@ fn test_report(cfg: &Config, gpus: &[String], run: &TestRun, raw: &str) -> Repor
 fn build_failure(cfg: &Config, gpus: &[String], error: &str, output: &str) -> Report {
     Report {
         kind: "build-failed".to_owned(),
+        binaries: Vec::new(),
         headline: error.to_owned(),
         files: vec![
             (
@@ -404,6 +461,7 @@ fn crash_report(cfg: &Config, gpus: &[String], code: &str, log: &std::path::Path
     let text = std::fs::read_to_string(log).unwrap_or_default();
     Report {
         kind: "crash".to_owned(),
+        binaries: Vec::new(),
         headline: format!("the game exited with {code}"),
         files: vec![
             (
@@ -529,6 +587,23 @@ impl eframe::App for App {
                 {
                     self.push_reports();
                 }
+                let can_bench = launcher::installed(&self.cfg).is_some() && self.game.is_none() && idle;
+                ui.add_enabled_ui(can_bench, |ui| {
+                    egui::ComboBox::from_id_salt("scenario")
+                        .selected_text(self.scenario.clone())
+                        .show_ui(ui, |ui| {
+                            for name in launcher::scenarios(&self.cfg) {
+                                ui.selectable_value(&mut self.scenario, name.clone(), name);
+                            }
+                        });
+                    if ui
+                        .button("Benchmark")
+                        .on_hover_text("Runs the scenario in the installed game (it flies by itself and exits), then files the run's report, chart and screenshots")
+                        .clicked()
+                    {
+                        self.benchmark();
+                    }
+                });
                 if let Some(what) = self.busy {
                     ui.spinner();
                     ui.label(what);

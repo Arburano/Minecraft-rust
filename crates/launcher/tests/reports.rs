@@ -72,6 +72,7 @@ fn report(text: &str) -> Report {
         kind: "tests".to_owned(),
         headline: "12 passed".to_owned(),
         files: vec![("report.md".to_owned(), text.to_owned())],
+        binaries: Vec::new(),
     }
 }
 
