@@ -97,6 +97,10 @@ pub struct ServerConfig {
     pub subsystems: capabilities::SubsystemRegistry,
     /// Game mode of new players and whether players may switch (T1-58).
     pub game_modes: game::GameModeRules,
+    /// Radius in columns around the spawn generated ahead for the voxel
+    /// LOD rings (T1-59, ADR-0023 decision 6); 0 is off. Off by default
+    /// until the client draws voxel sections (T1-59 step 5).
+    pub voxel_lod_ahead: i32,
 }
 
 impl ServerConfig {
@@ -127,6 +131,7 @@ impl ServerConfig {
             motd: String::new(),
             subsystems: capabilities::SubsystemRegistry::builtin(),
             game_modes: game::GameModeRules::default(),
+            voxel_lod_ahead: 0,
         }
     }
 }
@@ -524,6 +529,7 @@ impl Server {
         // Voxel LOD (T1-59): one pyramid per dimension, fed by the worlds.
         let voxel_lod = voxel_lod::VoxelLodService::start(&registry, &lod_dims);
         world.set_voxel_lod(Arc::clone(&voxel_lod));
+        world.set_voxel_lod_ahead(config.voxel_lod_ahead);
         for w in &mut others {
             w.set_voxel_lod(Arc::clone(&voxel_lod));
         }

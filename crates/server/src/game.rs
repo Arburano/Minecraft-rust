@@ -73,6 +73,20 @@ const SPAWN_KEEP: i32 = 2;
 /// The partition key of the spawn anchor.
 const ANCHOR: &str = "";
 
+/// Ahead columns in flight at most (storage and generation together).
+const AHEAD_IN_FLIGHT: usize = 8;
+
+/// Columns generated ahead for the voxel LOD (T1-59).
+#[derive(Default)]
+struct Ahead {
+    /// Still to ask for, in order.
+    queue: std::collections::VecDeque<ColumnPos>,
+    /// Asked for ahead, not arrived.
+    pending: HashSet<ColumnPos>,
+    /// Arrived at least once (play or ahead): not asked for again.
+    seen: HashSet<ColumnPos>,
+}
+
 fn spawn_column() -> ColumnPos {
     ColumnPos {
         x: (WORLD_SPAWN[0] / 16.0).floor() as i32,
@@ -317,6 +331,9 @@ pub struct World {
     /// The voxel LOD pyramids (T1-59): fed every arrived and edited column;
     /// `None` until [`World::set_voxel_lod`].
     voxel_lod: Option<Arc<crate::voxel_lod::VoxelLodService>>,
+    /// Columns generated ahead for the voxel LOD rings (ADR-0023 decision
+    /// 6); empty until [`World::set_voxel_lod_ahead`].
+    ahead: Ahead,
     /// LOD tiles dirtied by edits since they were last announced.
     lod_dirty: HashSet<protocol::LodTileXz>,
     /// Edited surfaces changed since the last save.
@@ -452,6 +469,7 @@ impl World {
             grids: None,
             lod: None,
             voxel_lod: None,
+            ahead: Ahead::default(),
             lod_dirty: HashSet::new(),
             lod_unsaved: false,
             modes: GameModeRules::default(),
@@ -476,6 +494,40 @@ impl World {
     /// pyramids from now on (T1-59, ADR-0023).
     pub fn set_voxel_lod(&mut self, voxel_lod: Arc<crate::voxel_lod::VoxelLodService>) {
         self.voxel_lod = Some(voxel_lod);
+    }
+
+    /// Generates the columns within `radius` columns of the spawn ahead of
+    /// need, for the voxel LOD rings (T1-59, ADR-0023 decision 6): whole
+    /// level-4 footprints nearest first, at background priority and only
+    /// while no column a player needs is pending. They go to the voxel LOD
+    /// and to disk, not into the regions or the column cache.
+    pub fn set_voxel_lod_ahead(&mut self, radius: i32) {
+        self.ahead = Ahead::default();
+        if radius > 0 {
+            let center = spawn_column();
+            self.ahead.queue = crate::voxel_lod::ahead_footprints(center, radius)
+                .into_iter()
+                .flat_map(|f| crate::voxel_lod::footprint_columns(f, center))
+                .collect();
+        }
+    }
+
+    /// Sends the next ahead columns to storage, while no play column waits.
+    fn request_ahead(&mut self) {
+        if self.voxel_lod.is_none() || !self.pending.is_empty() {
+            return;
+        }
+        let limit = AHEAD_IN_FLIGHT;
+        while self.ahead.pending.len() < limit {
+            let Some(c) = self.ahead.queue.pop_front() else {
+                break;
+            };
+            if self.ahead.seen.contains(&c) || self.cache.contains_key(&c) {
+                continue;
+            }
+            self.ahead.pending.insert(c);
+            let _ = self.storage.tx.send(Request::Load(c));
+        }
     }
 
     /// Hands the surfaces of edited columns to `lod` from now on, so far
@@ -886,14 +938,15 @@ impl World {
                         Arc::clone(&self.registry),
                     );
                     let dim = self.dimension.0;
-                    self.jobs
-                        .submit(Priority::Visible, CancelToken::new(), move |_| {
-                            let col = pipeline.generate(&ctx, pos).into_column(&registry);
-                            Job::Generated(
-                                pos,
-                                col.and_then(|c| encode(&c, dim).ok().map(|b| (c, b))),
-                            )
-                        });
+                    let class = if self.ahead.pending.contains(&pos) {
+                        Priority::Background
+                    } else {
+                        Priority::Visible
+                    };
+                    self.jobs.submit(class, CancelToken::new(), move |_| {
+                        let col = pipeline.generate(&ctx, pos).into_column(&registry);
+                        Job::Generated(pos, col.and_then(|c| encode(&c, dim).ok().map(|b| (c, b))))
+                    });
                 }
                 Reply::Error(e) => eprintln!("server: {e}"),
             }
@@ -933,10 +986,17 @@ impl World {
         let mut voxel_feed = Vec::new();
         for (pos, c) in arrived {
             self.pending.remove(&pos);
+            self.ahead.seen.insert(pos);
+            let ahead = self.ahead.pending.remove(&pos);
             let Some((column, bytes)) = c else {
                 eprintln!("server: column {pos:?} could not be loaded or generated");
                 continue;
             };
+            if ahead {
+                // Only for the voxel LOD: no player needs it yet.
+                voxel_feed.push((pos, column.sections().to_vec()));
+                continue;
+            }
             self.cache.insert(pos, bytes);
             if self.voxel_lod.is_some() {
                 voxel_feed.push((pos, column.sections().to_vec()));
@@ -1181,6 +1241,7 @@ impl World {
     /// tick) or requested from storage and generation.
     fn fill_territories(&mut self) {
         if self.to_fill.is_empty() {
+            self.request_ahead();
             return;
         }
         let list = std::mem::take(&mut self.to_fill);
@@ -1218,6 +1279,7 @@ impl World {
         }
         let left = self.request(wanted);
         self.to_fill.extend(left);
+        self.request_ahead();
     }
 
     /// Requests columns from storage (generation if never saved). Returns
@@ -1233,6 +1295,10 @@ impl World {
                 continue;
             }
             self.pending.insert(c);
+            // Already asked for ahead: its reply now counts as play.
+            if self.ahead.pending.remove(&c) {
+                continue;
+            }
             let _ = self.storage.tx.send(Request::Load(c));
         }
         left

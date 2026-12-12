@@ -478,3 +478,50 @@ fn voxel_lod_sections_are_announced_and_served() {
     let _ = std::fs::remove_dir_all(dir);
     result.expect("voxel LOD sections");
 }
+
+/// T1-59 step 4b: with generation ahead, level-4 voxel LOD sections (each
+/// needs 16 × 16 columns) are announced although the player streams only
+/// 5 × 5 columns.
+#[test]
+fn voxel_lod_rings_are_generated_ahead() {
+    let dir = temp_world("voxel-ahead");
+    let data = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+    let mut config = ServerConfig::new(
+        "127.0.0.1:0".parse().expect("addr"),
+        AdmissionPolicy {
+            allow_offline: true,
+        },
+        dir.clone(),
+        data,
+    );
+    config.seed = Some(7);
+    config.view_distance = 2;
+    config.threads = 2;
+    config.voxel_lod_ahead = 20;
+    let server = Server::start(config).expect("server starts");
+    let rt = runtime();
+    let result: anyhow::Result<()> = rt.block_on(async {
+        let j = join(server.local_addr(), "ahead").await?;
+        let streams = j.conn.clone();
+        tokio::spawn(async move {
+            while let Ok(mut s) = streams.accept_uni().await {
+                let _ = s.read_to_end(ChunkStream::MAX_LEN).await;
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
+        loop {
+            let e =
+                tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await??;
+            if let Some(ServerEvent::LodSectionsChanged { sections, .. }) = e
+                && sections.iter().any(|k| k.level == 4)
+            {
+                return Ok(());
+            }
+        }
+    });
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+    result.expect("a level-4 section generated ahead");
+}
