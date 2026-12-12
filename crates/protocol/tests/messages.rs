@@ -160,7 +160,7 @@ fn golden(name: &str, bytes: &[u8]) {
 #[test]
 fn handshake_bytes_match_golden_files() {
     assert_eq!(
-        PROTOCOL_VERSION, 11,
+        PROTOCOL_VERSION, 12,
         "a version bump needs new golden files"
     );
     golden("header.bin", &HandshakeHeader::current().encode());

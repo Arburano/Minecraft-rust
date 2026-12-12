@@ -70,6 +70,7 @@
 - `lod::voxel`: `ClassTable`, `mip_into` and `mip_octant`, the optimized mip next to the reference `mip`. Tests compare them on 40 random worlds (all levels, uniform and missing children) and on the shape cases; the `voxel_lod_size` example asserts the same result on every section of 1,024 generated columns (`classic` and `classic_plus`).
 - `lod::pyramid::Pyramid`: levels 1–4 of a dimension kept current from columns (`insert_columns`, batched) and edited sections, one octant per level; completeness per footprint, `take_changed`, `newly_complete`. 6 tests, including equality with the whole-level reference build after shuffled inserts, batches and 300 edits.
 - `server::voxel_lod::VoxelLodService` (one low-priority thread, a pyramid per dimension), fed by `World::receive_columns` and the edit path in `game.rs`, started in `lib.rs` for every dimension. Keeps the encoding of complete non-air sections and the changed list. 1 test.
+- Protocol 12: `ChunkStream::LodSection` (`LodSectionPayload`, `LodSectionKey`, `LodEmitter`), bounded, with a round-trip and garbage test; golden `header.bin` regenerated; `networking-protocol.md` updated; the client drops the message until its step.
 - New `lod` bench `voxel_mip`. Docs: `lod.md`, `performance-budgets.md` (two rows), the task file.
 - Numbers (cloud VM 4 vCPU, release, VM numbers, one run each):
   - `voxel_mip` bench (80 level-1 sections of classic seed 7, criterion 100 samples): reference **194 µs**, optimized **48 µs** per section (4.0×).
@@ -83,6 +84,7 @@
 
 ### Issues encountered
 
+- The release test run of `-p client` after the protocol change did not finish within the 10-minute tool limit (cold build); `cargo check` and `clippy -D warnings` of the whole workspace pass, and the `protocol` tests pass. The next session should run `cargo test --release -p client` first.
 - Pyramid build cost above target (follow-up in the task file: square batches, packing without `Section::from_blocks` per ancestor).
 - The world thread clones a column's sections for each arrived or edited column to feed the service (a palette copy; not measured separately yet).
 - Remaining part 2 steps (protocol 12, background generation and `lod_voxels/`, client meshing and drawing, frame time at far view 256, laptop look check) are listed in the task file under "Part 2 progress".
