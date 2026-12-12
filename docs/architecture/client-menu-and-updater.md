@@ -227,3 +227,35 @@ A report has the machine (OS, CPU, cores, memory, GPU from wgpu, Rust), the comm
 - **Privacy.** Before writing, every text is scrubbed: the repository path becomes `<repo>`, the launcher folder `<launcher>`, the data folder `<data>`, the home folder `~`, the user name and git `user.name` become `<user>` (whole words only), the host name `<host>`, git `user.email` `<email>`. The commit is made with the owner's git identity, as for any other push to the repository; without one, `launcher@localhost.invalid`.
 
 **Tests:** `crates/launcher/tests/reports.rs`: the branch is started and pushed to a bare origin and the game clone is untouched; a rejected push is kept and goes with the next; two machines push side by side; no path, name or email reaches the pushed files. Unit tests cover the UTC dates, the log lines, the `cargo test` parser and the scrubber.
+
+## Launcher script and icon (T1-67)
+
+Beside the launcher window above, for a developer who wants the game on the desktop without waiting for a
+release build, the repository ships a launcher script and its own icon:
+
+- `launcher/launch.cmd` (Windows), `launcher/launch.sh` (Linux, macOS): start
+  the client in offline mode from a release build of the repository
+  (`cargo build --release -p client`). Extra arguments go to the client; a
+  `--offline-name` of the caller replaces the default one (`Player`), because
+  the client takes that option once.
+- `launcher/voxel-engine-launcher.ico`: the icon of the launcher (16–256 px).
+
+It is not the launcher of ADR-0010: that one is the in-game menu and the
+updater, which ship with a release. These scripts only start a client built
+from a source checkout, in offline mode (development and private tests only,
+`docs/legal.md` rule 7).
+
+A desktop shortcut on Windows is one command. The shortcut must have no
+arguments of its own: the script already passes the offline name, and the
+client refuses the option twice.
+
+```powershell
+$root = "<repository>"
+$shell = New-Object -ComObject WScript.Shell
+$lnk = $shell.CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Voxel Engine.lnk")
+$lnk.TargetPath = "$root\launcher\launch.cmd"
+$lnk.Arguments = ""
+$lnk.WorkingDirectory = $root
+$lnk.IconLocation = "$root\launcher\voxel-engine-launcher.ico,0"
+$lnk.Save()
+```

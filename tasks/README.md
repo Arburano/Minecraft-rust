@@ -114,6 +114,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-64](stage-1/T1-64-developer-launcher.md) | Developer launcher window: check for updates, pull and build, play (ADR-0022 Proposed) | — | agent (cloud) | done |
 | [T1-65](stage-1/T1-65-launcher-tests-logs-reports.md) | Launcher: run tests, log every action, push reports and logs to the `test-reports` branch | T1-64 | agent (cloud) | needs-owner (check: first real report push) |
 | [T1-66](stage-1/T1-66-game-test-mode.md) | Test mode: automatic flight benchmark in the real game (scenarios, speed, FPS chart, screenshots, report) | T1-65 | agent (cloud) | needs-owner |
+| [T1-67](stage-1/T1-67-launcher-script-and-icon.md) | Development launcher with its own icon: a script that starts the client and a desktop shortcut | — | agent (laptop) | done |
 
 ### Stage 1: order and parallel work
 
