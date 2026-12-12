@@ -12,7 +12,10 @@
 //! and the emitter list (ADR-0023 decision 3: every voxel whose blocks hold
 //! a light emitter, with the strongest emission, so far torches glow
 //! although the mip rule drops the torch itself). Every player is served
-//! the same bytes.
+//! the same bytes. A complete all-air section is not kept (there are
+//! many): it is answered as an empty section once every column of its
+//! section column arrived ([`VoxelLodService::empty`]), so a client can
+//! tell air from "not generated yet".
 //!
 //! Served sections are kept in *groups*, one per level-4 section: the
 //! level-4 section and the level 1–3 sections inside its volume. A group is
@@ -105,6 +108,10 @@ struct Shared {
     /// Complete sections whose contents changed, per dimension, for
     /// `LodSectionsChanged`.
     changed: HashMap<u8, Vec<(u8, SectionKey)>>,
+    /// Section columns (level, x, z) per dimension whose columns all
+    /// arrived: every section of them is known, also an all-air one, which
+    /// is not kept as a message ([`VoxelLodService::empty`]).
+    complete: HashMap<u8, HashSet<(u8, i32, i32)>>,
 }
 
 impl Shared {
@@ -425,6 +432,29 @@ impl VoxelLodService {
         let mut s = lock(&self.shared);
         s.adopt(g, group);
         s.groups.get(&g)?.sections.get(&lk).cloned()
+    }
+
+    /// The `ChunkStream::LodSection` message of a section that is complete,
+    /// all air and has no emitter: an empty section. `None` while a column
+    /// under it has not arrived, so a client can tell air from "not
+    /// generated yet" and hands a square over from tiles to sections only
+    /// as a whole (ADR-0023 decision 6). [`Self::section`] answers
+    /// everything else. Kept per section column, not per section, and not
+    /// saved: after a restart a column is known complete again once its
+    /// columns arrived again.
+    #[must_use]
+    pub fn empty(&self, key: VoxelKey) -> Option<Arc<[u8]>> {
+        let (dimension, level, (x, _, z)) = key;
+        let known = lock(&self.shared)
+            .complete
+            .get(&dimension)
+            .is_some_and(|c| c.contains(&(level, x, z)));
+        if !known {
+            return None;
+        }
+        let mut buf = Vec::new();
+        Section::new().encode(&mut buf);
+        message(dimension, level, key.2, &buf, &[])
     }
 
     /// Sections of `dimension` that started being served, changed, or
@@ -781,7 +811,8 @@ fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, keepe
     let mut keys = p.take_changed();
     // Sections that were built before their last column arrived become
     // complete without changing: publish those too.
-    keys.extend(p.newly_complete());
+    let fresh = p.newly_complete();
+    keys.extend(fresh.iter().copied());
     keys.extend(lit);
     let mut seen = HashSet::with_capacity(keys.len());
     // Level and position, and the new message (`None`: no longer served).
@@ -805,13 +836,20 @@ fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, keepe
         };
         out.push(((level, key), bytes));
     }
-    if out.is_empty() {
+    if out.is_empty() && fresh.is_empty() {
         return;
     }
     keeper.load(&out, dimension);
     let mut emptied = Vec::new();
     let mut guard = lock(keeper.shared);
     let s = &mut *guard;
+    if !fresh.is_empty() {
+        // One entry per section column (`fresh` lists each of its y).
+        s.complete
+            .entry(dimension)
+            .or_default()
+            .extend(fresh.iter().map(|&(l, (x, _, z))| (l, x, z)));
+    }
     for (k, bytes) in out {
         let g = group_of((dimension, k.0, k.1));
         let group = s.groups.entry(g).or_default();
@@ -890,12 +928,17 @@ mod tests {
             .expect("registry")
     }
 
-    /// A flat column: stone below y 40 (sections counted from the bottom).
-    fn column(registry: &Registry) -> Vec<Section> {
-        let stone = (1..u16::try_from(registry.len()).unwrap_or(1))
+    /// The first opaque state of the registry (the tests' "stone").
+    fn stone(registry: &Registry) -> BlockStateId {
+        (1..u16::try_from(registry.len()).unwrap_or(1))
             .map(BlockStateId)
             .find(|&s| registry.props(s).opaque)
-            .expect("an opaque block");
+            .expect("an opaque block")
+    }
+
+    /// A flat column: stone below y 40 (sections counted from the bottom).
+    fn column(registry: &Registry) -> Vec<Section> {
+        let stone = stone(registry);
         let g = Box::new([stone; SECTION_VOLUME]);
         let full = Section::from_blocks(&g);
         let mut half = Box::new([BlockStateId::AIR; SECTION_VOLUME]);
@@ -949,6 +992,63 @@ mod tests {
         assert!(lod.take_changed(0).is_empty());
         let (n, bytes) = lod.stats();
         assert!(n >= 2 && bytes > 0);
+    }
+
+    #[test]
+    fn a_complete_section_column_answers_its_empty_sections() {
+        let reg = registry();
+        let lod = VoxelLodService::start(&reg, &[0, 1], &VoxelLodStorage::memory());
+        let mut s = Section::new();
+        // Two blocks of one level-1 voxel (one block alone goes: the mip
+        // rule needs two of eight).
+        s.set(0, stone(&reg));
+        s.set(1, stone(&reg));
+        let rocky = vec![s, Section::new(), Section::new(), Section::new()];
+        let air = || vec![Section::new(); 4];
+        // Level 1: y 0 holds blocks 0..32 (the stone), y 1 blocks 32..64.
+        let (bottom, top) = ((0, 1, (0, 0, 0)), (0, 1, (0, 1, 0)));
+        lod.columns(
+            0,
+            vec![
+                (ColumnPos { x: 0, z: 0 }, rocky),
+                (ColumnPos { x: 1, z: 0 }, air()),
+                (ColumnPos { x: 0, z: 1 }, air()),
+            ],
+        );
+        lod.flush();
+        assert_eq!(lod.empty(bottom), None, "3 of 4 columns");
+        assert_eq!(lod.empty(top), None, "3 of 4 columns");
+        lod.columns(0, vec![(ColumnPos { x: 1, z: 1 }, air())]);
+        lod.flush();
+        assert!(!served(&lod.section(bottom).expect("a block")).0.all_air());
+        assert_eq!(lod.section(top), None, "air is not kept as a message");
+        let bytes = lod.empty(top).expect("complete and empty");
+        let Ok(ChunkStream::LodSection(p)) = ChunkStream::decode(&bytes) else {
+            panic!("not a LodSection message");
+        };
+        assert_eq!(p.dimension, 0);
+        assert_eq!(
+            (p.key.level, p.key.x, p.key.y, p.key.z),
+            (1, 0, 1, 0),
+            "the section asked for"
+        );
+        let (s, emitters) = served(&bytes);
+        assert!(s.all_air());
+        assert!(emitters.is_empty());
+        // Not complete: another column, another level, another dimension.
+        for key in [(0, 1, (1, 1, 0)), (0, 2, (0, 0, 0)), (1, 1, (0, 1, 0))] {
+            assert_eq!(lod.empty(key), None, "{key:?}");
+        }
+        // The stone dug away: its section is answered empty too.
+        lod.columns(0, vec![(ColumnPos { x: 0, z: 0 }, air())]);
+        lod.flush();
+        assert_eq!(lod.section(bottom), None);
+        assert!(
+            served(&lod.empty(bottom).expect("still complete"))
+                .0
+                .all_air()
+        );
+        assert!(lod.take_changed(0).contains(&(1, (0, 0, 0))));
     }
 
     #[test]
@@ -1062,10 +1162,15 @@ mod tests {
             assert_eq!(again.section(*k).as_deref(), Some(&w[..]), "{k:?}");
         }
         assert_eq!(again.section((0, 4, (5, 0, 5))), None);
+        // Emptiness is not saved: after a restart a section column is known
+        // complete again once its columns arrived.
+        let sky = (0, 2, (4, 1, 0));
+        assert_eq!(again.empty(sky), None, "no column arrived yet");
         // A footprint cleared by edits loses its file.
         again.columns(0, footprint(1, 0, &cols));
         again.columns(0, footprint(1, 0, &vec![Section::new(); 4]));
         again.flush();
+        assert!(again.empty(sky).is_some(), "complete again");
         assert_eq!(again.section((0, 4, (1, 0, 0))), None);
         assert!(again.take_changed(0).contains(&(4, (1, 0, 0))));
         assert!(!dir.join("lod_voxels/dim0/1.0.0.vox").exists());

@@ -111,7 +111,7 @@ The voxel rings of "Model" above, planned in detail for the owner's request of 2
 - **Light.** Client-side and cheap: sky light from exposure within the level, plus an emitter list per section (far torches glow).
 - **Protocol.** `LodSectionRequest` and `ChunkStream::LodSection`, protocol version 12; changes travel in their own event, `LodSectionsChanged` (section keys), next to the tiles' `LodChanged`. Sections are cached on the client like tiles.
 - **Coverage and hand-over.**
-  - Only generated columns are voxelized. A section is served when all its columns exist.
+  - Only generated columns are voxelized. A section is served when all its columns exist. A complete section that is all air is not kept as a message (there are many): the server remembers every complete section column (level, x, z) and answers a request for one of its all-air sections with an empty section (`VoxelLodService::empty`, step 5b). So a client tells air from "not generated yet" and hands a square over from tiles to sections only once every section it asked for is answered. Not saved: after a restart a column counts as complete again once its columns arrived again (generation ahead, a player walking there, or the refill after an edit).
   - Level *n* rings follow the tile rule (2ⁿ⁻¹·D0 … 2ⁿ·D0). Tiles draw beyond level 4 and wherever voxel sections are missing, with one owner per 256 × 256 square.
   - The server generates the rings ahead, in the background, and serves every player from the encoded sections kept in memory (owner, 2026-12-11, open question 27).
 - **Measured** (`lod` example `voxel_lod_size`, 1,024 columns, seed 7, cloud VM 4 vCPU, release; VM numbers, one run per build, two for `classic`'s timings):

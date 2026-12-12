@@ -142,10 +142,10 @@ pub enum ClientEvent {
         columns: u8,
     },
     /// Send these voxel LOD sections of `dimension` (T1-59, ADR-0023),
-    /// nearest first; each one the server holds comes back as a
-    /// [`crate::ChunkStream::LodSection`] stream. Sections the server does
-    /// not hold yet (incomplete or all air) get no answer; a later
-    /// [`ServerEvent::LodSectionsChanged`] names them.
+    /// nearest first; each comes back as a [`crate::ChunkStream::LodSection`]
+    /// stream: a section that is complete and all air as an empty one. A
+    /// section whose columns are not all in yet gets no answer (ask again;
+    /// a later [`ServerEvent::LodSectionsChanged`] names it too).
     LodSectionRequest {
         /// The dimension the client is in.
         dimension: u8,

@@ -153,3 +153,26 @@ The height tiles of the same view hold ≈ 2.5 M vertices (`lod.md`). The first 
 
 - **A decision for the owner** (task file and `lod.md`): 87–91 % of the vertices are the walls of caves nobody can see from outside. Sections will be drawn with that air filled. Whether the server sends them filled, or each client fills them, is not settled: written as ADR-0024 (Proposed) for the owner; no client step that depends on it was started.
 - Light (ADR-0023 decision 3) is not in the mesh: the triangles carry a color only.
+
+## Part 2, step 5b: air against "not generated yet" (2026-12-12, in progress)
+
+### What was done
+
+- **ADR-0024 (Proposed):** enclosed air is filled in voxel LOD sections; the owner decides, and chooses where (the server, recommended; or each client). Its row is in `docs/adr/README.md`; `lod.md`, `performance-budgets.md` and the task file point to it.
+- **The server answers a request for a complete all-air section with an empty section** (`VoxelLodService::empty`). The client could not tell air from "not generated yet": only sections with a block or an emitter were answered. The service now keeps the complete section columns (level, x, z) per dimension, recorded in `publish` when a footprint's last column arrives; an empty section is made on request, not kept (about 38,500 columns against about 530,000 sections at far view 256). `conn.rs` answers `section(key)` or else `empty(key)`.
+- **Docs:** `lod.md` ("Coverage and hand-over"), `networking-protocol.md`, the doc comment of `ClientEvent::LodSectionRequest`.
+- **Tests:** `voxel_lod::a_complete_section_column_answers_its_empty_sections` (complete column: empty answer that decodes to an all-air section with the key asked for; an incomplete column, another level and another dimension: nothing; a served section emptied by an edit: answered empty; `take_changed` names it). The restart test checks that emptiness is not saved and returns with the columns. End to end, `voxel_lod_sections_are_announced_and_served` asks for the top of the world over a served level-1 section and gets an empty section.
+
+### Numbers
+
+No performance number. Test times, so that the next session knows what to expect: the owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, Windows), **debug** test build, one run each: the 8 `voxel_lod` unit tests 0.07 s, the end-to-end test 1.30 s. Not run in release for this step: CI runs the same tests.
+
+### What went wrong
+
+- The unit test's column held one stone block, which the mip rule drops at level 1 (two of eight children make a voxel), so nothing was served and the test failed at its first assertion. The test's column holds two blocks now; the code was right.
+- The end-to-end test sent its second request on a second bi stream. The server reads a client's events from one stream (`read_client_events` accepts the first), so nothing came back and the test ran into its deadline. The second request goes over the first stream, as the game's client does.
+- The end-to-end test was run once with `empty` taken out of the handler: it fails (the deadline), so the test covers the handler, not only the service.
+
+### Issues encountered
+
+- **Completeness is not saved.** After a restart the pyramid is empty and so is the set of complete section columns: saved sections are served, all-air ones are not answered, and a square stays on the height tiles until the columns arrived again (generation ahead around the spawn and each player, a player walking there, or the refill after an edit in a saved footprint). No holes either way, since a client hands a square over only when every section it asked for is answered. A follow-up can save 85 bits of completeness per group file.
