@@ -316,54 +316,69 @@ pub fn mip_into(
     rule: MipRule,
     table: &ClassTable,
 ) {
+    for (c, child) in children.into_iter().enumerate() {
+        mip_octant(out, child, c, level, rule, table);
+    }
+}
+
+/// One eighth of [`mip_into`]: the 8³ voxels of `out` that child `c` (in
+/// [`child_of`] order) covers, from that child alone (`None`: air). A
+/// voxel depends only on the child under it, so a changed child needs only
+/// its own octant redone (the pyramid's incremental build, ADR-0023).
+pub fn mip_octant(
+    out: &mut [BlockStateId; SECTION_VOLUME],
+    child: Option<&[BlockStateId; SECTION_VOLUME]>,
+    c: usize,
+    level: u8,
+    rule: MipRule,
+    table: &ClassTable,
+) {
     let threshold = if level <= 1 {
         rule.l1_opaque
     } else {
         rule.opaque
     };
     const HALF: usize = EDGE / 2;
-    for (c, child) in children.into_iter().enumerate() {
-        let (ox, oz, oy) = ((c & 1) * HALF, ((c >> 1) & 1) * HALF, (c >> 2) * HALF);
-        let uniform = match child {
-            None => Some(BlockStateId::AIR),
-            Some(g) => {
-                let s = g[0];
-                g.iter()
-                    .all(|&t| t == s)
-                    .then(|| pick(&[s; 8], table, threshold, rule.filled))
-            }
-        };
-        if let Some(v) = uniform {
-            for y in 0..HALF {
-                for z in 0..HALF {
-                    let i = index(ox, oy + y, oz + z);
-                    out[i..i + HALF].fill(v);
-                }
-            }
-            continue;
+    let (ox, oz, oy) = ((c & 1) * HALF, ((c >> 1) & 1) * HALF, ((c >> 2) & 1) * HALF);
+    let uniform = match child {
+        None => Some(BlockStateId::AIR),
+        Some(g) => {
+            let s = g[0];
+            g.iter()
+                .all(|&t| t == s)
+                .then(|| pick(&[s; 8], table, threshold, rule.filled))
         }
-        let Some(g) = child else {
-            continue;
-        };
+    };
+    if let Some(v) = uniform {
         for y in 0..HALF {
             for z in 0..HALF {
-                let (r0, r1) = (index(0, 2 * y, 2 * z), index(0, 2 * y, 2 * z + 1));
-                let (r2, r3) = (index(0, 2 * y + 1, 2 * z), index(0, 2 * y + 1, 2 * z + 1));
-                let row = index(ox, oy + y, oz + z);
-                for x in 0..HALF {
-                    let bx = 2 * x;
-                    let cube = [
-                        g[r0 + bx],
-                        g[r0 + bx + 1],
-                        g[r1 + bx],
-                        g[r1 + bx + 1],
-                        g[r2 + bx],
-                        g[r2 + bx + 1],
-                        g[r3 + bx],
-                        g[r3 + bx + 1],
-                    ];
-                    out[row + x] = pick(&cube, table, threshold, rule.filled);
-                }
+                let i = index(ox, oy + y, oz + z);
+                out[i..i + HALF].fill(v);
+            }
+        }
+        return;
+    }
+    let Some(g) = child else {
+        return;
+    };
+    for y in 0..HALF {
+        for z in 0..HALF {
+            let (r0, r1) = (index(0, 2 * y, 2 * z), index(0, 2 * y, 2 * z + 1));
+            let (r2, r3) = (index(0, 2 * y + 1, 2 * z), index(0, 2 * y + 1, 2 * z + 1));
+            let row = index(ox, oy + y, oz + z);
+            for x in 0..HALF {
+                let bx = 2 * x;
+                let cube = [
+                    g[r0 + bx],
+                    g[r0 + bx + 1],
+                    g[r1 + bx],
+                    g[r1 + bx + 1],
+                    g[r2 + bx],
+                    g[r2 + bx + 1],
+                    g[r3 + bx],
+                    g[r3 + bx + 1],
+                ];
+                out[row + x] = pick(&cube, table, threshold, rule.filled);
             }
         }
     }

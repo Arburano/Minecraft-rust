@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine_core::jobs::JobPool;
+use lod::pyramid::Pyramid;
 use lod::voxel::{ClassTable, MAX_VOXEL_LEVEL, MipRule, VoxelClass, mip, mip_into, remip_at};
 use world::registry::RenderLayer;
 use world::{BlockStateId, ColumnPos, SECTION_VOLUME, Section, WorldBounds};
@@ -93,11 +94,13 @@ fn main() {
     // Level 0: the world sections (non-air only), and their own sizes.
     let mut level: HashMap<Key, Grid> = HashMap::new();
     let (mut col_mem, mut col_zstd) = (0usize, 0usize);
+    let mut columns: Vec<(ColumnPos, Vec<Section>)> = Vec::new();
     for p in protos {
         let Some(col) = p.into_column(&reg) else {
             continue;
         };
         let pos = col.pos();
+        columns.push((pos, col.sections().to_vec()));
         let mut enc = Vec::new();
         for (sy, s) in col.sections().iter().enumerate() {
             col_mem += s.storage_bytes();
@@ -183,6 +186,80 @@ fn main() {
         100.0 * all_zstd as f64 / col_zstd as f64,
         all_mem as f64 / 1048576.0 * 1000.0 / cols,
         all_zstd as f64 / 1048576.0 * 1000.0 / cols,
+    );
+
+    // The pyramid (part 2): built column by column, checked against the
+    // reference levels above, then kept current by section edits.
+    let mut pyr = Pyramid::new(rule, table.clone());
+    let mut insert_times = Vec::with_capacity(columns.len());
+    for (pos, sections) in &columns {
+        let t = Instant::now();
+        pyr.insert_column(*pos, sections);
+        insert_times.push(t.elapsed());
+    }
+    for lvl in 1..=MAX_VOXEL_LEVEL {
+        let want = &pyramid[usize::from(lvl)];
+        assert_eq!(pyr.sections_per_level()[usize::from(lvl - 1)], want.len());
+        let mut got = Box::new([BlockStateId::AIR; SECTION_VOLUME]);
+        for (k, g) in want {
+            pyr.section(lvl, *k)
+                .expect("pyramid section")
+                .unpack_into(&mut got);
+            assert_eq!(*got, **g, "pyramid differs at level {lvl}, {k:?}");
+        }
+    }
+    let total: Duration = insert_times.iter().sum();
+    insert_times.sort();
+    println!(
+        "pyramid built column by column (same as the reference): {:.1} ms for {} columns, per column p50 {:.3} ms, p99 {:.3} ms; memory {:.2} MiB",
+        total.as_secs_f64() * 1e3,
+        columns.len(),
+        pct(&insert_times, 0.5),
+        pct(&insert_times, 0.99),
+        pyr.storage_bytes() as f64 / 1048576.0
+    );
+    // The same in batches of 64 columns (a generator batch).
+    let mut batched = Pyramid::new(rule, table.clone());
+    let mut batch_times = Vec::new();
+    for chunk in columns.chunks(64) {
+        let t = Instant::now();
+        batched.insert_columns(chunk.iter().map(|(p, s)| (*p, s.as_slice())));
+        batch_times.push(t.elapsed());
+    }
+    assert_eq!(batched.sections_per_level(), pyr.sections_per_level());
+    let total: Duration = batch_times.iter().sum();
+    println!(
+        "pyramid built in batches of 64 columns: {:.1} ms, {:.3} ms per column",
+        total.as_secs_f64() * 1e3,
+        total.as_secs_f64() * 1e3 / columns.len() as f64
+    );
+    pyr.take_changed();
+    let mut pedit_times = Vec::with_capacity(1000);
+    let n_columns = columns.len();
+    for i in 0..1000usize {
+        let (pos, sections) = &mut columns[(i * 37) % n_columns];
+        let sy = 3 + i % 4;
+        let Some(sec) = sections.get_mut(sy) else {
+            continue;
+        };
+        let local = ((i * 5) % 16, (i * 3) % 16, (i * 7) % 16);
+        let b = if i % 2 == 0 {
+            BlockStateId::AIR
+        } else {
+            BlockStateId(1)
+        };
+        sec.set(lod::voxel::index(local.0, local.1, local.2), b);
+        let t = Instant::now();
+        pyr.section_changed(*pos, sy, sec);
+        pedit_times.push(t.elapsed());
+    }
+    pedit_times.sort();
+    println!(
+        "pyramid, one section edit (octant per level, 1,000 edits, {} sections changed): p50 {:.1} µs, p99 {:.1} µs, max {:.1} µs",
+        pyr.take_changed().len(),
+        pct(&pedit_times, 0.5) * 1e3,
+        pct(&pedit_times, 0.99) * 1e3,
+        pct(&pedit_times, 1.0) * 1e3,
     );
 
     // One edit: a block in section (3, 5, 3) changes; its 4 ancestors are

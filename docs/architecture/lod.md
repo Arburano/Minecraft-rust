@@ -119,6 +119,7 @@ The voxel rings of "Model" above, planned in detail for the owner's request of 2
   - Reference mip step: 0.08–0.38 ms per section.
   - Optimized mip step (`mip_into`, part 2: a class table, counters instead of lists, no allocation, missing and uniform children in one step): **p50 0.03–0.06 ms** per section, the same result on every generated section of both builds; level 1 on the `lod` bench `voxel_mip`: 194 → 48 µs per section (4.0×).
   - One edit: 4 whole ancestors rebuilt take 0.83–1.41 ms; one voxel per level takes **p50 0.9–1.4 µs, p99 2.3–3.2 µs**.
+  - **The pyramid** (`lod::pyramid::Pyramid`, part 2): levels 1–4 of one dimension as palette sections, fed whole columns and edited sections. A voxel depends only on the child under it, so a column or an edit redoes one octant per level (`lod::voxel::mip_octant`) and stops where nothing changed; the result equals building every level whole (tests, and every section of 1,024 generated columns of both builds). Completeness is counted per footprint (2ⁿ × 2ⁿ columns). Cost on the VM: **0.14 ms per column** in batches of 64 columns (0.28–0.31 ms p50 one column at a time: every ancestor is unpacked and packed per call); one edited section **p50 15–17 µs, p99 40–50 µs**.
   - Builds `classic` and `classic_plus`; table in ADR-0023.
 - **Not measured yet:** vertices per section and frame time with voxel levels (part 2, before/after at far view 256).
 
