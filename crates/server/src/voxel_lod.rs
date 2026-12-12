@@ -156,6 +156,53 @@ impl VoxelLodService {
     }
 }
 
+/// Columns per side of a level-4 footprint (one level-4 section column:
+/// 256 × 256 blocks).
+pub const FOOTPRINT_COLUMNS: i32 = 1 << MAX_VOXEL_LEVEL;
+
+/// The level-4 footprints to generate ahead around `center` (a column), in
+/// footprint coordinates, nearest first (ADR-0023 decision 6): square rings
+/// of footprints out to every footprint that reaches within `radius`
+/// columns (Chebyshev) of `center`. Generating whole footprints in this
+/// order completes sections of every level as early as possible (a level-4
+/// section needs all 16 × 16 columns under it).
+#[must_use]
+pub fn ahead_footprints(center: ColumnPos, radius: i32) -> Vec<(i32, i32)> {
+    let f = |v: i32| v.div_euclid(FOOTPRINT_COLUMNS);
+    let (cx, cz) = (f(center.x), f(center.z));
+    let r = radius.max(0);
+    let (x0, x1) = (f(center.x - r), f(center.x + r));
+    let (z0, z1) = (f(center.z - r), f(center.z + r));
+    let rings = (cx - x0).max(x1 - cx).max(cz - z0).max(z1 - cz);
+    let mut out = Vec::new();
+    for ring in 0..=rings {
+        for x in cx - ring..=cx + ring {
+            for z in cz - ring..=cz + ring {
+                if (x - cx).abs().max((z - cz).abs()) == ring
+                    && (x0..=x1).contains(&x)
+                    && (z0..=z1).contains(&z)
+                {
+                    out.push((x, z));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The columns of one level-4 footprint, nearest to `center` first.
+#[must_use]
+pub fn footprint_columns((fx, fz): (i32, i32), center: ColumnPos) -> Vec<ColumnPos> {
+    let mut out: Vec<ColumnPos> = (0..FOOTPRINT_COLUMNS * FOOTPRINT_COLUMNS)
+        .map(|i| ColumnPos {
+            x: fx * FOOTPRINT_COLUMNS + i % FOOTPRINT_COLUMNS,
+            z: fz * FOOTPRINT_COLUMNS + i / FOOTPRINT_COLUMNS,
+        })
+        .collect();
+    out.sort_by_key(|c| (c.x - center.x).abs().max((c.z - center.z).abs()));
+    out
+}
+
 /// One dimension on the thread: its pyramid and its emitter index.
 struct Dimension {
     pyramid: Pyramid,
@@ -544,5 +591,43 @@ mod tests {
         assert!(changed.contains(&(4, (0, 0, 0))), "{changed:?}");
         // Other dimensions see nothing.
         assert!(lod.take_changed(1).is_empty());
+    }
+
+    #[test]
+    fn ahead_footprints_cover_the_radius_nearest_first_once() {
+        for (center, radius) in [
+            (ColumnPos { x: 0, z: 0 }, 0),
+            (ColumnPos { x: 5, z: -3 }, 40),
+            (ColumnPos { x: -17, z: 31 }, 192),
+        ] {
+            let fps = ahead_footprints(center, radius);
+            let f = |v: i32| v.div_euclid(FOOTPRINT_COLUMNS);
+            assert_eq!(fps.first(), Some(&(f(center.x), f(center.z))));
+            // Reference: every column within the radius lies in exactly
+            // one listed footprint, and nothing else is listed.
+            let want: HashSet<(i32, i32)> = (center.x - radius..=center.x + radius)
+                .flat_map(|x| (center.z - radius..=center.z + radius).map(move |z| (f(x), f(z))))
+                .collect();
+            let got: HashSet<(i32, i32)> = fps.iter().copied().collect();
+            assert_eq!(got.len(), fps.len(), "no duplicates");
+            assert_eq!(got, want);
+            // Nearest first: rings never go back.
+            let ring = |&(x, z): &(i32, i32)| (x - f(center.x)).abs().max((z - f(center.z)).abs());
+            assert!(fps.windows(2).all(|w| ring(&w[0]) <= ring(&w[1])));
+        }
+    }
+
+    #[test]
+    fn footprint_columns_are_the_footprint_nearest_first() {
+        let center = ColumnPos { x: 3, z: 40 };
+        let cols = footprint_columns((0, 2), center);
+        assert_eq!(cols.len(), 256);
+        assert_eq!(cols[0], center);
+        let set: HashSet<ColumnPos> = cols.iter().copied().collect();
+        assert_eq!(set.len(), 256);
+        assert!(
+            cols.iter()
+                .all(|c| (0..16).contains(&c.x) && (32..48).contains(&c.z))
+        );
     }
 }
