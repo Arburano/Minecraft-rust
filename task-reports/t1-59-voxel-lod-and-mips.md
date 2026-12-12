@@ -151,8 +151,54 @@ The height tiles of the same view hold ≈ 2.5 M vertices (`lod.md`). The first 
 
 ### Issues encountered
 
-- **A decision for the owner** (task file and `lod.md`): 87–91 % of the vertices are the walls of caves nobody can see from outside. Sections will be drawn with that air filled. Whether the server sends them filled, or each client fills them, is not settled: written as ADR-0024 (Proposed) for the owner; no client step that depends on it was started.
+- **A decision for the owner** (task file and `lod.md`): 87–91 % of the vertices are the walls of caves nobody can see from outside. Sections will be drawn with that air filled. Whether the server sends them filled, or each client fills them, is not settled: written as ADR-0024 (Proposed) for the owner; no client step that depends on it was started. **Decided the same day (see the next section).**
 - Light (ADR-0023 decision 3) is not in the mesh: the triangles carry a color only.
+
+## Part 2, ADR-0024: enclosed air is filled by the server (2026-12-12, in progress)
+
+### What was done
+
+- **Owner decision (2026-12-12, in chat): "variant A", the server fills.** ADR-0024 is Accepted; its decision, consequences and alternatives say what was chosen (the client-fills variant moved to the alternatives).
+- **`lod::enclosed::EnclosedAir`:** which voxels of a section column are air that no path of air leads to the column's top layer from. A flood fill from the top layer, six ways, one voxel layer at a time: a row of 16 cells is a bitmask, a run of air that holds an open cell is taken whole, and a layer's newly open cells seed the layers under and over it. `scan` names the sections that hold such air, `fill` writes it into a section.
+- **The server:** `VoxelLodService::publish` groups the sections to encode by section column. For a column it scans, remembers which sections are served filled (per column, a bit per y), and encodes each section whose content or fill changed: changed ones, those filled before, those filled now. The fill state is the opaque state of the column's lowest section that holds one. The pyramid keeps the air; what is saved on disk is the filled message.
+- **Tests:** in `lod`: air under a roof, air under an overhang reached from the side, a pocket over a tunnel (reached only by going up again), and equality with the obvious queue on random columns (8 air densities × 30 rounds × 1–3 sections, every cell compared). In `server`: a closed layer of air is served filled while the pyramid built the same way keeps the air; a way up through the roof in one of four columns serves it as air and is announced; closing it fills it again. The example `voxel_lod_mesh` now measures with the shipped rule instead of its own flood fill.
+- **Docs:** ADR-0024, `docs/adr/README.md`, `lod.md`, `performance-budgets.md`, the task file. New `lod` bench `enclosed_air`.
+
+### Numbers
+
+The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads, Windows), release.
+
+- `cargo run --release -p lod --example voxel_lod_mesh -- 64 <build> sky`, 4,096 columns, seed 7, one run each. The vertices are those of the earlier measurement (the shipped rule gives the same result as the flood fill it replaces): level 1 1,491,384 vertices in `classic`.
+
+| Per section column | `classic` | `classic_plus` |
+| --- | --- | --- |
+| Finding the air, level 1 / 2 / 3 / 4 | 51 / 31 / 18 / 10 µs | 56 / 31 / 17 / 10 µs |
+| Filling it, level 1 / 2 / 3 / 4 | 33 / 16 / 6 / 1 µs | 40 / 17 / 5 / 2 µs |
+
+  An edit touches four section columns, one per level: 0.13 ms to find the air on the voxel LOD thread, 0.06 ms to fill it, before the encoding (ADR-0024 estimated 0.2 ms). When the rings are generated, every column is scanned once: about 2.8 s for the 116,000 columns of far view 256 at 16 · view distance, next to the pyramid's 16 s.
+
+- `lod` bench `enclosed_air` (criterion, 100 samples, 1 run), classic seed 7, 16 × 16 columns, one iteration over every section column of the area (64 at level 1, 16, 4, 1). Per column, finding the air:
+
+| Level | Time per iteration | Per column |
+| --- | --- | --- |
+| 1 | 3.70 ms (3.62–3.80) | **58 µs** |
+| 2 | 597 µs (586–609) | **37 µs** |
+| 3 | 97.0 µs (92.0–102.4) | **24 µs** |
+| 4 | 13.4 µs (12.9–14.0) | **13 µs** |
+
+  With the example's filling times: about **0.19 ms per edit** before the encoding.
+
+### What went wrong
+
+- **The first implementation was wrong.** It swept the column from the top layer down once, which is a flood fill only for paths that never go up. Its test against the obvious queue failed on the first random column with a pocket that opens downwards. It is a worklist of layers now, and the pocket-over-a-tunnel case has a test of its own.
+- In the rewrite the row buffer was sized for one row per voxel layer instead of one per `(layer, z)`; four tests failed on the first slice. The size follows the layout now.
+- The obvious queue in the test used `then_some` with an index computed eagerly, which overflowed for a neighbor outside the column; it is `then` now.
+- The criterion bench's closures captured the pyramid by value; they hold a reference now.
+
+### Issues encountered
+
+- **Known limit of the rule (in ADR-0024):** the flood stays inside one section column. A cave mouth at a column's border shows the fill where the cave continues in the next column, and a roof wider than a column (32 blocks at level 1, 256 at level 4) hides the space under it. To be looked for on the screenshot route; a flood across columns is the alternative if it shows.
+- The scan reads every non-air section of the column as blocks (4,096 cells each): about half of the level-1 time. Reading the packed palette directly would halve it; not needed against the budget.
 
 ## Part 2, step 5b: air against "not generated yet" (2026-12-12, in progress)
 

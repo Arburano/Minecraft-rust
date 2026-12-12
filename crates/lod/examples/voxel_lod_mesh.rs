@@ -18,9 +18,10 @@
 //! - `solid`: the air under each block column's surface is filled with
 //!   stone before the pyramid is built (the rule that would lose overhangs,
 //!   arches and the space under trees);
-//! - `sky`: at every level, air of a section column that is not connected
-//!   to the sky within that column is filled (a flood fill from the top
-//!   layer, six ways); what is open to the side stays.
+//! - `sky`: the shipped rule (ADR-0024, [`lod::enclosed`]): at every level,
+//!   air of a section column that is not reached from the sky within that
+//!   column is filled; what is open to the side, under an overhang or
+//!   behind a cave mouth stays. Prints the time per section column.
 //!
 //! Prints, per level: sections, sections with faces, vertices, vertices per
 //! 1,000 columns, the share of each face direction and the mesh time; then
@@ -32,12 +33,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine_core::jobs::JobPool;
+use lod::enclosed::EnclosedAir;
 use lod::pyramid::Pyramid;
 use lod::voxel::{ClassTable, MAX_VOXEL_LEVEL, MipRule, VoxelClass};
 use lod::{LodSection, SectionKey, SectionMesh};
 use mesh::section::{SectionInput, SectionMesher};
 use world::registry::RenderLayer;
-use world::{BlockStateId, ColumnPos, SECTION_SIZE, SECTION_VOLUME, Section, WorldBounds};
+use world::{BlockStateId, ColumnPos, SECTION_SIZE, Section, WorldBounds};
 use worldgen::{GenContext, Pipeline, WorldgenConfig};
 
 /// A section position at a level: (x, y, z), y counted from the world bottom.
@@ -152,8 +154,10 @@ fn main() {
     // The sections to mesh: the pyramid's, or with the enclosed air filled.
     let height = i32::try_from(columns[0].1.len()).expect("height");
     let mut store: HashMap<(u8, Key), Section> = HashMap::new();
+    let mut filler = EnclosedAir::new();
     for lvl in 1..=MAX_VOXEL_LEVEL {
         let (side, top) = (n >> lvl, (height - 1) >> lvl);
+        let (mut scan_time, mut fill_time, mut scans) = (Duration::ZERO, Duration::ZERO, 0usize);
         for sx in 0..side {
             for sz in 0..side {
                 for sy in 0..=top {
@@ -165,74 +169,35 @@ fn main() {
                 if caves != "sky" {
                     continue;
                 }
-                // One section column as a grid of voxels, (y * 16 + z) * 16 + x.
-                let (w, h) = (16usize, (top as usize + 1) * 16);
-                let mut grid = vec![BlockStateId::AIR; w * w * h];
-                let mut buf = [BlockStateId::AIR; SECTION_VOLUME];
-                for sy in 0..=top {
-                    if let Some(s) = store.get(&(lvl, (sx, sy, sz))) {
-                        s.unpack_into(&mut buf);
-                        let base = sy as usize * SECTION_VOLUME;
-                        grid[base..base + SECTION_VOLUME].copy_from_slice(&buf);
-                    }
-                }
-                // Open air: reached from the top layer, six ways.
-                let mut open = vec![false; grid.len()];
-                let mut queue: Vec<usize> = Vec::new();
-                for i in grid.len() - w * w..grid.len() {
-                    if grid[i] == BlockStateId::AIR {
-                        open[i] = true;
-                        queue.push(i);
-                    }
-                }
-                while let Some(i) = queue.pop() {
-                    let (y, z, x) = (i / (w * w), i / w % w, i % w);
-                    for (dy, dz, dx) in [
-                        (-1, 0, 0),
-                        (1, 0, 0),
-                        (0, -1, 0),
-                        (0, 1, 0),
-                        (0, 0, -1),
-                        (0, 0, 1),
-                    ] {
-                        let (ny, nz, nx) = (y as i32 + dy, z as i32 + dz, x as i32 + dx);
-                        if nx < 0
-                            || nz < 0
-                            || ny < 0
-                            || nx >= w as i32
-                            || nz >= w as i32
-                            || ny >= h as i32
-                        {
-                            continue;
-                        }
-                        let j = (ny * w as i32 * w as i32 + nz * w as i32 + nx) as usize;
-                        if grid[j] == BlockStateId::AIR && !open[j] {
-                            open[j] = true;
-                            queue.push(j);
-                        }
-                    }
-                }
+                // The shipped rule (ADR-0024, `lod::enclosed`): the column's
+                // sections from the pyramid, the enclosed air found, then
+                // filled in copies.
+                let mut col: Vec<Option<Section>> = (0..=top)
+                    .map(|sy| store.get(&(lvl, (sx, sy, sz))).cloned())
+                    .collect();
+                let refs: Vec<Option<&Section>> = col.iter().map(|s| s.as_ref()).collect();
+                let t = Instant::now();
+                let bits = filler.scan(&refs);
+                scan_time += t.elapsed();
+                scans += 1;
                 let stone = reg.state_id("core:stone").unwrap_or(BlockStateId(1));
-                for sy in 0..=top {
-                    let base = sy as usize * SECTION_VOLUME;
-                    let slice = &mut grid[base..base + SECTION_VOLUME];
-                    if !slice
-                        .iter()
-                        .enumerate()
-                        .any(|(i, v)| *v == BlockStateId::AIR && !open[base + i])
-                    {
-                        continue;
+                let t = Instant::now();
+                for (sy, s) in col.iter_mut().enumerate() {
+                    if bits >> sy & 1 == 1 {
+                        filler.fill(sy, s.get_or_insert_with(Section::new), stone);
+                        store.insert((lvl, (sx, sy as i32, sz)), s.clone().expect("filled"));
                     }
-                    for (i, v) in slice.iter_mut().enumerate() {
-                        if *v == BlockStateId::AIR && !open[base + i] {
-                            *v = stone;
-                        }
-                    }
-                    let mut layer = [BlockStateId::AIR; SECTION_VOLUME];
-                    layer.copy_from_slice(slice);
-                    store.insert((lvl, (sx, sy, sz)), Section::from_blocks(&layer));
                 }
+                fill_time += t.elapsed();
             }
+        }
+        if caves == "sky" {
+            let per = |d: Duration| d.as_secs_f64() * 1e6 / scans.max(1) as f64;
+            println!(
+                "    enclosed air ({scans} section columns): finding it {:.0} µs per column, filling {:.0} µs",
+                per(scan_time),
+                per(fill_time)
+            );
         }
     }
 

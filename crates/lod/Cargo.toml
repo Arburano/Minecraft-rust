@@ -24,5 +24,10 @@ criterion = { workspace = true }
 name = "voxel_mip"
 harness = false
 
+# The enclosed air of section columns (ADR-0024).
+[[bench]]
+name = "enclosed_air"
+harness = false
+
 [lints]
 workspace = true
