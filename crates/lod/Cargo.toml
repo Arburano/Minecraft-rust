@@ -11,5 +11,16 @@ publish = false
 world = { path = "../world" }
 bytemuck = { workspace = true }
 
+[dev-dependencies]
+# The `voxel_lod_size` example measures the T1-59 design on generated terrain.
+worldgen = { path = "../worldgen" }
+engine-core = { path = "../engine-core" }
+zstd = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "voxel_mip"
+harness = false
+
 [lints]
 workspace = true

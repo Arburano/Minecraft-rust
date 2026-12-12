@@ -1,6 +1,6 @@
 # T1-36. Smooth light and ambient occlusion
 
-- **Status:** done (2026-12-05, cloud; owner: look and frame cost on the laptop)
+- **Status:** needs-owner (2026-12-05, cloud; owner: look and frame cost on the laptop)
 - **Depends on:** T1-35
 - **Owner:** agent (cloud)
 

@@ -502,6 +502,9 @@ async fn receive_columns(
                 let payload = match ChunkStream::decode(&bytes).ok()? {
                     ChunkStream::Column(p) => p,
                     ChunkStream::Lod(p) => return decode_lod(&p, &registry, &remap),
+                    // Voxel LOD sections (T1-59): the server does not send
+                    // them yet; the client part comes in a later step.
+                    ChunkStream::LodSection(_) => return None,
                 };
                 if focus.is_some_and(|f| !f.wants(payload.pos.into())) {
                     // Not needed now: kept compressed, decoded when needed.
@@ -581,7 +584,8 @@ async fn receive_events(
                             None => continue,
                         }
                     }
-                    ServerEvent::Chat { .. } => continue,
+                    // Voxel LOD sections (T1-59): not drawn yet (step 5).
+                    ServerEvent::Chat { .. } | ServerEvent::LodSectionsChanged { .. } => continue,
                 };
                 if events.send(out).is_err() {
                     return;

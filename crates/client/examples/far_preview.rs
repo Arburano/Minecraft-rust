@@ -78,7 +78,7 @@ fn main() {
             &mut verts,
         );
         total += verts.len();
-        far.set_tile(&device, tile.key, &verts);
+        far.set_tile(&device, &queue, tile.key, &verts);
     }
     let reach = (far_chunks * 16.0) as f32;
     let vp = perspective(70f32.to_radians(), W as f32 / H as f32, 2.0, reach + 256.0)

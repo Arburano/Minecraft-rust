@@ -73,6 +73,52 @@ const SPAWN_KEEP: i32 = 2;
 /// The partition key of the spawn anchor.
 const ANCHOR: &str = "";
 
+/// Ahead columns in flight at most (storage and generation together).
+const AHEAD_IN_FLIGHT: usize = 8;
+
+/// Columns generated ahead for the voxel LOD (T1-59).
+#[derive(Default)]
+struct Ahead {
+    /// Radius in columns around each centre (0: off).
+    radius: i32,
+    /// Columns still to ask for, in order (the footprint being filled,
+    /// and refilled footprints in front).
+    queue: std::collections::VecDeque<ColumnPos>,
+    /// Footprints still to fill, nearest to their centre first, with the
+    /// centre (column order inside the footprint).
+    footprints: std::collections::VecDeque<((i32, i32), ColumnPos)>,
+    /// Footprints ever put in `footprints`: each is filled once.
+    listed: HashSet<(i32, i32)>,
+    /// Footprints that were ring centres (the spawn's and each player's).
+    centres: HashSet<(i32, i32)>,
+    /// Asked for ahead, not arrived.
+    pending: HashSet<ColumnPos>,
+    /// Arrived at least once (play or ahead): not asked for again.
+    seen: HashSet<ColumnPos>,
+    /// Level-4 footprints whose columns were queued again after an edit
+    /// (saved voxel LOD sections, columns not all arrived since start).
+    refilled: HashSet<(i32, i32)>,
+}
+
+impl Ahead {
+    /// Puts the rings around `center` in front of the footprints still to
+    /// fill, once per footprint `center` stands in; footprints already
+    /// listed keep their place.
+    fn centre(&mut self, center: ColumnPos) {
+        let f = |c: i32| c.div_euclid(crate::voxel_lod::FOOTPRINT_COLUMNS);
+        if self.radius == 0 || !self.centres.insert((f(center.x), f(center.z))) {
+            return;
+        }
+        let new: Vec<(i32, i32)> = crate::voxel_lod::ahead_footprints(center, self.radius)
+            .into_iter()
+            .filter(|fp| self.listed.insert(*fp))
+            .collect();
+        for fp in new.into_iter().rev() {
+            self.footprints.push_front((fp, center));
+        }
+    }
+}
+
 fn spawn_column() -> ColumnPos {
     ColumnPos {
         x: (WORLD_SPAWN[0] / 16.0).floor() as i32,
@@ -314,6 +360,12 @@ pub struct World {
     /// The far-LOD service that learns the surfaces of edited columns
     /// (T1-43); `None` until [`World::set_lod`].
     lod: Option<Arc<crate::lod::LodService>>,
+    /// The voxel LOD pyramids (T1-59): fed every arrived and edited column;
+    /// `None` until [`World::set_voxel_lod`].
+    voxel_lod: Option<Arc<crate::voxel_lod::VoxelLodService>>,
+    /// Columns generated ahead for the voxel LOD rings (ADR-0023 decision
+    /// 6); empty until [`World::set_voxel_lod_ahead`].
+    ahead: Ahead,
     /// LOD tiles dirtied by edits since they were last announced.
     lod_dirty: HashSet<protocol::LodTileXz>,
     /// Edited surfaces changed since the last save.
@@ -448,6 +500,8 @@ impl World {
             #[cfg(feature = "moving_grids")]
             grids: None,
             lod: None,
+            voxel_lod: None,
+            ahead: Ahead::default(),
             lod_dirty: HashSet::new(),
             lod_unsaved: false,
             modes: GameModeRules::default(),
@@ -466,6 +520,111 @@ impl World {
         let rid = *self.owner.get(id)?;
         let r = self.regions.iter().find(|r| r.id == rid)?;
         r.player(id).map(|p| (p.mode, p.inventory.clone()))
+    }
+
+    /// Hands every column that arrives or is edited to the voxel LOD
+    /// pyramids from now on (T1-59, ADR-0023).
+    pub fn set_voxel_lod(&mut self, voxel_lod: Arc<crate::voxel_lod::VoxelLodService>) {
+        self.voxel_lod = Some(voxel_lod);
+    }
+
+    /// Generates the columns within `radius` columns of the spawn ahead of
+    /// need, for the voxel LOD rings (T1-59, ADR-0023 decision 6): whole
+    /// level-4 footprints nearest first, at background priority and only
+    /// while no column a player needs is pending. They go to the voxel LOD
+    /// and to disk, not into the regions or the column cache.
+    /// Players get rings of their own as they reach new footprints
+    /// (nearest the newest centre first).
+    pub fn set_voxel_lod_ahead(&mut self, radius: i32) {
+        self.ahead = Ahead {
+            radius: radius.max(0),
+            ..Ahead::default()
+        };
+        self.centre_ahead(spawn_column());
+    }
+
+    /// Puts the rings around `center` in front of the footprints still to
+    /// fill, once per footprint it stands in.
+    fn centre_ahead(&mut self, center: ColumnPos) {
+        self.ahead.centre(center);
+    }
+
+    /// Gives every player rings of their own (ADR-0023 decision 6:
+    /// players far apart extend the generated area around each of them).
+    fn centre_ahead_on_players(&mut self) {
+        if self.ahead.radius == 0 {
+            return;
+        }
+        let f = |c: i32| c.div_euclid(crate::voxel_lod::FOOTPRINT_COLUMNS);
+        // Only players in a footprint that was not a centre yet: no
+        // allocation on an ordinary tick.
+        let new: Vec<ColumnPos> = self
+            .regions
+            .iter()
+            .flat_map(|r| {
+                r.player_ids()
+                    .filter_map(|id| r.player(id))
+                    .map(|p| p.column())
+            })
+            .filter(|c| !self.ahead.centres.contains(&(f(c.x), f(c.z))))
+            .collect();
+        for c in new {
+            self.centre_ahead(c);
+        }
+    }
+
+    /// After a restart the voxel LOD pyramid is empty, so an edit in a
+    /// footprint with saved sections would not reach them until every
+    /// column under it arrives again (T1-59 step 4c): queue those columns
+    /// first among the ahead columns (storage, background priority).
+    fn refill_voxel_lod(&mut self, edited: impl Iterator<Item = ColumnPos>) {
+        let Some(v) = &self.voxel_lod else {
+            return;
+        };
+        let f = |c: i32| c.div_euclid(crate::voxel_lod::FOOTPRINT_COLUMNS);
+        for c in edited {
+            let fp = (f(c.x), f(c.z));
+            if self.ahead.refilled.contains(&fp) || !v.saved(self.dimension.0, fp) {
+                continue;
+            }
+            self.ahead.refilled.insert(fp);
+            let missing: Vec<ColumnPos> = crate::voxel_lod::footprint_columns(fp, c)
+                .into_iter()
+                .filter(|p| !self.ahead.seen.contains(p))
+                .collect();
+            for p in missing.into_iter().rev() {
+                self.ahead.queue.push_front(p);
+            }
+        }
+    }
+
+    /// Sends the next ahead columns to storage, while no play column waits.
+    fn request_ahead(&mut self) {
+        if self.voxel_lod.is_none() || !self.pending.is_empty() {
+            return;
+        }
+        let limit = AHEAD_IN_FLIGHT;
+        while self.ahead.pending.len() < limit {
+            if self.ahead.queue.is_empty() {
+                let Some((fp, center)) = self.ahead.footprints.pop_front() else {
+                    break;
+                };
+                self.ahead
+                    .queue
+                    .extend(crate::voxel_lod::footprint_columns(fp, center));
+            }
+            let Some(c) = self.ahead.queue.pop_front() else {
+                break;
+            };
+            if self.ahead.seen.contains(&c)
+                || self.ahead.pending.contains(&c)
+                || self.cache.contains_key(&c)
+            {
+                continue;
+            }
+            self.ahead.pending.insert(c);
+            let _ = self.storage.tx.send(Request::Load(c));
+        }
     }
 
     /// Hands the surfaces of edited columns to `lod` from now on, so far
@@ -876,14 +1035,15 @@ impl World {
                         Arc::clone(&self.registry),
                     );
                     let dim = self.dimension.0;
-                    self.jobs
-                        .submit(Priority::Visible, CancelToken::new(), move |_| {
-                            let col = pipeline.generate(&ctx, pos).into_column(&registry);
-                            Job::Generated(
-                                pos,
-                                col.and_then(|c| encode(&c, dim).ok().map(|b| (c, b))),
-                            )
-                        });
+                    let class = if self.ahead.pending.contains(&pos) {
+                        Priority::Background
+                    } else {
+                        Priority::Visible
+                    };
+                    self.jobs.submit(class, CancelToken::new(), move |_| {
+                        let col = pipeline.generate(&ctx, pos).into_column(&registry);
+                        Job::Generated(pos, col.and_then(|c| encode(&c, dim).ok().map(|b| (c, b))))
+                    });
                 }
                 Reply::Error(e) => eprintln!("server: {e}"),
             }
@@ -920,19 +1080,33 @@ impl World {
         if arrived.is_empty() {
             return;
         }
+        let mut voxel_feed = Vec::new();
         for (pos, c) in arrived {
             self.pending.remove(&pos);
+            self.ahead.seen.insert(pos);
+            let ahead = self.ahead.pending.remove(&pos);
             let Some((column, bytes)) = c else {
                 eprintln!("server: column {pos:?} could not be loaded or generated");
                 continue;
             };
+            if ahead {
+                // Only for the voxel LOD: no player needs it yet.
+                voxel_feed.push((pos, column.sections().to_vec()));
+                continue;
+            }
             self.cache.insert(pos, bytes);
+            if self.voxel_lod.is_some() {
+                voxel_feed.push((pos, column.sections().to_vec()));
+            }
             if let Some(&(rid, _)) = self.coverage.get(&pos)
                 && let Some(r) = self.region_mut(rid)
                 && r.map.column(pos).is_none()
             {
                 let _ = r.map.insert_column(column);
             }
+        }
+        if let Some(v) = &self.voxel_lod {
+            v.columns(self.dimension.0, voxel_feed);
         }
     }
 
@@ -1164,6 +1338,8 @@ impl World {
     /// tick) or requested from storage and generation.
     fn fill_territories(&mut self) {
         if self.to_fill.is_empty() {
+            self.centre_ahead_on_players();
+            self.request_ahead();
             return;
         }
         let list = std::mem::take(&mut self.to_fill);
@@ -1201,6 +1377,7 @@ impl World {
         }
         let left = self.request(wanted);
         self.to_fill.extend(left);
+        self.request_ahead();
     }
 
     /// Requests columns from storage (generation if never saved). Returns
@@ -1216,6 +1393,10 @@ impl World {
                 continue;
             }
             self.pending.insert(c);
+            // Already asked for ahead: its reply now counts as play.
+            if self.ahead.pending.remove(&c) {
+                continue;
+            }
             let _ = self.storage.tx.send(Request::Load(c));
         }
         left
@@ -1387,12 +1568,16 @@ impl World {
             needs.append(&mut r.out.needs);
             self.held += r.out.held;
         }
+        self.refill_voxel_lod(edited.keys().copied());
         for (&c, &rid) in &edited {
             if let Some(r) = self.regions.iter().find(|r| r.id == rid)
                 && let Some(col) = r.map.column(c)
                 && let Ok(bytes) = encode(col, self.dimension.0)
             {
                 self.cache.insert(c, bytes);
+                if let Some(v) = &self.voxel_lod {
+                    v.columns(self.dimension.0, vec![(c, col.sections().to_vec())]);
+                }
                 if let Some(lod) = &self.lod {
                     let surface = crate::lod::ColumnSurface::of(col);
                     let tiles = lod.column_edited(self.dimension.0, c, surface);
@@ -1413,6 +1598,30 @@ impl World {
                             dimension: self.dimension.0,
                             tiles: chunk.to_vec(),
                         }));
+                    }
+                }
+            }
+        }
+        // Voxel LOD sections that changed or became complete (T1-59), at
+        // the same pace.
+        if self.ticks % LOD_CHANGED_TICKS == 0
+            && let Some(v) = &self.voxel_lod
+        {
+            let sections: Vec<protocol::LodSectionKey> = v
+                .take_changed(self.dimension.0)
+                .into_iter()
+                .map(|(level, (x, y, z))| protocol::LodSectionKey { level, x, y, z })
+                .collect();
+            if !sections.is_empty() {
+                for r in &self.regions {
+                    for id in r.player_ids() {
+                        let Some(p) = r.player(id) else { continue };
+                        for chunk in sections.chunks(protocol::MAX_LOD_SECTIONS_CHANGED) {
+                            let _ = p.out.send(ToConn::Event(ServerEvent::LodSectionsChanged {
+                                dimension: self.dimension.0,
+                                sections: chunk.to_vec(),
+                            }));
+                        }
                     }
                 }
             }
@@ -1556,6 +1765,10 @@ impl World {
         #[cfg(feature = "moving_grids")]
         self.save_grids();
         self.save_lod();
+        if let Some(v) = &self.voxel_lod {
+            // Every fed column in, every changed group on disk.
+            v.flush();
+        }
         self.subsystems.shutdown();
         let mut records = Vec::new();
         let (physics, swim) = (self.physics.clone(), self.swim.clone());
@@ -2062,6 +2275,39 @@ impl World {
 mod tests {
     use super::*;
     use crate::region::columns_by_distance;
+
+    #[test]
+    fn ahead_rings_centre_on_each_player_once() {
+        let mut a = Ahead {
+            radius: 40,
+            ..Ahead::default()
+        };
+        a.centre(ColumnPos { x: 0, z: 0 });
+        let spawn_rings = a.footprints.len();
+        assert_eq!(a.footprints.front().map(|f| f.0), Some((0, 0)));
+        // The same footprint again: nothing new.
+        a.centre(ColumnPos { x: 15, z: 3 });
+        assert_eq!(a.footprints.len(), spawn_rings);
+        // A player far away: their own footprint comes first, then their
+        // rings, then what was left of the spawn's.
+        let far = ColumnPos { x: 1000, z: -500 };
+        a.centre(far);
+        let fp = (far.x.div_euclid(16), far.z.div_euclid(16));
+        assert_eq!(a.footprints.front().map(|f| f.0), Some(fp));
+        assert_eq!(
+            a.footprints.back().map(|f| f.1),
+            Some(ColumnPos { x: 0, z: 0 })
+        );
+        // A player next to the spawn: only footprints not listed yet.
+        a.centre(ColumnPos { x: 40, z: 0 });
+        let all: Vec<(i32, i32)> = a.footprints.iter().map(|f| f.0).collect();
+        let unique: HashSet<(i32, i32)> = all.iter().copied().collect();
+        assert_eq!(all.len(), unique.len(), "each footprint once");
+        // Off: nothing is listed.
+        let mut off = Ahead::default();
+        off.centre(ColumnPos { x: 0, z: 0 });
+        assert!(off.footprints.is_empty());
+    }
 
     #[test]
     fn columns_come_nearest_first() {

@@ -1,6 +1,6 @@
 # T1-48. Graphics settings for weak PCs: simple and advanced pages
 
-- **Status:** done (2026-12-05, cloud; owner: look check in the game and on a weak PC)
+- **Status:** needs-owner (2026-12-05, cloud; owner: look check in the game and on a weak PC)
 - **Depends on:** T1-36 (smooth lighting option), T1-49 (HUD scale)
 - **Owner:** agent (cloud)
 

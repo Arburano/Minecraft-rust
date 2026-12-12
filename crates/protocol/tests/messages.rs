@@ -160,7 +160,7 @@ fn golden(name: &str, bytes: &[u8]) {
 #[test]
 fn handshake_bytes_match_golden_files() {
     assert_eq!(
-        PROTOCOL_VERSION, 11,
+        PROTOCOL_VERSION, 12,
         "a version bump needs new golden files"
     );
     golden("header.bin", &HandshakeHeader::current().encode());
@@ -217,4 +217,72 @@ fn inventory_events_are_bounded() {
     assert!(ClientEvent::SetGameMode { mode: 1 }.validate().is_ok());
     assert!(ClientEvent::SetGameMode { mode: 2 }.validate().is_err());
     assert!(ServerEvent::GameMode { mode: 2 }.validate().is_err());
+}
+
+#[test]
+fn lod_section_request_and_change_round_trip_and_are_bounded() {
+    let keys: Vec<LodSectionKey> = (1..=4)
+        .map(|level| LodSectionKey {
+            level,
+            x: -9,
+            y: 3,
+            z: 2,
+        })
+        .collect();
+    let req = ClientEvent::LodSectionRequest {
+        dimension: 2,
+        sections: keys.clone(),
+    };
+    let back = ClientEvent::decode(&req.encode().expect("encode")).expect("decode");
+    assert_eq!(back, req);
+    let full = ClientEvent::LodSectionRequest {
+        dimension: 0,
+        sections: vec![
+            LodSectionKey {
+                level: 4,
+                x: i32::MIN,
+                y: i32::MAX,
+                z: i32::MIN,
+            };
+            MAX_LOD_SECTION_REQUEST
+        ],
+    };
+    assert!(full.encode().is_ok(), "the largest request fits");
+    let over = ClientEvent::LodSectionRequest {
+        dimension: 0,
+        sections: vec![keys[0]; MAX_LOD_SECTION_REQUEST + 1],
+    };
+    assert!(over.encode().is_err());
+    for level in [0, 5] {
+        let bad = ClientEvent::LodSectionRequest {
+            dimension: 0,
+            sections: vec![LodSectionKey { level, ..keys[0] }],
+        };
+        assert!(bad.encode().is_err(), "level {level}");
+    }
+
+    let e = ServerEvent::LodSectionsChanged {
+        dimension: 1,
+        sections: keys.clone(),
+    };
+    let back = ServerEvent::decode(&e.encode().expect("encode")).expect("decode");
+    assert_eq!(back, e);
+    let full = ServerEvent::LodSectionsChanged {
+        dimension: 1,
+        sections: vec![
+            LodSectionKey {
+                level: 4,
+                x: i32::MIN,
+                y: i32::MIN,
+                z: i32::MIN,
+            };
+            MAX_LOD_SECTIONS_CHANGED
+        ],
+    };
+    assert!(full.encode().is_ok(), "the largest change list fits");
+    let many = ServerEvent::LodSectionsChanged {
+        dimension: 1,
+        sections: vec![keys[0]; MAX_LOD_SECTIONS_CHANGED + 1],
+    };
+    assert!(many.encode().is_err());
 }

@@ -33,8 +33,9 @@ pub mod lan;
 mod wire;
 
 pub use chunks::{
-    ChunkStream, ColumnPayload, LOD_SAMPLES, LodPayload, MAX_COLUMN_COMPRESSED, MAX_COLUMN_RAW,
-    MAX_LOD_COMPRESSED,
+    ChunkStream, ColumnPayload, LOD_SAMPLES, LodEmitter, LodPayload, LodSectionKey,
+    LodSectionPayload, MAX_COLUMN_COMPRESSED, MAX_COLUMN_RAW, MAX_LOD_COMPRESSED, MAX_LOD_EMITTERS,
+    MAX_LOD_SECTION_RAW, MAX_VOXEL_LOD_LEVEL,
 };
 pub use control::{
     ClientControl, HandshakeHeader, Hello, KickReason, MAX_NAME_LEN, MAX_TEXT_LEN, RegistrySync,
@@ -45,7 +46,8 @@ pub use entities::{
 };
 pub use events::{
     BlockChange, ClientEvent, INVENTORY_SLOTS, InventoryAction, LodTileXz, MAX_BLOCK_CHANGES,
-    MAX_CHAT_LEN, MAX_LOD_CHANGED, MAX_LOD_REQUEST, MAX_STACK, ServerEvent, WireStack,
+    MAX_CHAT_LEN, MAX_LOD_CHANGED, MAX_LOD_REQUEST, MAX_LOD_SECTION_REQUEST,
+    MAX_LOD_SECTIONS_CHANGED, MAX_STACK, ServerEvent, WireStack,
 };
 pub use frame::{FRAME_HEADER_LEN, MAX_FRAME, encode_frame, split_frame};
 pub use input::{Buttons, InputDatagram, Intent, MAX_INTENTS};
@@ -53,7 +55,7 @@ pub use wire::{Angle8, Angle16, BlockXyz, ColumnXz, NetId, RelPos};
 
 /// Version of the message layouts. Any change to a message type that an older
 /// build cannot decode raises it (and the golden files in `tests/golden/`).
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// QUIC ALPN of this protocol family (`networking-protocol.md`).
 pub const ALPN: &[u8] = b"vxl/1";

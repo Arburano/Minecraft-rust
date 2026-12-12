@@ -1,0 +1,8 @@
+description = "Sprinting on the ground at 12 chunks: the stage 1 exit criterion read literally (T1-25's walk route)."
+route = "walk"
+seconds = 300
+screenshots = [10, 290]
+
+[settings]
+quality = "default"
+far_view = 0

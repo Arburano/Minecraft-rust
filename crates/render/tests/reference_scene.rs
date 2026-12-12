@@ -1748,3 +1748,49 @@ fn biome_tints_color_only_marked_layers() {
         .count();
     assert_eq!(greener, 0, "a red tint never adds green");
 }
+
+/// A whole frame's GPU time (T1-66 test mode): two timestamps around every
+/// pass of the encoder, each measured frame given once.
+#[test]
+fn a_whole_frame_is_timed_on_the_gpu() {
+    let Some((_gpu, device, queue, name)) = gpu_or_skip() else {
+        return;
+    };
+    let Some(mut timer) = render::graph::timing::FrameTimer::new(&device, &queue) else {
+        eprintln!("skipped: {name} has no timestamp queries");
+        return;
+    };
+    let t = target(&device);
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        timer.begin(&mut encoder);
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &t.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        timer.end(&mut encoder);
+        queue.submit([encoder.finish()]);
+        timer.after_submit();
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(120)),
+            })
+            .expect("poll");
+        got.extend(timer.take_ms());
+        assert_eq!(timer.take_ms(), None, "a measured frame is given once");
+    }
+    println!("{name}: frame GPU ms {got:?}");
+    assert!(!got.is_empty(), "at least one frame was measured");
+    assert!(got.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
+}

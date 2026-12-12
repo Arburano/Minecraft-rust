@@ -1,6 +1,6 @@
 # T1-15. Stage 1 exit measurement
 
-- **Status:** in progress (harness done; owner: laptop runs)
+- **Status:** needs-owner (harness done; owner: laptop runs)
 - **Depends on:** T1-01 … T1-14
 - **Owner:** agent writes the harness, owner's laptop runs it
 

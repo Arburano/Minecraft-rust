@@ -1,0 +1,16 @@
+[package]
+name = "launcher"
+description = "Developer launcher (ADR-0022): checks the git repository for updates, pulls and builds the game, and starts it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+eframe = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+
+[lints]
+workspace = true
