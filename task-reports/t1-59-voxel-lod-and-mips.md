@@ -200,6 +200,23 @@ The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads,
 - **Known limit of the rule (in ADR-0024):** the flood stays inside one section column. A cave mouth at a column's border shows the fill where the cave continues in the next column, and a roof wider than a column (32 blocks at level 1, 256 at level 4) hides the space under it. To be looked for on the screenshot route; a flood across columns is the alternative if it shows.
 - The scan reads every non-air section of the column as blocks (4,096 cells each): about half of the level-1 time. Reading the packed palette directly would halve it; not needed against the budget.
 
+## Part 2, step 5c part 1: squares in `lod` (2026-12-12, in progress)
+
+### What was done
+
+- **`lod::sections`:** `SquareKey` (a 256 × 256-block square and the level its sections are drawn at), `SquareKey::sections` (every section of the square, bottom first), `ring_squares` (which squares the player needs and at what level: a square takes the level whose ring holds its center, as a tile's sample is taken in the middle of its cell; nearest first; the rings grow with the full-data distance up to 12 chunks, `MAX_RING_BASE`, because their cost grows with the square of it), `SectionMesh::mesh_square` (one mesh per square; face neighbors are taken from the square only, so a square's mesh never waits for another's) and `FarKey` (a far mesh is a height tile or a square). `SectionStyle` carries the colors, the opacity and the world's bottom.
+- **Tests:** a square lists its sections (count per level, order); a square is one mesh and its sections take the shared faces away (a lone slab 36 vertices, a 2 × 2 block of slabs 96); the squares take the level of their center, nearest first (529 squares at far view 256 around 12 chunks of full data: 9, 16, 96, 408 per level; the far view cuts; a larger view distance keeps the rings of 12).
+- **Numbers** (estimate, not measured): from the numbers per 1,000 columns of the step-5a measurement, the client's squares hold about **2.45 M vertices (37 MiB)** in `classic` at far view 256, with 10.4 thousand section keys. Measured when the client draws them (steps 5c and 5d).
+
+### What went wrong
+
+- `SquareKey::columns` had `16 >> (level - 1)` instead of `16 >> level`: two columns per side at level 4 instead of one. Its test failed on the count; the code was fixed, not the test.
+- `mesh_square` and `mesh_in_square` had 8 and 11 arguments; clippy's limit is 7. The position is one `[i32; 3]` and the look of the voxels a `SectionStyle` now.
+
+### Issues encountered
+
+- None. Nothing uses the squares yet: the client's `VoxelView` comes next.
+
 ## Part 2, step 5b: air against "not generated yet" (2026-12-12, in progress)
 
 ### What was done

@@ -14,7 +14,10 @@ pub mod tiles;
 pub mod voxel;
 
 pub use enclosed::EnclosedAir;
-pub use sections::{Emitter, LodSection, SectionKey, SectionMesh};
+pub use sections::{
+    Emitter, FarKey, LodSection, MAX_RING_BASE, SQUARE_BLOCKS, SectionKey, SectionMesh,
+    SectionStyle, SquareKey, ring_squares,
+};
 pub use tiles::{
     LodTile, LodVertex, MAX_LEVEL, TILE_SAMPLES, TileKey, ViewCone, mesh_tile, refine_in_view,
     ring_tiles, spacing, tile_blocks,
