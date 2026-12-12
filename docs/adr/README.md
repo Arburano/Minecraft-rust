@@ -34,3 +34,5 @@ Template — [0000-template.md](0000-template.md).
 | [0019](0019-moving-block-structures.md) | Moving block structures: grids with rigid-body physics | Accepted |
 | [0020](0020-persistent-light-window.md) | Persistent light window around edits | Accepted |
 | [0021](0021-optional-pack-passes.md) | Optional shader-pack passes behind engine settings; visual-only features switchable; packs change only the picture | Accepted |
+| [0022](0022-developer-launcher.md) | A developer launcher window (check, pull and build, play) until signed releases exist | Proposed |
+| [0023](0023-voxel-lod-levels.md) | Voxel LOD levels 1–4 built by the server from real columns (3D far view) | Accepted |

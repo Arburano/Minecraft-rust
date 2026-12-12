@@ -1,33 +1,35 @@
-//! Stage 1 exit measurement (T1-15) and frame spike attribution (T1-25): a
-//! scripted route through a fixed-seed world, logging every frame time, the
-//! process memory and, for every frame over 33 ms, where the frame went.
+//! The test mode's run (T1-66; first the stage 1 exit measurement, T1-15,
+//! and frame spike attribution, T1-25): a scenario's route through a
+//! fixed-seed world, logging every frame time, the process memory and, for
+//! every frame over 33 ms, where the frame went; screenshots at the
+//! scenario's times and after slow frames.
+//! `client --test-scenario NAME [--speed N] [--seconds N]`, or the older
 //! `client --bench-route SECONDS [--bench-mode fly|walk]`.
 //!
-//! Routes: `fly` (T1-15) flies 12 blocks above the ground at ≈ 5.5 blocks/s
-//! at 16 chunks, the stress case; `walk` sprints on the ground (≈ 5.6
-//! blocks/s, jumping over steps, turning when stuck) at 12 chunks, the exit
-//! criterion read literally.
+//! Routes (`client::scenario::RouteKind`): `fly` a 1000-block square at a
+//! height above the ground; `line` straight out; `circle` 200 blocks'
+//! radius; `climb` up to y 300 and back; `walk` sprinting on the ground
+//! (≈ 5.6 blocks/s, jumping over steps, turning when stuck).
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use client::scenario::{self, RouteKind, Scenario};
 use client::session::{Session, UpdateCost};
 use render::terrain::profiles::QualityProfile;
 use sim::physics::PlayerInput;
 
 use crate::view::{PrepareCost, SyncCost};
 
-/// World seed of the route (fixed, so every run sees the same terrain).
-pub const SEED: u64 = 12_345;
-/// Seconds of loading before measuring starts.
-pub const WARMUP: Duration = Duration::from_secs(30);
 /// Side of the square route in blocks.
 const SIDE: f64 = 1000.0;
-/// Fly speed multiplier: ≈ 5.5 blocks/s, the sprinting pace.
-const SPEED: f64 = 0.5;
+/// Radius of the circle route in blocks.
+const RADIUS: f64 = 200.0;
+/// Fixed ticks per second (the route turns once per tick).
+const TPS: f64 = 20.0;
 /// A frame longer than this is a spike (the exit criterion).
-pub const SPIKE_MS: f32 = 33.0;
+pub const SPIKE_MS: f32 = scenario::SPIKE_MS;
 /// Spikes recorded in full; later ones are only counted (no allocation while
 /// measuring).
 const SPIKE_CAPACITY: usize = 8192;
@@ -64,11 +66,37 @@ impl Route {
         }
     }
 
-    fn describe(self) -> &'static str {
-        match self {
-            Self::Fly => "flown 12 blocks above the ground at ≈ 5.5 blocks/s",
-            Self::Walk => "walked (sprinting) on the ground at ≈ 5.6 blocks/s",
-        }
+    /// The `--bench-route` run as a test-mode scenario.
+    #[must_use]
+    pub fn scenario(self, seconds: u32) -> Scenario {
+        let mut s = Scenario {
+            name: format!("bench-route-{}", route_name(self)),
+            seconds: f64::from(seconds),
+            route: match self {
+                Self::Fly => RouteKind::Fly,
+                Self::Walk => RouteKind::Walk,
+            },
+            ..Scenario::default()
+        };
+        s.settings.quality = Some(self.quality());
+        s
+    }
+}
+
+fn describe(s: &Scenario) -> String {
+    match s.route {
+        RouteKind::Walk => "walked (sprinting) on the ground at ≈ 5.6 blocks/s".to_owned(),
+        r => format!(
+            "{} {} blocks above the ground at ≈ {} blocks/s",
+            match r {
+                RouteKind::Line => "flown straight",
+                RouteKind::Circle => "flown in a circle",
+                RouteKind::Climb => "climbed to y 300 and back, otherwise",
+                _ => "flown in a square",
+            },
+            s.height,
+            s.speed
+        ),
     }
 }
 
@@ -170,7 +198,10 @@ struct Spike {
 
 /// The running measurement.
 pub struct Bench {
-    route: Route,
+    scenario: Scenario,
+    /// The run's folder: `<data>/bench/<time>-<scenario>/`.
+    dir: PathBuf,
+    warmup: Duration,
     duration: Duration,
     started: Option<Instant>,
     frames: Vec<f32>,
@@ -194,17 +225,52 @@ pub struct Bench {
     last_heartbeat: Instant,
     /// Why the run was given up, if it was.
     aborted: Option<String>,
+    /// Screenshots taken: (file in `dir`, when).
+    shots: Vec<(String, String)>,
+    /// The scenario's screenshot times not reached yet, soonest last.
+    shots_due: Vec<f64>,
+    /// Screenshots of slow frames taken.
+    spike_shots: usize,
+    /// A screenshot was taken in the frame just drawn: its interval is not
+    /// measured (reading the frame back stalls it).
+    skip_next: bool,
+    /// Frame intervals not measured because of screenshots.
+    skipped: u32,
+    /// The world's counts at the latest frame (see [`Bench::world_counts`]).
+    counts: WorldCounts,
+    /// The counts at each measured frame, parallel to `frames`.
+    frame_counts: Vec<WorldCounts>,
+    /// The player pressed Esc: the run ends with what was recorded.
+    stopped: bool,
+    /// The GPU time handed over for the frame being drawn (see
+    /// [`Bench::gpu_time`]).
+    gpu: Option<f32>,
+    /// The GPU time per measured frame, parallel to `frames`; `None` where
+    /// no new GPU measurement arrived (readbacks lag and skip frames).
+    frame_gpu: Vec<Option<f32>>,
+}
+
+/// What the world holds at a frame (T1-66): written per frame to `frames.csv`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldCounts {
+    /// Columns in the client's world map.
+    pub columns: u32,
+    /// Far-LOD tiles on the GPU.
+    pub far_tiles: u32,
 }
 
 impl Bench {
-    /// A measurement of `seconds` on `route` after the warm-up.
+    /// A run of `scenario`, written to `dir`.
     #[must_use]
-    pub fn new(seconds: u32, route: Route) -> Self {
+    pub fn new(scenario: Scenario, dir: PathBuf) -> Self {
+        let mut shots_due = scenario.screenshots.clone();
+        shots_due.sort_by(|a, b| b.total_cmp(a));
         Self {
-            route,
-            duration: Duration::from_secs(u64::from(seconds)),
+            dir,
+            warmup: Duration::from_secs_f64(scenario.warmup),
+            duration: Duration::from_secs_f64(scenario.seconds),
             started: None,
-            frames: Vec::with_capacity(seconds as usize * 70),
+            frames: Vec::with_capacity(scenario.seconds as usize * 70),
             ram: Vec::new(),
             last_ram: Instant::now(),
             segment_start: None,
@@ -219,7 +285,51 @@ impl Bench {
             last_presented: Instant::now(),
             last_heartbeat: Instant::now(),
             aborted: None,
+            shots: Vec::new(),
+            shots_due,
+            spike_shots: 0,
+            skip_next: false,
+            skipped: 0,
+            counts: WorldCounts::default(),
+            frame_counts: Vec::with_capacity(scenario.seconds as usize * 70),
+            stopped: false,
+            gpu: None,
+            frame_gpu: Vec::with_capacity(scenario.seconds as usize * 70),
+            scenario,
         }
+    }
+
+    /// The seconds of warm-up before measuring.
+    #[cfg(test)]
+    fn warmup(&self) -> Duration {
+        self.warmup
+    }
+
+    /// Whether the frame being drawn should be saved, and as which file:
+    /// a scenario screenshot whose time has come, or the frame right after
+    /// one slower than the scenario's `spike_screenshot_ms`. The next frame
+    /// interval is then not measured.
+    pub fn take_shot(&mut self) -> Option<PathBuf> {
+        let t = self.started?.elapsed().as_secs_f64();
+        let (file, when) = if self.shots_due.last().is_some_and(|&due| t >= due) {
+            let due = self.shots_due.pop().unwrap_or(t);
+            (format!("shot-{:04.0}s.png", due), format!("{due:.0} s"))
+        } else {
+            let limit = self.scenario.spike_screenshot_ms;
+            let last = self.frames.last().copied().unwrap_or(0.0);
+            if limit <= 0.0 || last <= limit || self.spike_shots >= scenario::MAX_SPIKE_SHOTS {
+                return None;
+            }
+            self.spike_shots += 1;
+            (
+                format!("spike-{:02}.png", self.spike_shots),
+                format!("after a {last:.0} ms frame at {t:.1} s"),
+            )
+        };
+        self.skip_next = true;
+        let path = self.dir.join(&file);
+        self.shots.push((file, when));
+        Some(path)
     }
 
     /// Checks that the run makes progress; called whenever the event loop
@@ -270,7 +380,31 @@ impl Bench {
             self.abort(r);
             return true;
         }
-        false
+        self.stopped
+    }
+
+    /// The player pressed Esc: the run ends at the next check and its
+    /// folder holds what was recorded so far (T1-66).
+    pub fn stop(&mut self) {
+        let measured = self.started.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        self.abort(format!(
+            "stopped with Esc after {measured:.0} of {:.0} measured seconds; the numbers cover that part",
+            self.duration.as_secs_f64()
+        ));
+        self.stopped = true;
+    }
+
+    /// The world's counts for the frame being drawn; [`Bench::frame`]
+    /// records them with the frame's time.
+    pub fn world_counts(&mut self, counts: WorldCounts) {
+        self.counts = counts;
+    }
+
+    /// A whole frame's GPU milliseconds measured since the last frame, if
+    /// any (the timestamps arrive a frame or more late, so the value belongs
+    /// to a recent frame, not exactly this one); [`Bench::frame`] records it.
+    pub fn gpu_time(&mut self, ms: Option<f32>) {
+        self.gpu = ms;
     }
 
     /// Gives the run up; the summary says why.
@@ -284,7 +418,7 @@ impl Bench {
         let Some(since) = playing_since else {
             return PlayerInput::default();
         };
-        if self.route == Route::Walk {
+        if self.scenario.route == RouteKind::Walk {
             return self.walk(s, since);
         }
         if !s.is_flying() {
@@ -297,19 +431,27 @@ impl Bench {
                 ..PlayerInput::default()
             };
         }
-        s.set_fly_speed(SPEED);
+        s.set_fly_speed(self.scenario.fly_multiplier());
         if since.elapsed() < Duration::from_secs(5) {
             return PlayerInput::default();
         }
         let p = s.player().pos;
         self.track_route(s, [p.x, p.z]);
-        // Keep 12 blocks above the ground (mountains are flown over).
+        // Keep `height` above the ground (mountains are flown over); the
+        // climb goes to y 300 in the first half of the measurement.
         let ground = f64::from(
             s.map()
                 .height(p.x.floor() as i32, p.z.floor() as i32)
                 .unwrap_or(64),
         );
-        let target = ground.max(62.0) + 12.0;
+        let mut target = ground.max(62.0) + self.scenario.height;
+        if self.scenario.route == RouteKind::Climb
+            && self
+                .started
+                .is_some_and(|t| t.elapsed() < self.duration / 2)
+        {
+            target = target.max(scenario::CLIMB_TOP);
+        }
         PlayerInput {
             forward: 1.0,
             jump: p.y < target,
@@ -329,9 +471,14 @@ impl Bench {
             self.last_pos = Some(p);
         }
         let start = *self.segment_start.get_or_insert(p);
-        if dist(p, start) >= SIDE {
-            s.look(std::f64::consts::FRAC_PI_2, 0.0);
-            self.segment_start = Some(p);
+        match self.scenario.route {
+            RouteKind::Fly | RouteKind::Walk | RouteKind::Climb if dist(p, start) >= SIDE => {
+                s.look(std::f64::consts::FRAC_PI_2, 0.0);
+                self.segment_start = Some(p);
+            }
+            // The yaw turns as far per tick as the speed covers of the arc.
+            RouteKind::Circle => s.look(self.scenario.speed / RADIUS / TPS, 0.0),
+            _ => {}
         }
     }
 
@@ -375,10 +522,15 @@ impl Bench {
         let Some(since) = playing_since else {
             return false;
         };
-        if since.elapsed() < WARMUP {
+        if since.elapsed() < self.warmup {
             return false;
         }
         let started = *self.started.get_or_insert_with(Instant::now);
+        let gpu = self.gpu.take();
+        if std::mem::take(&mut self.skip_next) {
+            self.skipped += 1;
+            return started.elapsed() >= self.duration;
+        }
         let ms = dt.as_secs_f32() * 1000.0;
         if ms > SPIKE_MS {
             if self.spikes.len() < SPIKE_CAPACITY {
@@ -392,6 +544,8 @@ impl Bench {
             }
         }
         self.frames.push(ms);
+        self.frame_counts.push(self.counts);
+        self.frame_gpu.push(gpu);
         if self.last_ram.elapsed() >= Duration::from_secs(1) {
             self.last_ram = Instant::now();
             if let Some(m) = memory_stats::memory_stats() {
@@ -401,38 +555,100 @@ impl Bench {
         started.elapsed() >= self.duration
     }
 
-    /// Writes `frames-*.csv` and `summary-*.txt` into `dir` and returns the summary.
-    pub fn finish(
-        &self,
-        dir: &Path,
-        gpu: &str,
-        profile: &str,
-    ) -> std::io::Result<(PathBuf, String)> {
+    /// Writes the run's folder: `report.md`, `chart.svg`, `frames.csv`,
+    /// `spikes.csv` and `summary.txt` (the screenshots are already there).
+    /// Returns the report's path and the summary.
+    pub fn finish(&self, gpu: &str, profile: &str) -> std::io::Result<(PathBuf, String)> {
+        let dir = &self.dir;
         std::fs::create_dir_all(dir)?;
-        let stamp = client::worlds::now();
-        let mut csv = String::from("frame,ms\n");
-        for (i, f) in self.frames.iter().enumerate() {
-            let _ = writeln!(csv, "{i},{f:.3}");
-        }
-        std::fs::write(dir.join(format!("frames-{stamp}.csv")), csv)?;
-        std::fs::write(dir.join(format!("spikes-{stamp}.csv")), self.spikes_csv())?;
+        std::fs::write(dir.join("frames.csv"), self.frames_csv())?;
+        std::fs::write(dir.join("spikes.csv"), self.spikes_csv())?;
+        let stats = scenario::Stats::of(&self.frames);
+        let title = format!(
+            "{}: frame time (ms) over {:.0} s, {} frames over 33 ms",
+            self.scenario.name, stats.seconds, stats.spikes
+        );
+        std::fs::write(
+            dir.join("chart.svg"),
+            scenario::svg_chart(&self.frames, &title),
+        )?;
         let aborted = self
             .aborted
             .as_ref()
             .map(|r| format!("RUN ABORTED: {r}\n"))
             .unwrap_or_default();
+        let causes = self.causes();
         let summary = format!(
-            "{aborted}{}route: {}, {:.0} blocks {}; {} memory samples\n{}",
+            "{aborted}{}scenario {}, route {}: {:.0} blocks {}; {} memory samples; {} frames not measured (screenshots)\n{}{causes}",
             summarize(&self.frames, &self.ram, gpu, profile),
-            route_name(self.route),
+            self.scenario.name,
+            self.scenario.route.name(),
             self.distance,
-            self.route.describe(),
+            describe(&self.scenario),
             self.ram.len(),
-            self.causes(),
+            self.skipped,
+            self.counts_line(),
         );
-        let path = dir.join(format!("summary-{stamp}.txt"));
-        std::fs::write(&path, &summary)?;
+        std::fs::write(dir.join("summary.txt"), &summary)?;
+        let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+        let peak = self.ram.iter().copied().max().unwrap_or(0);
+        let avg = self.ram.iter().sum::<u64>() / (self.ram.len().max(1) as u64);
+        let report = scenario::report_markdown(&scenario::RunInfo {
+            scenario: &self.scenario,
+            frames: &self.frames,
+            gpu,
+            profile,
+            distance: self.distance,
+            aborted: self.aborted.as_deref(),
+            causes: &causes,
+            memory_mib: (mib(peak), mib(avg)),
+            shots: &self.shots,
+            gpu_frames: &self.gpu_frames(),
+        });
+        let path = dir.join("report.md");
+        std::fs::write(&path, report)?;
         Ok((path, summary))
+    }
+
+    /// The whole-frame GPU times recorded, ms.
+    fn gpu_frames(&self) -> Vec<f32> {
+        self.frame_gpu.iter().flatten().copied().collect()
+    }
+
+    /// The loaded columns and far tiles at the last measured frame and
+    /// their peaks (empty before the first measured frame).
+    fn counts_line(&self) -> String {
+        let Some(last) = self.frame_counts.last() else {
+            return String::new();
+        };
+        let peak = |f: fn(&WorldCounts) -> u32| self.frame_counts.iter().map(f).max().unwrap_or(0);
+        format!(
+            "loaded columns {} at the end (peak {}), far tiles on the GPU {} at the end (peak {})\nGPU frame time p50 / p95 / longest: {}\n",
+            last.columns,
+            peak(|c| c.columns),
+            last.far_tiles,
+            peak(|c| c.far_tiles),
+            scenario::gpu_line(&self.gpu_frames()),
+        )
+    }
+
+    /// One row per measured frame: its time into the run, its length and
+    /// the world's counts.
+    fn frames_csv(&self) -> String {
+        let mut csv = String::from("frame,time_s,ms,columns,far_tiles,gpu_ms\n");
+        let mut t = 0.0f64;
+        for (i, ((f, c), g)) in self
+            .frames
+            .iter()
+            .zip(&self.frame_counts)
+            .zip(&self.frame_gpu)
+            .enumerate()
+        {
+            t += f64::from(*f) / 1000.0;
+            let gpu = g.map(|g| format!("{g:.3}")).unwrap_or_default();
+            let _ = writeln!(csv, "{i},{t:.3},{f:.3},{},{},{gpu}", c.columns, c.far_tiles);
+        }
+        csv
     }
 
     /// One row per spike: its length, each phase in ms and the counters.
@@ -697,8 +913,8 @@ mod tests {
 
     #[test]
     fn spikes_are_recorded_with_the_cost() {
-        let mut b = Bench::new(1, Route::Walk);
-        let since = Instant::now().checked_sub(WARMUP + Duration::from_secs(1));
+        let mut b = Bench::new(Route::Walk.scenario(1), std::env::temp_dir());
+        let since = Instant::now().checked_sub(b.warmup() + Duration::from_secs(1));
         let cost = FrameCost {
             acquire: ms(30),
             ..FrameCost::default()
@@ -721,10 +937,18 @@ mod tests {
 
     #[test]
     fn a_run_without_its_world_is_aborted_and_says_why() {
-        let mut b = Bench::new(1, Route::Walk);
-        assert!(b.watchdog(None, None));
         let dir = std::env::temp_dir().join(format!("bench-abort-{}", std::process::id()));
-        let (_, summary) = b.finish(&dir, "test GPU", "Default").expect("written");
+        let mut b = Bench::new(Route::Walk.scenario(1), dir.clone());
+        assert!(b.watchdog(None, None));
+        let (report, summary) = b.finish("test GPU", "Default").expect("written");
+        assert!(
+            std::fs::read_to_string(report)
+                .expect("report")
+                .contains("**RUN STOPPED EARLY:** the world closed")
+        );
+        for f in ["frames.csv", "spikes.csv", "chart.svg", "summary.txt"] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
         assert!(
             summary.starts_with("RUN ABORTED: the world closed\n"),
             "{summary}"
@@ -744,5 +968,74 @@ mod tests {
     fn routes_use_their_profiles() {
         assert_eq!(Route::Walk.quality().settings().render_distance, 12);
         assert_eq!(Route::Fly.quality().settings().render_distance, 16);
+    }
+
+    #[test]
+    fn screenshots_come_due_and_skip_their_frame() {
+        let mut sc = Route::Fly.scenario(60);
+        sc.screenshots = vec![0.0];
+        sc.spike_screenshot_ms = 100.0;
+        let mut b = Bench::new(sc, PathBuf::from("run"));
+        assert_eq!(b.take_shot(), None, "not measuring yet");
+        let since = Instant::now().checked_sub(b.warmup() + Duration::from_secs(1));
+        let cost = FrameCost::default();
+        assert!(!b.frame(ms(16), &cost, since));
+        assert_eq!(b.take_shot(), Some(PathBuf::from("run/shot-0000s.png")));
+        // The frame with the readback is not measured.
+        assert!(!b.frame(ms(80), &cost, since));
+        assert_eq!(b.frames.len(), 1);
+        assert_eq!(b.skipped, 1);
+        assert_eq!(b.take_shot(), None);
+        assert!(!b.frame(ms(150), &cost, since));
+        assert_eq!(b.take_shot(), Some(PathBuf::from("run/spike-01.png")));
+        assert_eq!(b.shots.len(), 2);
+        assert!(
+            b.shots[1].1.starts_with("after a 150 ms frame"),
+            "{:?}",
+            b.shots
+        );
+    }
+
+    #[test]
+    fn frames_carry_the_world_counts_and_esc_keeps_the_run() {
+        let dir = std::env::temp_dir().join(format!("bench-esc-{}", std::process::id()));
+        let mut b = Bench::new(Route::Fly.scenario(60), dir.clone());
+        let since = Instant::now().checked_sub(b.warmup() + Duration::from_secs(1));
+        let cost = FrameCost::default();
+        b.world_counts(WorldCounts {
+            columns: 100,
+            far_tiles: 7,
+        });
+        b.gpu_time(Some(4.0));
+        assert!(!b.frame(ms(16), &cost, since));
+        b.world_counts(WorldCounts {
+            columns: 120,
+            far_tiles: 5,
+        });
+        assert!(!b.frame(ms(17), &cost, since));
+        b.stop();
+        assert!(b.stopped, "Esc ends the run at the next check");
+        b.finish("gpu", "profile")
+            .expect("the run's folder is written");
+        let csv = std::fs::read_to_string(dir.join("frames.csv")).expect("frames.csv");
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines[0], "frame,time_s,ms,columns,far_tiles,gpu_ms");
+        assert_eq!(lines[1], "0,0.016,16.000,100,7,4.000");
+        assert_eq!(lines[2], "1,0.033,17.000,120,5,", "no new GPU reading");
+        let summary = std::fs::read_to_string(dir.join("summary.txt")).expect("summary.txt");
+        assert!(summary.contains("stopped with Esc"), "{summary}");
+        assert!(
+            summary.contains("loaded columns 120 at the end (peak 120), far tiles on the GPU 5 at the end (peak 7)"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains(
+                "GPU frame time p50 / p95 / longest: 4.00 / 4.00 / 4.00 ms (1 frames measured)"
+            ),
+            "{summary}"
+        );
+        let report = std::fs::read_to_string(dir.join("report.md")).expect("report.md");
+        assert!(report.contains("| GPU frame time p50 / p95 / longest | 4.00 / 4.00 / 4.00 ms (1 frames measured) | |"), "{report}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

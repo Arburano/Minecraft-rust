@@ -22,6 +22,7 @@ This is not legal advice. It is a list of rules the team follows until a lawyer'
 - **Source-available, non-open licenses — ideas only, never code:** Sable (PolyForm Shield 1.0.0, the physics library of Create: Aeronautics) forbids competing uses; we do not read its source. Create: Aeronautics itself: ideas only until its license is checked. Rapier (Apache-2.0) is a normal dependency.
 - **GPL / LGPL projects — ideas only, never code:** Folia, Paper, Purpur, Pumpkin (GPL-3.0), Horizon (LGPL-3.0 after a switch from MIT; its public repository was reportedly removed and it was reportedly in a dispute over code copied from Iris), Iris (LGPL-3.0). Reading them to understand an approach is fine; copying or translating their code is not. Our engine is not GPL, so even a translated function would be a problem.
 - **OptiFine** — proprietary: ideas only.
+- **Voxy** (far-view mod for the other game, 2026-12-07, [review](research/voxy-review-2026-12-07.md)) — `fabric.mod.json` declares All-Rights-Reserved: ideas only. Do not decompile it or read its shader sources; its jar never enters the repository.
 - **Shader packs written for Iris/OptiFine** belong to their authors. They never enter the repository, CI or builds, like any other player pack (ADR-0014).
 - **Permissive projects (MIT / Apache-2.0):** mc.rs (`andreypfau/mcrs`), FerrumC — code may be reused with the copyright notice and an entry in `THIRD_PARTY.md`, after checking that the code itself is not derived from decompiled Minecraft (rule 1).
 

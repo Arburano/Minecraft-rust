@@ -46,10 +46,11 @@ pub struct Options {
     pub screenshot: Option<(PathBuf, u32)>,
     /// Ignore resource and shader packs (a pack broke the game).
     pub safe_mode: bool,
-    /// Run the stage 1 exit route for this many seconds, then exit (T1-15).
-    pub bench: Option<u32>,
-    /// The bench route (T1-25: `walk` at 12 chunks, `fly` at 16).
-    pub bench_route: crate::bench::Route,
+    /// Run this test-mode scenario, write its report, then exit (T1-66;
+    /// the stage 1 exit route of T1-15 is one).
+    pub test: Option<client::scenario::Scenario>,
+    /// The build's test-mode scenarios, for the main menu's "Test mode".
+    pub scenarios: Vec<client::scenario::Scenario>,
     /// Present without vsync (measurements).
     pub no_vsync: bool,
     /// Prefer the GPU whose name contains this text, for this run only.
@@ -258,6 +259,12 @@ pub struct App {
     inv_search: String,
     bench: Option<crate::bench::Bench>,
     bench_world: Option<PathBuf>,
+    /// The whole frame's GPU time during a test run (T1-66), when the
+    /// device has timestamp queries.
+    frame_timer: Option<render::graph::timing::FrameTimer>,
+    /// The settings before a test run started from the menu (T1-66): put
+    /// back when it ends, and nothing is saved meanwhile.
+    menu_test_settings: Option<Settings>,
     /// Where the current frame's time goes (T1-25 spike attribution).
     cost: crate::bench::FrameCost,
     /// The mods of the world being played (its build may differ from the
@@ -275,6 +282,11 @@ impl App {
         if let Some(g) = &opts.gpu {
             settings.gpu.adapter_name = Some(g.clone());
         }
+        // A test run's settings apply before the GPU starts (vsync) and are
+        // never saved (`save_settings`).
+        if let Some(t) = &opts.test {
+            t.settings.apply(&mut settings);
+        }
         let mut menu = Menu::new(opts.data_dir.join("worlds"), &settings);
         menu.set_build(opts.mods.presentation());
         menu.set_builds(
@@ -283,6 +295,7 @@ impl App {
         );
         let play_mods = opts.mods.clone();
         menu.languages = client::i18n::languages(&opts.mods);
+        menu.scenarios.clone_from(&opts.scenarios);
         let strings_error = load_strings(&mut menu, &opts.mods, &settings.language);
         menu.message = error
             .map(|e| menu.strings().fmt("settings.damaged", &[&e]))
@@ -304,6 +317,8 @@ impl App {
             inv_search: String::new(),
             bench: None,
             bench_world: None,
+            frame_timer: None,
+            menu_test_settings: None,
             cost: crate::bench::FrameCost::default(),
             play_mods,
         }
@@ -366,6 +381,9 @@ impl App {
     }
 
     fn save_settings(&mut self) {
+        if self.opts.test.is_some() || self.menu_test_settings.is_some() {
+            return;
+        }
         let _ = std::fs::create_dir_all(&self.opts.data_dir);
         if let Err(e) = self
             .settings
@@ -471,6 +489,10 @@ impl App {
         if let Some(name) = &self.settings.offline_name {
             config.player_name = name.clone();
         }
+        config.far_cache = Some((
+            self.opts.data_dir.join("servers"),
+            client::far_cache::DEFAULT_LIMIT_BYTES,
+        ));
         config
     }
 
@@ -524,7 +546,11 @@ impl App {
             return;
         };
         let config = self.session_config();
-        self.start_session(Session::connect(addr, &name, config));
+        let servers = self.opts.data_dir.join("servers");
+        self.start_session(Session::connect(addr, &name, config).map(|mut s| {
+            s.use_far_cache(client::session::server_far_cache(&servers, addr));
+            s
+        }));
     }
 
     fn start_session(&mut self, opened: Result<Session, client::session::SessionError>) {
@@ -683,13 +709,22 @@ impl App {
         game.pack_options = options;
     }
 
-    /// Writes the stage 1 exit numbers, deletes the route's world, exits.
+    /// Writes the run's folder and deletes the route's world; then exits,
+    /// or, for a run started from the menu, puts the settings back and
+    /// returns to the menu.
     fn finish_bench(&mut self, event_loop: &ActiveEventLoop) {
+        let mut saved = None;
         if let Some(b) = self.bench.take() {
             let profile = format!(
-                "{:?} ({} chunks)",
+                "{:?} ({} chunks), far view {}, smooth lighting {}, ambient occlusion {}",
                 self.settings.quality,
-                self.settings.render().render_distance
+                self.settings.render().render_distance,
+                match self.settings.far_view {
+                    0 => "off".to_owned(),
+                    f => format!("{f} chunks"),
+                },
+                self.settings.render().smooth_light,
+                self.settings.render().ambient_occlusion,
             );
             let gpu = format!(
                 "{}, {}",
@@ -700,9 +735,15 @@ impl App {
                     "vsync"
                 }
             );
-            match b.finish(&self.opts.data_dir.join("bench"), &gpu, &profile) {
-                Ok((path, summary)) => println!("{summary}saved {}", path.display()),
-                Err(e) => eprintln!("bench: {e}"),
+            match b.finish(&gpu, &profile) {
+                Ok((path, summary)) => {
+                    println!("{summary}saved {}", path.display());
+                    saved = Some(Ok(path));
+                }
+                Err(e) => {
+                    eprintln!("bench: {e}");
+                    saved = Some(Err(e.to_string()));
+                }
             }
         }
         if let Some(game) = self.game.take() {
@@ -711,7 +752,65 @@ impl App {
         if let Some(dir) = self.bench_world.take() {
             let _ = client::worlds::delete(&dir);
         }
-        event_loop.exit();
+        self.frame_timer = None;
+        match self.menu_test_settings.take() {
+            Some(old) => {
+                self.apply_settings(old, false);
+                self.set_grab(false);
+                self.menu.screen = crate::menu::Screen::Main;
+                self.menu.message = saved.map(|r| match r {
+                    Ok(path) => {
+                        let dir = path.parent().unwrap_or(&path).display().to_string();
+                        self.menu.strings().fmt("test.saved", &[&dir])
+                    }
+                    Err(e) => format!("bench: {e}"),
+                });
+            }
+            None => event_loop.exit(),
+        }
+    }
+
+    /// Starts a test-mode run of `scenario` (T1-66): a fresh world, the run's
+    /// folder under `<data>/bench/`, then the route.
+    ///
+    /// # Errors
+    /// The folder or the world could not be made.
+    fn start_test(&mut self, scenario: client::scenario::Scenario) -> Result<(), String> {
+        let root = self.opts.data_dir.join("worlds");
+        let stamp = client::worlds::now();
+        let name = format!("test-{}-{stamp}", scenario.name);
+        let dir = client::scenario::bench_dir(&self.opts.data_dir)
+            .join(scenario.run_folder(&client::scenario::utc_stamp(stamp)));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let world =
+            client::worlds::create(&root, &name, scenario.seed).map_err(|e| e.to_string())?;
+        println!(
+            "test mode: {} ({}), {:.0} s after a {:.0} s warm-up, into {}",
+            scenario.name,
+            scenario.route.name(),
+            scenario.seconds,
+            scenario.warmup,
+            dir.display()
+        );
+        self.bench = Some(crate::bench::Bench::new(scenario, dir));
+        self.bench_world = Some(world.clone());
+        self.open_world(world);
+        Ok(())
+    }
+
+    /// Test mode from the main menu: the run's settings apply for the run
+    /// only and are put back by [`Self::finish_bench`].
+    fn start_menu_test(&mut self, scenario: client::scenario::Scenario) {
+        let old = self.settings.clone();
+        let mut run = old.clone();
+        scenario.settings.apply(&mut run);
+        self.menu_test_settings = Some(old.clone());
+        self.apply_settings(run, false);
+        if let Err(e) = self.start_test(scenario) {
+            self.menu_test_settings = None;
+            self.apply_settings(old, false);
+            self.menu.message = Some(format!("bench: {e}"));
+        }
     }
 
     /// Rebuilds block textures for the running world (resource packs changed).
@@ -780,6 +879,15 @@ impl App {
     }
 
     fn game_key(&mut self, code: KeyCode, down: bool) {
+        // Esc in a test run ends it; the run's folder keeps what was
+        // recorded (T1-66). `about_to_wait` writes it and exits.
+        if code == KeyCode::Escape
+            && down
+            && let Some(b) = &mut self.bench
+        {
+            b.stop();
+            return;
+        }
         // Esc on the settings over the game goes back to the pause screen.
         if code == KeyCode::Escape
             && down
@@ -1166,6 +1274,14 @@ impl App {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        // A test run records each frame's GPU time (T1-66).
+        if self.bench.is_some() && self.frame_timer.is_none() {
+            self.frame_timer = render::graph::timing::FrameTimer::new(&gpu.device, &gpu.queue);
+        }
+        let frame_timer = self.frame_timer.as_mut().filter(|_| self.bench.is_some());
+        if let Some(t) = frame_timer {
+            t.begin(&mut encoder);
+        }
         let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
         if let Some(game) = &mut self.game {
             let t = game.started.elapsed().as_secs_f32();
@@ -1176,7 +1292,8 @@ impl App {
                 p.set_params(&gpu.queue, &first, t);
             }
             self.cost.sync = game.view.sync(&gpu.queue, &mut game.session);
-            game.view.sync_far(&gpu.device, &mut game.session);
+            game.view
+                .sync_far(&gpu.device, &gpu.queue, &mut game.session);
             let prepare_start = Instant::now();
             let alpha = game.acc.as_secs_f64() / TICK.as_secs_f64();
             let mut rs = self.settings.render();
@@ -1320,6 +1437,11 @@ impl App {
         for id in &full.textures_delta.free {
             gpu.egui.free_texture(id);
         }
+        let frame_timer = self.frame_timer.as_mut().filter(|_| self.bench.is_some());
+        let frame_timed = frame_timer.is_some();
+        if let Some(t) = frame_timer {
+            t.end(&mut encoder);
+        }
         self.frames += 1;
         let shot = self
             .opts
@@ -1331,7 +1453,17 @@ impl App {
             .map(|(p, _)| p.clone());
         let readback = shot
             .as_ref()
-            .map(|_| copy_frame(gpu, &mut encoder, &frame.texture));
+            .map(|_| copy_frame(gpu.frame_target(), &mut encoder, &frame.texture));
+        let bench_shot = self
+            .bench
+            .as_mut()
+            .and_then(crate::bench::Bench::take_shot)
+            .map(|p| {
+                (
+                    p,
+                    copy_frame(gpu.frame_target(), &mut encoder, &frame.texture),
+                )
+            });
         self.cost.encode = encode_start.elapsed();
         let submit_start = Instant::now();
         gpu.queue
@@ -1340,9 +1472,15 @@ impl App {
         if let Some(g) = self.game.as_mut().and_then(|g| g.graph.as_mut()) {
             g.after_submit();
         }
+        if frame_timed && let Some(t) = &mut self.frame_timer {
+            t.after_submit();
+        }
         if let (Some(path), Some(buf)) = (shot, readback) {
-            save_frame(gpu, &buf, &path);
+            save_frame(gpu.frame_target(), &buf, &path);
             event_loop.exit();
+        }
+        if let Some((path, buf)) = bench_shot {
+            save_frame(gpu.frame_target(), &buf, &path);
         }
         let present_start = Instant::now();
         window.pre_present_notify();
@@ -1350,7 +1488,14 @@ impl App {
         self.cost.present = present_start.elapsed();
 
         let bench_done = match (&mut self.bench, &self.game) {
-            (Some(b), Some(g)) => b.frame(dt, &prev_cost, g.playing_since),
+            (Some(b), Some(g)) => {
+                b.world_counts(crate::bench::WorldCounts {
+                    columns: u32::try_from(g.session.map().len()).unwrap_or(u32::MAX),
+                    far_tiles: u32::try_from(g.view.far_tiles()).unwrap_or(u32::MAX),
+                });
+                b.gpu_time(self.frame_timer.as_mut().and_then(|t| t.take_ms()));
+                b.frame(dt, &prev_cost, g.playing_since)
+            }
             _ => false,
         };
         if bench_done {
@@ -1382,6 +1527,7 @@ impl App {
             },
             MenuAction::SaveSettings(s) => self.apply_settings(s, true),
             MenuAction::PreviewSettings(s) => self.apply_settings(s, false),
+            MenuAction::Test(s) => self.start_menu_test(*s),
             MenuAction::Quit => event_loop.exit(),
         }
         match pause_action {
@@ -1567,6 +1713,17 @@ fn debug_text(g: &Game) -> String {
             "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
             g.session.far_view() / 16.0,
             g.view.far_tiles()
+        );
+        let a = g.view.far_arena();
+        const VERT: f64 = std::mem::size_of::<lod::LodVertex>() as f64;
+        out += &format!(
+            "\nfar arena: {} blocks, {:.1}/{:.1} MiB used, {} free ranges (largest {:.1} MiB), peak {:.1} MiB",
+            a.blocks,
+            a.used as f64 * VERT / 1048576.0,
+            (a.used + a.free) as f64 * VERT / 1048576.0,
+            a.free_ranges,
+            f64::from(a.largest_free) * VERT / 1048576.0,
+            a.high_water as f64 * VERT / 1048576.0,
         );
     }
     if let Some(n) = g.session.net_stats() {
@@ -1787,8 +1944,31 @@ fn inventory_click(g: &mut Game, click: menu::InventoryClick, catalog: &[world::
 }
 
 /// Copies the frame for a screenshot (the surface allows `COPY_SRC`).
-fn copy_frame(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tex: &wgpu::Texture) -> wgpu::Buffer {
-    let (w, h) = (gpu.config.width, gpu.config.height);
+/// What the screenshot readback needs of the GPU: the device, and the
+/// frame's format and size.
+#[derive(Clone, Copy)]
+struct FrameTarget<'a> {
+    device: &'a wgpu::Device,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+}
+
+impl Gpu {
+    fn frame_target(&self) -> FrameTarget<'_> {
+        FrameTarget {
+            device: &self.device,
+            format: self.config.format,
+            size: (self.config.width, self.config.height),
+        }
+    }
+}
+
+fn copy_frame(
+    gpu: FrameTarget<'_>,
+    encoder: &mut wgpu::CommandEncoder,
+    tex: &wgpu::Texture,
+) -> wgpu::Buffer {
+    let (w, h) = gpu.size;
     let row = (w * 4).div_ceil(256) * 256;
     let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("screenshot"),
@@ -1816,8 +1996,8 @@ fn copy_frame(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tex: &wgpu::Texture
 }
 
 /// Writes a copied frame as a 24-bit BMP.
-fn save_frame(gpu: &Gpu, buf: &wgpu::Buffer, path: &std::path::Path) {
-    let (w, h) = (gpu.config.width, gpu.config.height);
+fn save_frame(gpu: FrameTarget<'_>, buf: &wgpu::Buffer, path: &std::path::Path) {
+    let (w, h) = gpu.size;
     let row = (w * 4).div_ceil(256) * 256;
     buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     let _ = gpu.device.poll(wgpu::PollType::Wait {
@@ -1829,9 +2009,20 @@ fn save_frame(gpu: &Gpu, buf: &wgpu::Buffer, path: &std::path::Path) {
         return;
     };
     let bgra = matches!(
-        gpu.config.format,
+        gpu.format,
         wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
     );
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    {
+        let written = save_png(&data, w, h, row, bgra, path);
+        match written {
+            Ok(()) => println!("screenshot: {}", path.display()),
+            Err(e) => eprintln!("screenshot: {e}"),
+        }
+        return;
+    }
     let out_row = (w * 3).div_ceil(4) * 4;
     let mut bmp = Vec::with_capacity((54 + out_row * h) as usize);
     bmp.extend_from_slice(b"BM");
@@ -1861,6 +2052,36 @@ fn save_frame(gpu: &Gpu, buf: &wgpu::Buffer, path: &std::path::Path) {
         Ok(()) => println!("screenshot: {}", path.display()),
         Err(e) => eprintln!("screenshot: {e}"),
     }
+}
+
+/// Writes a copied frame (rows of `row` bytes, RGBA or BGRA) as an RGB PNG.
+fn save_png(
+    data: &[u8],
+    w: u32,
+    h: u32,
+    row: u32,
+    bgra: bool,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * row + x * 4) as usize;
+            let px = data.get(i..i + 3).ok_or("short frame")?;
+            if bgra {
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            } else {
+                rgb.extend_from_slice(px);
+            }
+        }
+    }
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut wr| wr.write_image_data(&rgb))
+        .map_err(|e| e.to_string())
 }
 
 impl ApplicationHandler for App {
@@ -1897,27 +2118,10 @@ impl ApplicationHandler for App {
         ));
         self.window = Some(window);
         self.apply_display();
-        if let Some(seconds) = self.opts.bench {
-            let root = self.opts.data_dir.join("worlds");
-            let route = self.opts.bench_route;
-            // The route sets its own render distance (not saved).
-            self.settings.quality = route.quality();
-            self.settings.render_distance = None;
-            let name = format!("stage1-exit-route-{}", client::worlds::now());
-            match client::worlds::create(&root, &name, crate::bench::SEED) {
-                Ok(d) => {
-                    println!(
-                        "stage 1 exit route ({route:?}): {seconds} s after a {} s warm-up",
-                        crate::bench::WARMUP.as_secs()
-                    );
-                    self.bench = Some(crate::bench::Bench::new(seconds, route));
-                    self.bench_world = Some(d.clone());
-                    self.open_world(d);
-                }
-                Err(e) => {
-                    eprintln!("bench: {e}");
-                    event_loop.exit();
-                }
+        if let Some(scenario) = self.opts.test.clone() {
+            if let Err(e) = self.start_test(scenario) {
+                eprintln!("bench: {e}");
+                event_loop.exit();
             }
             return;
         }
@@ -2161,8 +2365,96 @@ fn stage_times_line(times: &[render::graph::timing::StageTime]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ease_zoom, present_mode, vsync_cap, zoom_lod, zoomed_fov};
+    use super::{
+        FrameTarget, copy_frame, ease_zoom, present_mode, save_frame, vsync_cap, zoom_lod,
+        zoomed_fov,
+    };
     use wgpu::PresentMode;
+
+    /// A test-mode screenshot through the game's own readback and PNG
+    /// writer (T1-66), on whatever adapter there is: software Vulkan in CI
+    /// (`REQUIRE_GPU` makes a missing adapter a failure). The width is odd so
+    /// the rows are padded, and the frame is BGRA like most swap chains.
+    #[test]
+    fn a_screenshot_is_read_back_and_written_as_png() {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let adapter = match pollster::block_on(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+        ) {
+            Ok(a) => a,
+            Err(_) if std::env::var_os("REQUIRE_GPU").is_some() => {
+                panic!("REQUIRE_GPU is set but no GPU adapter was found")
+            }
+            Err(_) => {
+                eprintln!("skipped: no GPU adapter");
+                return;
+            }
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("device");
+        let (w, h) = (67u32, 5u32);
+        let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+        let size = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("frame"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        // Memory order B, G, R, A: blue = x, green = y, red = 7.
+        let mut texels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                texels.extend_from_slice(&[x as u8, y as u8, 7, 255]);
+            }
+        }
+        queue.write_texture(
+            tex.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            size,
+        );
+        let target = FrameTarget {
+            device: &device,
+            format,
+            size: (w, h),
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let buf = copy_frame(target, &mut encoder, &tex);
+        queue.submit([encoder.finish()]);
+        let path = std::env::temp_dir().join(format!("client-shot-{}.png", std::process::id()));
+        save_frame(target, &buf, &path);
+
+        let file = std::fs::File::open(&path).expect("the screenshot was written");
+        let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+            .read_info()
+            .expect("a PNG");
+        assert_eq!((reader.info().width, reader.info().height), (w, h));
+        let mut rgb = vec![0; reader.output_buffer_size().expect("size")];
+        let info = reader.next_frame(&mut rgb).expect("pixels");
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 3) as usize;
+                assert_eq!(rgb[i..i + 3], [7, y as u8, x as u8], "pixel ({x}, {y})");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn the_zoom_narrows_the_view_eases_and_refines_the_lod() {

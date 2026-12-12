@@ -1,6 +1,6 @@
 # T2-03. Player movement: prediction, reconciliation, entity replication
 
-- **Status:** in progress (cloud part done; owner: feel review on LAN) — [report](../../task-reports/t2-03-movement-prediction-replication.md)
+- **Status:** needs-owner (cloud part done; owner: feel review on LAN) — [report](../../task-reports/t2-03-movement-prediction-replication.md)
 - **Depends on:** T2-02, T1-12 (deterministic physics)
 - **Owner:** agent (cloud) + owner's feel review
 

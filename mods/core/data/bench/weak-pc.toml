@@ -1,0 +1,11 @@
+description = "The weakest settings a player can pick (8 chunks, optional passes off): the floor every machine must hold at 60 FPS."
+route = "fly"
+speed = 5.5
+seconds = 180
+screenshots = [10, 170]
+
+[settings]
+quality = "low"
+far_view = 0
+smooth_lighting = false
+ambient_occlusion = false

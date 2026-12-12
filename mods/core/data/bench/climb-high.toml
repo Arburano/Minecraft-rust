@@ -1,0 +1,9 @@
+description = "The view from up high (T1-47): up to y 300 over the first half, back down over the second, at 16 chunks with the far view at 256."
+route = "climb"
+speed = 11
+seconds = 120
+screenshots = [30, 60, 110]
+
+[settings]
+quality = "high"
+far_view = 256

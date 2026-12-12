@@ -1,6 +1,6 @@
 # T2-02. Dedicated server: world, join, chunk streaming
 
-- **Status:** in progress (cloud part done; owner: login time over LAN on the laptop) — [report](../../task-reports/t2-02-dedicated-server-world.md)
+- **Status:** needs-owner (cloud part done; owner: login time over LAN on the laptop) — [report](../../task-reports/t2-02-dedicated-server-world.md)
 - **Depends on:** T2-01, T1-02, T1-03
 - **Owner:** agent (cloud)
 

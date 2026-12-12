@@ -290,10 +290,10 @@ impl WorldView {
     }
 
     /// Applies the session's far-LOD meshes and removals (T1-28).
-    pub fn sync_far(&mut self, device: &wgpu::Device, session: &mut Session) {
+    pub fn sync_far(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, session: &mut Session) {
         let far = &mut self.far;
         session.lod_updates(|c| match c {
-            client::far::LodChange::Mesh(k, v) => far.set_tile(device, k, v),
+            client::far::LodChange::Mesh(k, v) => far.set_tile(device, queue, k, v),
             client::far::LodChange::Remove(k) => far.remove_tile(k),
         });
     }
@@ -302,6 +302,12 @@ impl WorldView {
     #[must_use]
     pub fn far_tiles(&self) -> usize {
         self.far.tile_count()
+    }
+
+    /// The far meshes' vertex arena (T1-60, debug screen).
+    #[must_use]
+    pub fn far_arena(&self) -> render::arena::ArenaStats {
+        self.far.arena_stats()
     }
 
     /// Records the far pass into `target`, cleared to `clear` first, when

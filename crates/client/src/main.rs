@@ -56,6 +56,19 @@ struct Args {
     /// (sprinting on the ground at 12 chunks, the exit criterion literally).
     #[arg(long, value_enum, default_value_t = bench::Route::Fly)]
     bench_mode: bench::Route,
+    /// Test mode (T1-66): run this scenario (a `data/bench/<NAME>.toml` of
+    /// the build's mods), write its report to <data>/bench, exit.
+    #[arg(long, value_name = "NAME")]
+    test_scenario: Option<String>,
+    /// Test mode: flying speed in blocks per second (overrides the scenario).
+    #[arg(long, value_name = "BLOCKS_PER_S", requires = "test_scenario")]
+    speed: Option<f64>,
+    /// Test mode: seconds to measure (overrides the scenario).
+    #[arg(long, value_name = "SECONDS", requires = "test_scenario")]
+    seconds: Option<f64>,
+    /// List the build's test-mode scenarios and exit.
+    #[arg(long)]
+    list_scenarios: bool,
     /// Present frames without waiting for the display (no vsync). For
     /// measurements (T1-25): with vsync, laptops with switchable graphics can
     /// pace frames at the integrated GPU's refresh (≈ 33 ms seen on a GTX
@@ -120,6 +133,34 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let data_dirs: Vec<PathBuf> = mods.mods().iter().map(|m| m.data_dir()).collect();
+    let (scenarios, scenario_errors) = client::scenario::load(&data_dirs);
+    for e in &scenario_errors {
+        eprintln!("warning: {e}");
+    }
+    if args.list_scenarios {
+        for s in &scenarios {
+            println!("{:<16} {}", s.name, s.description);
+        }
+        return ExitCode::SUCCESS;
+    }
+    let test = match (&args.test_scenario, args.bench_route) {
+        (Some(name), _) => match scenarios.iter().find(|s| &s.name == name).cloned() {
+            Some(s) => match s.with_overrides(args.speed, args.seconds) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            None => {
+                eprintln!("error: no scenario {name} (see --list-scenarios)");
+                return ExitCode::FAILURE;
+            }
+        },
+        (None, Some(seconds)) => Some(args.bench_mode.scenario(seconds)),
+        (None, None) => None,
+    };
     let opts = app::Options {
         data_dir: args
             .data_dir
@@ -133,8 +174,8 @@ fn main() -> ExitCode {
         autoplay: args.autoplay.clone(),
         screenshot,
         safe_mode: args.safe_mode,
-        bench: args.bench_route,
-        bench_route: args.bench_mode,
+        test,
+        scenarios,
         no_vsync: args.no_vsync,
         gpu: args.gpu.clone(),
         connect: args.connect,

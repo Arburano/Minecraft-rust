@@ -1,6 +1,6 @@
 # LOD
 
-Crate: `lod`. ADR: 0011 (light on the client, LOD from the server).
+Crate: `lod`. ADR: 0011 (light on the client, LOD from the server), 0023 (voxel LOD levels).
 
 ## Model
 
@@ -61,9 +61,10 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
   - `client::far::FarView`: rings around the player, at most 48 requests in flight, retries after 10 s, meshing within 1.5 ms per frame, removals when tiles fall out;
   - `textures::lod_colors` (T1-33; was `top_colors`): each block's top face and its four sides, averaged over the 16 × 16 mip in linear light and weighted by alpha;
   - the setting "Far view": off or 32–1024 chunks in steps of 32 (default 128; T1-31). It is off while it does not reach past the render distance, and the slider says so;
-  - the debug overlay counts tiles.
+  - the debug overlay counts tiles;
+  - since T1-60: tiles are meshed on the job pool's background workers (at most 16 at once; the main thread only hands tiles over and collects meshes; without a pool, as in headless sessions, inline within 1.5 ms), and kept in a disk cache (below).
 - **Render (`render::far::LodRenderer`):**
-  - one vertex buffer per tile, culled by frustum;
+  - since T1-60 all far meshes share a few 32 MiB vertex buffers (`render::arena`: best fit, free neighbors merge; a freed range is reused at once, because `queue.write_buffer` is ordered after earlier submissions); each block is bound once and the visible ranges are drawn in order; F3 shows the arena's use, fragmentation and peak. Culled by frustum;
   - its own projection and depth buffer, with reversed depth since T1-32 (near 1, far = far view + 256, `Greater`, cleared to 0): precise from 1 block to 16 km, so tiles can be drawn right next to the player (T1-31 had moved the near plane out to 0.4 × the render distance instead);
   - a ready mask (T1-32): an `R8Uint` 128 × 128 toroidal texture of the columns whose mesh chunks are all ready, around the player's column; the LOD discards fragments over those columns. So a column changes from LOD to real terrain only when the terrain can be drawn, and nothing is empty in between (before, tiles inside the render distance were dropped while the columns were still loading, which showed the sky). Rebuilt when meshes change or the player enters another column (`WorldView::update_ready_mask`);
   - the pass clears the target, and the terrain pass loads it;
@@ -71,13 +72,15 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
   - under a version 2 shader pack (T1-31) the graph clears its own targets, so the LOD is drawn after it into the output, only where the graph's scene depth is still 1.0 (`LodRenderer::render_behind`, `GraphRenderer::depth_view`). It is not tone-mapped or jittered by the pack.
 
   With the far view on, the fog ends at the far view distance, so the terrain edge meets the LOD instead of fading into the sky.
+- **Disk cache (T1-60, `client::far_cache`):** every tile from the server is written by its meshing worker: single-player in the world folder (`lod_cache/dim<N>`), servers in the data folder (`servers/<address>/lod_cache/dim<N>`), one zstd file per tile with the block registry's fingerprint. A needed tile that is not shown is read back on a worker and drawn at once. **The server is still asked**, and its copy replaces the cached one, so the cache never keeps an outdated area (edits by others while away), it only removes the wait. Least recently used files go above 256 MiB per world (pruned on a background thread when the session opens).
 - **Not yet:**
-  - edits in tiles (T1-43, below);
-  - a disk cache;
-  - checking requests against the player's position;
-  - tiles meshed on workers instead of the main thread.
+  - requests are dropped from the queue when the rings move, but a request already sent is not cancelled on the server;
+  - the cache does not save requests: tiles are asked for even when cached (a tile version in the protocol would allow skipping unchanged ones).
 
 **Measured** (cloud VM, 4 vCPU; VM numbers, 1 run each):
+
+- T1-60, main-thread time of the far view while meshing all tiles of a far view of 1024 chunks (304 tiles, `client` example `far_mesh_main_thread 1024 3`, 3 runs): inline p50 1.68–1.70 ms per frame, 50–54 ms in total; on 3 workers p50 0.35–0.45 ms, p99 0.48–0.66 ms, 7–12 ms in total (one run had a single 3.1 ms frame); all shown after 505–539 ms inline, 337 ms on workers;
+- T1-60, single-player return visit at far view 256 (`client` test `a_return_visit_shows_cached_tiles`, 3 runs): 119–120 tiles drawn from the cache, but the embedded server is so close that all tiles are shown when the player joins either way (129–152 ms); the gain is expected on servers with a round trip (48 tiles in flight per round trip), not measured;
 
 - one level-2 tile is 1,079 bytes on the wire and encodes in 0.62 ms (`server` test);
 - far view 64 with 8 chunks of full data: 72 tiles, 0.82 M vertices, all shown 0.52 s after joining (`client` test `far_lod`, release);
@@ -93,6 +96,33 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 - **No holes on a swap.** `FarView` keeps a tile that is no longer needed (zoom, ring change) drawn until every needed tile over its square is shown, for at most 3 s; a tile no needed tile overlaps goes at once.
 - **Colors.** Linear-light, alpha-weighted averages (a cut-out leaves texture is the leaves' color, not darkened by its holes), with separate side colors for walls: a grass block's walls are its side texture, not its green top.
 - **Not yet:** sampling the block textures in the LOD shader (their mip chain is the multi-level form of each texture; the GPU would pick the level by distance). Per-sample colors are enough at 4+ blocks per sample, and this needs the texture array bound to the far pass and a check on a real GPU.
+
+### Voxel LOD sections (T1-59, design; ADR-0023 accepted 2026-12-11)
+
+The voxel rings of "Model" above, planned in detail for the owner's request of 2026-12-07 (3D shapes far away, [Voxy review](../research/voxy-review-2026-12-07.md)). ADR-0023 accepted by the owner on 2026-12-11; part 2 wires it into the server and client.
+
+- **Sections.** Level *n* (1–4) is a 16³ palette `Section` of 2ⁿ-block voxels. Level 1 is built from the 8 world sections under it, level *n* from the 8 level-*n − 1* sections under it (`lod::voxel::mip`, a reference implementation; `lod::voxel::mip_into` is the optimized one used by the server, checked against it).
+- **Mip rule** (`MipRule::PROPOSED`). Classes come from the registry: air, blended (water), cut-out (leaves, glass), opaque.
+  - A voxel is opaque with ≥ 2 of 8 opaque children at level 1 (a one-block trunk survives) and ≥ 4 of 8 above it: one-voxel walls and floors survive every level, and thin things fade instead of swelling.
+  - Otherwise, with ≥ 4 non-air children, it takes the most common class (ties: opaque, cut-out, blended); else it is air.
+  - The state is the most frequent of that class, the upper four children first (grass over dirt stays grass).
+  - Unit tests cover: thin wall, trunk, floating block, overhang, grass over dirt, water surface, canopy and sparse leaves.
+- **Edits.** One voxel per level is recomputed (`lod::voxel::remip_at`). It matches a full `mip` after 500 random edits (test).
+- **Light.** Client-side and cheap: sky light from exposure within the level, plus an emitter list per section (far torches glow).
+- **Protocol.** `LodSectionRequest` and `ChunkStream::LodSection`, protocol version 12; changes travel in their own event, `LodSectionsChanged` (section keys), next to the tiles' `LodChanged`. Sections are cached on the client like tiles.
+- **Coverage and hand-over.**
+  - Only generated columns are voxelized. A section is served when all its columns exist.
+  - Level *n* rings follow the tile rule (2ⁿ⁻¹·D0 … 2ⁿ·D0). Tiles draw beyond level 4 and wherever voxel sections are missing, with one owner per 256 × 256 square.
+  - The server generates the rings ahead, in the background, and serves every player from the encoded sections kept in memory (owner, 2026-12-11, open question 27).
+- **Measured** (`lod` example `voxel_lod_size`, 1,024 columns, seed 7, cloud VM 4 vCPU, release; VM numbers, one run per build, two for `classic`'s timings):
+  - Levels 1–4 take **17.5 %** of the columns' palette memory: 1.81–1.90 MiB per 1,000 columns. Compressed with zstd they take 0.39–0.43 MiB per 1,000 columns (26–28 %, each section compressed alone), 219–336 bytes per section.
+  - Reference mip step: 0.08–0.38 ms per section.
+  - Optimized mip step (`mip_into`, part 2: a class table, counters instead of lists, no allocation, missing and uniform children in one step): **p50 0.03–0.06 ms** per section, the same result on every generated section of both builds; level 1 on the `lod` bench `voxel_mip`: 194 → 48 µs per section (4.0×).
+  - One edit: 4 whole ancestors rebuilt take 0.83–1.41 ms; one voxel per level takes **p50 0.9–1.4 µs, p99 2.3–3.2 µs**.
+  - **The pyramid** (`lod::pyramid::Pyramid`, part 2): levels 1–4 of one dimension as palette sections, fed whole columns and edited sections. A voxel depends only on the child under it, so a column or an edit redoes one octant per level (`lod::voxel::mip_octant`) and stops where nothing changed; the result equals building every level whole (tests, and every section of 1,024 generated columns of both builds). Completeness is counted per footprint (2ⁿ × 2ⁿ columns). Cost on the VM: **0.14 ms per column** in batches of 64 columns (0.28–0.31 ms p50 one column at a time: every ancestor is unpacked and packed per call); one edited section **p50 15–17 µs, p99 40–50 µs**.
+  - **On the server** (`server::voxel_lod::VoxelLodService`, part 2): one low-priority thread owns a pyramid per dimension. The worlds send it every column that arrives (loaded or generated) and every edited column; batches queued meanwhile go in together. It keeps the ready `ChunkStream::LodSection` message of every complete section that holds a block or an emitter (every player gets the same bytes) and, per dimension, the list of changed complete sections, which the world sends once a second as `LodSectionsChanged`. Emitters are indexed apart from the pyramid: the emitting blocks of each column, and per section the strongest emission under each voxel, recomputed for the section columns above a changed column. Generation ahead (`ServerConfig::voxel_lod_ahead`, columns around the spawn and around each player, off by default until the client draws sections): whole level-4 footprints nearest first; a player standing in a footprint that was not a centre yet puts their own rings in front (footprints already listed keep their place, each is filled once) (`voxel_lod::ahead_footprints`), at most 8 columns in flight at background priority and only while no column a player needs is pending; these columns go to the voxel LOD and to disk, not into the regions or the column cache. **On disk and the memory limit (step 4c):** served sections are kept in groups, one per level-4 section (the level-4 section and the level 1–3 sections inside its volume). Each group is one file `lod_voxels/dim<N>/<x>.<y>.<z>.vox` in the world folder: the ready wire messages with the block registry's fingerprint (a file from another registry or a damaged one is ignored and rebuilt). Changed groups are written at most once a second and when the world shuts down. Above `ServerConfig::voxel_lod_memory` (default 256 MiB of messages) the least recently requested saved groups are dropped from memory and read back when a player asks for one of their sections (on a blocking task, not on the async workers). A restarted server serves the saved sections before any column arrives; when a footprint completes again, its sections are compared with the saved ones: equal bytes are not announced, sections that became air are removed (the file goes when its group is empty). The pyramid itself is not saved: after a restart, an edit in a level-4 footprint with saved sections queues the footprint's columns not arrived since the start in front of the ahead columns (read from storage at background priority), so the edit reaches the saved sections once they are in.
+  - Builds `classic` and `classic_plus`; table in ADR-0023.
+- **Not measured yet:** vertices per section and frame time with voxel levels (part 2, before/after at far view 256).
 
 ### Edits in the far LOD (T1-43, design)
 

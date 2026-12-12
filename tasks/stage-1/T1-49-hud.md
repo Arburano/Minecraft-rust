@@ -1,6 +1,6 @@
 # T1-49. HUD
 
-- **Status:** done (2026-12-05, cloud; owner: look check in the game)
+- **Status:** needs-owner (2026-12-05, cloud; owner: look check in the game)
 - **Depends on:** T1-38, T1-40
 - **Owner:** agent (cloud)
 

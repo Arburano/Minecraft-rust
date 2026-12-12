@@ -1,0 +1,9 @@
+description = "The stage 1 exit route (T1-15): a 1000-block square flown 12 blocks above the ground at about 5.5 blocks/s, at 16 chunks."
+route = "fly"
+speed = 5.5
+seconds = 300
+screenshots = [5, 150, 295]
+
+[settings]
+quality = "high"
+far_view = 0

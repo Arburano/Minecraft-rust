@@ -5,7 +5,10 @@
 
 use bitcode::{Decode, Encode};
 
-use crate::{BlockXyz, ColumnXz, Message, ProtocolError, check, check_text};
+use crate::{
+    BlockXyz, ColumnXz, LodSectionKey, MAX_VOXEL_LOD_LEVEL, Message, ProtocolError, check,
+    check_text,
+};
 
 /// Longest chat message, in bytes.
 pub const MAX_CHAT_LEN: usize = 256;
@@ -13,6 +16,10 @@ pub const MAX_CHAT_LEN: usize = 256;
 pub const MAX_BLOCK_CHANGES: usize = 4096;
 /// Most far-LOD tiles one request asks for (T1-28).
 pub const MAX_LOD_REQUEST: usize = 32;
+/// Most voxel LOD sections one request asks for (T1-59, ADR-0023).
+pub const MAX_LOD_SECTION_REQUEST: usize = 32;
+/// Voxel LOD sections in one [`ServerEvent::LodSectionsChanged`] at most.
+pub const MAX_LOD_SECTIONS_CHANGED: usize = 1024;
 
 /// A far-LOD height tile (T1-28, `lod.md`): level 1 ..= 5 and its position
 /// in tiles of that level.
@@ -134,6 +141,17 @@ pub enum ClientEvent {
         /// Radius in columns, at least 2.
         columns: u8,
     },
+    /// Send these voxel LOD sections of `dimension` (T1-59, ADR-0023),
+    /// nearest first; each one the server holds comes back as a
+    /// [`crate::ChunkStream::LodSection`] stream. Sections the server does
+    /// not hold yet (incomplete or all air) get no answer; a later
+    /// [`ServerEvent::LodSectionsChanged`] names them.
+    LodSectionRequest {
+        /// The dimension the client is in.
+        dimension: u8,
+        /// The sections, at most [`MAX_LOD_SECTION_REQUEST`].
+        sections: Vec<LodSectionKey>,
+    },
 }
 
 /// Server → client events.
@@ -191,6 +209,15 @@ pub enum ServerEvent {
         /// The mode.
         mode: u8,
     },
+    /// These voxel LOD sections of `dimension` changed or became complete
+    /// (T1-59): a client that wants one asks for it with
+    /// [`ClientEvent::LodSectionRequest`].
+    LodSectionsChanged {
+        /// The dimension.
+        dimension: u8,
+        /// The sections, at most [`MAX_LOD_SECTIONS_CHANGED`].
+        sections: Vec<LodSectionKey>,
+    },
 }
 
 /// Tiles in one [`ServerEvent::LodChanged`] at most.
@@ -224,6 +251,13 @@ impl Message for ClientEvent {
                     "LOD tile level",
                 )
             }
+            Self::LodSectionRequest { sections, .. } => {
+                check(
+                    sections.len() <= MAX_LOD_SECTION_REQUEST,
+                    "LOD section request size",
+                )?;
+                check_section_levels(sections)
+            }
         }
     }
 }
@@ -249,6 +283,22 @@ impl Message for ServerEvent {
             Self::LodChanged { tiles, .. } => {
                 check(tiles.len() <= MAX_LOD_CHANGED, "too many changed LOD tiles")
             }
+            Self::LodSectionsChanged { sections, .. } => {
+                check(
+                    sections.len() <= MAX_LOD_SECTIONS_CHANGED,
+                    "too many changed LOD sections",
+                )?;
+                check_section_levels(sections)
+            }
         }
     }
+}
+
+fn check_section_levels(sections: &[LodSectionKey]) -> Result<(), ProtocolError> {
+    check(
+        sections
+            .iter()
+            .all(|k| (1..=MAX_VOXEL_LOD_LEVEL).contains(&k.level)),
+        "LOD section level",
+    )
 }

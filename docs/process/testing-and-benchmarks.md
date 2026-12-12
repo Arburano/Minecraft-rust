@@ -23,6 +23,41 @@
 - CI cost: `ci.yml` skips documentation-only changes (`docs/`, `tasks/`, `task-reports/`, `*.md`), cancels a run when a newer commit arrives on the same PR, and restores the Rust build cache that only `main` writes.
 - CI (T1-06): `.github/workflows/bench.yml` runs a fast subset (`world` section + map, `mesh`, `light`, `assets`; 20 samples, 2 s) after every merge to `main` and on demand for a branch (Actions → Benchmarks → Run workflow; not on every PR, to save Actions minutes of the private repository), uploads `bench-results.json` (`scripts/bench_collect.py`: mean ns per benchmark) and on a branch writes a comparison with the latest successful `main` run to the job summary (`scripts/bench_compare.py`). It is **advisory** on shared runners; `bench_compare.py --strict` fails on regressions once a stable runner exists.
 
+## Test mode: runs in the real game (T1-66)
+
+The game can drive itself along a route and measure every frame, on the owner's machines as well as in the cloud VM (software Vulkan). A **scenario** is a TOML file in a mod's `data/bench/` folder; the built-in ones are in `mods/core/data/bench/`:
+
+| Scenario | Route | What it checks |
+| --- | --- | --- |
+| `fly-default` | 1000-block square, 5.5 blocks/s, High (16 chunks), 300 s | the stage 1 exit route (T1-15) |
+| `fly-far-512` | straight line, 22 blocks/s, far view 512 chunks, 180 s | far view streaming (T1-60) |
+| `sprint-line` | sprinting on the ground, Default (12 chunks), 300 s | the exit criterion read literally (T1-25) |
+| `climb-high` | up to y 300 and back, far view 256, 120 s | the view from up high (T1-47) |
+| `weak-pc` | square, Low (8 chunks), smooth light and AO off, 180 s | the floor every machine must hold |
+| `options` | circle, Default, far view 128, 60 s | the baseline for one option at a time (T1-52) |
+
+Fields: `description`, `seed` (12345), `route` (`fly`, `line`, `circle`, `climb`, `walk`), `speed` (blocks/s, flying routes), `height` (blocks above the ground), `warmup` (s), `seconds`, `screenshots` (seconds into the measurement), `spike_screenshot_ms` (a screenshot after every frame slower than this, at most 8; 0 = none), and `[settings]`: `quality`, `render_distance`, `far_view`, `smooth_lighting`, `ambient_occlusion`, `fog`, `vsync`, `max_fps`. Values are checked when the file is read; a bad one names its field. Settings set by a scenario are never saved.
+
+```text
+client --list-scenarios
+client --offline-name tester --test-scenario fly-default [--speed 11] [--seconds 60] [--no-vsync]
+```
+
+From the game: **Test mode** in the main menu (shown when the build has scenarios and the embedded server) lists the scenarios with their descriptions; pick one, change the speed (flying routes only; walking keeps its pace) and the measured seconds, and press Start. The scenario's settings apply for the run only; when it ends (or Esc stops it) the previous settings come back, the run's world is deleted, and the menu shows the report folder. Nothing is saved to `settings.toml` during the run.
+
+The run creates a fresh world, warms up, measures, writes `<data>/bench/<YYYYMMDD-HHMMSSZ>-<scenario>/` and exits (from the command line) or returns to the menu:
+- `report.md`: the numbers against their targets (average and 1 % low FPS, p50/p95/p99, longest frame, frames over 33 ms, GPU frame time, memory), the route with its set and measured speed, the GPU, the settings, the chart, the screenshots and the spike causes;
+- `chart.svg`: frame time over the run, the slowest frame of each pixel column drawn so no spike hides, spikes in red (written as text, no dependency);
+- `frames.csv` (`frame,time_s,ms,columns,far_tiles,gpu_ms`: the frame's length, the columns in the client's world map, the far-LOD tiles on the GPU at that frame, and a whole frame's GPU time), `spikes.csv` (T1-25's phases per slow frame), `summary.txt` (with the columns and far tiles at the end and their peaks, and GPU p50 / p95 / longest);
+- **GPU time** (`render::graph::timing::FrameTimer`): two timestamps around every pass of the frame (built-in renderer or pack graph, plus the HUD), read back without blocking. A frame is timed only while no earlier readback is pending, and the value arrives a frame or more late, so `gpu_ms` is empty on many rows and belongs to a recent frame rather than exactly that row. Without timestamp queries the column stays empty and the report says "not measured";
+- `shot-<s>s.png` and `spike-<n>.png`. The frame interval that contains a screenshot's readback is not measured (it stalls the GPU); the summary counts those frames.
+
+**Esc** during a run ends it: the folder is written with what was recorded so far, and the report and summary say "stopped with Esc after N of M measured seconds".
+
+The speed is set through the fly-speed notches (×1.25 each), so the real speed differs by up to ±12 %; the report gives both. `client --bench-route SECONDS [--bench-mode fly|walk]` still works and runs the same code as a scenario.
+
+**How laptop numbers arrive.** The owner runs a scenario on their machine; the launcher (T1-65) pushes the run's folder to the `test-reports` branch, and the next cloud session reads it (`tasks/autopilot/README.md`). The launcher's **Benchmark** button (next to a list of the installed version's scenarios) starts the game with `--test-scenario`, waits for it to exit, and files the newest `<data>/bench/<time>-<scenario>/` folder as a `bench` report: text files scrubbed, PNG screenshots carried as bytes (up to 4 MiB each; larger ones are named in `left-out.txt`).
+
 ## Load runs with bots (T2-05)
 
 The `bots` binary (`crates/client/src/bin/bots.rs`, library `client::bots`) runs N headless game clients: real `Session`s in headless mode (prediction, reconciliation, edits; no light, meshes or rendering; columns around the bot decoded, the rest kept compressed). All bots share one network runtime and one loop. Behaviors: **walk** (turns now and then, jumps, steps around walls), **fly** (circles at a varying height, sprinting — this streams columns constantly, like a real fast flyer), **build** (places and digs a stone next to itself every half second). With `--groups G` the bots first fly to G homes on a square grid `--group-spacing` blocks apart (default 400: farther than the view and simulation radii, so groups are separate regions and do not see each other), then land and start their behavior.

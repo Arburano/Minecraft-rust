@@ -1,6 +1,6 @@
 # T2-06. Regional multithreading on the real server
 
-- **Status:** in progress (cloud part done; owner: the 8-core laptop run) — [report](../../task-reports/t2-06-server-regions.md)
+- **Status:** needs-owner (cloud part done; owner: the 8-core laptop run) — [report](../../task-reports/t2-06-server-regions.md)
 - **Depends on:** T2-02, T0-09 (prototype)
 - **Owner:** agent (cloud)
 

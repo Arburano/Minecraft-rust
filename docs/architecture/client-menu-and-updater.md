@@ -1,6 +1,6 @@
 # In-game launcher menu and updater
 
-Crates: `client` (the in-game menu), `updater` (separate binary). ADR: 0010.
+Crates: `client` (the in-game menu), `updater` (separate binary), `launcher` (developer launcher, see the last section). ADR: 0010, 0022 (Proposed).
 
 Decision: there is no separate launcher (Tauri etc.). The game's main menu acts as the launcher, and a tiny updater updates files and starts the game. Target: from click to menu ≤ 5 s.
 
@@ -161,9 +161,76 @@ Menu responsibilities (formerly the launcher's responsibilities):
 - **Preview:** `menu_preview` draws `settings-graphics`, `settings-advanced`, `settings-gpu`, `settings-search` and `hud-large` (HUD scale 1.5).
 
 
-## Development launcher (T1-65)
+## Developer launcher (T1-64, ADR-0022 Proposed)
 
-For a developer who wants the game on the desktop without waiting for a
+Until signed releases exist, the game is played from the git repository. `crates/launcher` is a separate small window for that: it is a development tool, not the player launcher of ADR-0010.
+
+**Install once** (needs [git](https://git-scm.com/downloads) and [Rust](https://rustup.rs)):
+
+```bash
+git clone https://github.com/arburano/Minecraft-rust.git
+cd Minecraft-rust
+cargo install --path crates/launcher     # puts `launcher` on the PATH (~/.cargo/bin)
+launcher
+```
+
+The launcher remembers the clone it was built from and the branch checked out there. Both can be changed in the window, and are saved in `<data>/launcher/launcher.toml`.
+
+| Button | What it does |
+| --- | --- |
+| **Check for updates** | `git fetch origin <branch>`, then lists the commits on origin that the clone lacks. Runs at start. |
+| **Download and build** (**Build** when there are no new commits but the commit is not built yet) | A fast-forward `git merge` (refused, with the reason, when the clone has local edits or local commits), then `cargo build --release -p client` with the log shown live, then installs the result. |
+| **Play** | Starts the installed version. Its output goes to `<data>/launcher/logs/game-<time>.log`; when it exits with an error, a crash report is filed (below). |
+| **Run tests** (T1-65) | `cargo test --workspace --no-fail-fast`, output shown live; then a test report is filed. |
+| **Push reports and logs** (T1-65) | Pushes every report not pushed yet, with the launcher's logs. |
+
+The window also has the **machine name** used in reports (default `laptop`) and **Push reports automatically** (on by default).
+
+**Installed versions.** After a build, `target/release/client`, `mods/` and `builds/` are copied to `<data>/launcher/versions/<commit>/`, and `<data>/launcher/current.txt` names it. The game runs from there, never from `target/`, so a rebuild while it runs does not hit a locked file, and a failed build keeps the last good version. Two versions are kept. `<data>` is the game's data folder (`voxel-engine` under `%APPDATA%`, `~/Library/Application Support` or `~/.local/share`).
+
+**Command line:** `launcher [--repo <dir>] [--branch <name>] [--check | --update | --play | --test | --push]`.
+- `--check` exits with 10 when an update or a build is due, 0 when not.
+- `--test` runs the tests and files a report; it exits with 1 when a test failed.
+- `--push` pushes the saved reports and logs.
+- On Windows, release builds of the launcher have no console, so use the window there.
+
+**Updating the launcher itself.** It cannot replace itself while it runs. When new commits touch `crates/launcher`, the log says so; run `cargo install --path crates/launcher` again with the launcher closed.
+
+**Tests:** `crates/launcher/tests/git.rs` runs the steps against temporary repositories:
+- new commits are seen, newest first;
+- a fast-forward works;
+- local edits and local commits are refused without changing anything;
+- a missing repository gives a clear error;
+- an install is self-contained and two versions are kept;
+- the settings round-trip.
+
+`cargo build` itself is exercised by hand (task report).
+
+### Action log and reports (T1-65)
+
+**Action log.** Every button, command-line action, result and error is a line in `<data>/launcher/logs/launcher-YYYY-MM-DD.log` (`2026-12-11 19:43:05Z action Checking for updates`). The game's output of each run is in `logs/game-<time>.log`, the output of each build in `logs/build-<time>.log`. The newest ten of each are kept.
+
+**Reports** go to the branch `test-reports` of the same GitHub repository, so cloud sessions can read what happened on the owner's machines:
+
+```text
+README.md
+reports/<machine>/INDEX.md                      one line per report, newest last
+reports/<machine>/<time>-<kind>/report.md       kind: tests, build-failed, crash, logs (bench: T1-66)
+reports/<machine>/<time>-<kind>/*.log           the whole output (cut to its last 4 MiB)
+reports/<machine>/logs/launcher-*.log           copies of the action logs
+```
+
+A report has the machine (OS, CPU, cores, memory, GPU from wgpu, Rust), the commit and branch, and the result: for tests, the counts per binary and every failing test with its output; for a failed build or a crash, the last 300 lines.
+
+- **Where they are committed.** In a second clone at `<data>/launcher/reports` (`--single-branch test-reports`), never in the game clone: the game clone stays clean, so updates stay fast-forward. The branch is created as an orphan on the first report.
+- **Pushing.** Fetch, rebase onto `origin/test-reports` (never a conflict: each machine writes its own folder), push. A push that fails (offline, no rights) keeps the commit; it goes with the next push. Pushing uses the owner's own git credentials, like `git push`.
+- **Privacy.** Before writing, every text is scrubbed: the repository path becomes `<repo>`, the launcher folder `<launcher>`, the data folder `<data>`, the home folder `~`, the user name and git `user.name` become `<user>` (whole words only), the host name `<host>`, git `user.email` `<email>`. The commit is made with the owner's git identity, as for any other push to the repository; without one, `launcher@localhost.invalid`.
+
+**Tests:** `crates/launcher/tests/reports.rs`: the branch is started and pushed to a bare origin and the game clone is untouched; a rejected push is kept and goes with the next; two machines push side by side; no path, name or email reaches the pushed files. Unit tests cover the UTC dates, the log lines, the `cargo test` parser and the scrubber.
+
+## Launcher script and icon (T1-67)
+
+Beside the launcher window above, for a developer who wants the game on the desktop without waiting for a
 release build, the repository ships a launcher script and its own icon:
 
 - `launcher/launch.cmd` (Windows), `launcher/launch.sh` (Linux, macOS): start

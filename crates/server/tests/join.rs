@@ -400,3 +400,181 @@ fn a_world_keeps_its_generator() {
     assert!(meta.contains("movement_agile@0.1.0"), "{meta}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// T1-59 step 3b: the server announces complete voxel LOD sections with
+/// `LodSectionsChanged`, and a `LodSectionRequest` for them comes back as
+/// `ChunkStream::LodSection` streams that decode to palette sections.
+#[test]
+fn voxel_lod_sections_are_announced_and_served() {
+    let (server, dir) = start("voxel-lod", 4);
+    let addr = server.local_addr();
+    let rt = runtime();
+    let result: anyhow::Result<()> = rt.block_on(async {
+        let j = join(addr, "voxel").await?;
+        // Columns and sections arrive on uni streams; drain them so the
+        // server is never held up, keeping the LOD sections.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let streams = j.conn.clone();
+        tokio::spawn(async move {
+            while let Ok(mut s) = streams.accept_uni().await {
+                let Ok(bytes) = s.read_to_end(ChunkStream::MAX_LEN).await else {
+                    continue;
+                };
+                if let Ok(ChunkStream::LodSection(p)) = ChunkStream::decode(&bytes)
+                    && tx.send(p).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
+        let announced = loop {
+            let e =
+                tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await??;
+            if let Some(ServerEvent::LodSectionsChanged {
+                dimension,
+                sections,
+            }) = e
+            {
+                assert_eq!(dimension, j.spawn.dimension);
+                if !sections.is_empty() {
+                    break sections;
+                }
+            }
+        };
+        assert!(announced.iter().all(|k| (1..=4).contains(&k.level)));
+        let asked: Vec<protocol::LodSectionKey> = announced
+            .iter()
+            .copied()
+            .take(protocol::MAX_LOD_SECTION_REQUEST)
+            .collect();
+        let (mut send, _recv) = j.conn.open_bi().await?;
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: asked.clone(),
+            },
+        )
+        .await?;
+        let mut got = 0;
+        while got < asked.len() {
+            let Some(p) = tokio::time::timeout(left(), rx.recv()).await? else {
+                anyhow::bail!("streams ended");
+            };
+            assert!(asked.contains(&p.key), "{:?} was not asked for", p.key);
+            assert_eq!(p.dimension, j.spawn.dimension);
+            let (raw, emitters) = p.decode()?;
+            let (section, used) = world::Section::decode(&raw)?;
+            assert_eq!(used, raw.len());
+            assert!(!section.all_air() || !emitters.is_empty());
+            got += 1;
+        }
+        Ok(())
+    });
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+    result.expect("voxel LOD sections");
+}
+
+/// T1-59 step 4b: with generation ahead, level-4 voxel LOD sections (each
+/// needs 16 × 16 columns) are announced although the player streams only
+/// 5 × 5 columns.
+#[test]
+fn voxel_lod_rings_are_generated_ahead() {
+    let dir = temp_world("voxel-ahead");
+    let data = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+    let mut config = ServerConfig::new(
+        "127.0.0.1:0".parse().expect("addr"),
+        AdmissionPolicy {
+            allow_offline: true,
+        },
+        dir.clone(),
+        data,
+    );
+    config.seed = Some(7);
+    config.view_distance = 2;
+    config.threads = 2;
+    config.voxel_lod_ahead = 20;
+    let server = Server::start(config).expect("server starts");
+    let rt = runtime();
+    let result: anyhow::Result<protocol::LodSectionKey> = rt.block_on(async {
+        let j = join(server.local_addr(), "ahead").await?;
+        let streams = j.conn.clone();
+        tokio::spawn(async move {
+            while let Ok(mut s) = streams.accept_uni().await {
+                let _ = s.read_to_end(ChunkStream::MAX_LEN).await;
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
+        loop {
+            let e =
+                tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await??;
+            if let Some(ServerEvent::LodSectionsChanged { sections, .. }) = e
+                && let Some(k) = sections.iter().find(|k| k.level == 4)
+            {
+                return Ok(*k);
+            }
+        }
+    });
+    let key = result.expect("a level-4 section generated ahead");
+    // Step 4c: the section is saved and served again after a restart,
+    // before any column under it arrives (no generation ahead now).
+    server.shutdown();
+    let saved = std::fs::read_dir(dir.join("lod_voxels").join("dim0"))
+        .map(Iterator::count)
+        .unwrap_or(0);
+    assert!(saved > 0, "lod_voxels/dim0 holds the groups");
+    let data = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+    let mut config = ServerConfig::new(
+        "127.0.0.1:0".parse().expect("addr"),
+        AdmissionPolicy {
+            allow_offline: true,
+        },
+        dir.clone(),
+        data,
+    );
+    config.view_distance = 2;
+    config.threads = 2;
+    let server = Server::start(config).expect("server restarts");
+    let served: anyhow::Result<()> = rt.block_on(async {
+        let j = join(server.local_addr(), "after").await?;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let streams = j.conn.clone();
+        tokio::spawn(async move {
+            while let Ok(mut s) = streams.accept_uni().await {
+                let Ok(bytes) = s.read_to_end(ChunkStream::MAX_LEN).await else {
+                    continue;
+                };
+                if let Ok(ChunkStream::LodSection(p)) = ChunkStream::decode(&bytes)
+                    && tx.send(p).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let (mut send, _recv) = j.conn.open_bi().await?;
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: vec![key],
+            },
+        )
+        .await?;
+        let p = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("streams ended"))?;
+        assert_eq!(p.key, key);
+        let (raw, _) = p.decode()?;
+        world::Section::decode(&raw)?;
+        Ok(())
+    });
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+    served.expect("the saved section served after a restart");
+}

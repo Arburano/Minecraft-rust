@@ -50,6 +50,75 @@ mod lod_tests {
         assert!(level.decode().is_err());
         assert!(LodPayload::encode(0, tile, &heights[..10], &states).is_err());
     }
+
+    #[test]
+    fn a_voxel_lod_section_round_trips_and_garbage_is_refused() {
+        let section: Vec<u8> = (0..900u32).map(|i| (i % 13) as u8).collect();
+        let emitters = [
+            LodEmitter {
+                voxel: 7,
+                light: 14,
+            },
+            LodEmitter {
+                voxel: 4095,
+                light: 15,
+            },
+        ];
+        let key = LodSectionKey {
+            level: 2,
+            x: -3,
+            y: 1,
+            z: 8,
+        };
+        let p = LodSectionPayload::encode(1, key, &section, &emitters).expect("encodes");
+        assert_eq!(
+            p.decode().expect("decodes"),
+            (section.clone(), emitters.to_vec())
+        );
+        let msg = ChunkStream::LodSection(p.clone())
+            .encode()
+            .expect("message");
+        assert_eq!(
+            ChunkStream::decode(&msg).expect("decodes"),
+            ChunkStream::LodSection(p.clone())
+        );
+        let level = LodSectionPayload {
+            key: LodSectionKey { level: 5, ..key },
+            ..p.clone()
+        };
+        assert!(level.decode().is_err());
+        let long = LodSectionPayload {
+            section_len: 5000,
+            ..p.clone()
+        };
+        assert!(long.decode().is_err(), "section longer than the body");
+        let odd = LodSectionPayload {
+            section_len: 899,
+            ..p.clone()
+        };
+        assert!(odd.decode().is_err(), "emitters not a multiple of 3");
+        let bad_light = LodSectionPayload::encode(
+            1,
+            key,
+            &section,
+            &[LodEmitter {
+                voxel: 1,
+                light: 16,
+            }],
+        )
+        .expect("encodes");
+        assert!(bad_light.decode().is_err());
+        assert!(
+            LodSectionPayload {
+                zstd: vec![1, 2, 3],
+                ..p
+            }
+            .decode()
+            .is_err()
+        );
+        let bomb = vec![0u8; MAX_LOD_SECTION_RAW + 1];
+        assert!(LodSectionPayload::encode(1, key, &bomb, &[]).is_err());
+    }
 }
 
 /// zstd level for columns on the wire (fast; saves use level 3).
@@ -211,6 +280,131 @@ impl LodPayload {
     }
 }
 
+/// Highest voxel LOD level (ADR-0023: levels 1–4, 2ⁿ blocks per voxel).
+pub const MAX_VOXEL_LOD_LEVEL: u8 = 4;
+/// Largest decompressed voxel LOD section: an encoded palette section
+/// (at most 2 bytes per voxel plus a palette) and the emitter list.
+pub const MAX_LOD_SECTION_RAW: usize = 64 * 1024;
+/// Emitters in one voxel LOD section at most (one per voxel).
+pub const MAX_LOD_EMITTERS: usize = 16 * 16 * 16;
+
+/// A voxel LOD section (T1-59, ADR-0023): level 1 ..= 4 and its position in
+/// sections of that level, y counted from the world bottom.
+#[derive(Encode, Decode, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LodSectionKey {
+    /// Level: voxels of `2^level` blocks.
+    pub level: u8,
+    /// Section x.
+    pub x: i32,
+    /// Section y, from the world bottom.
+    pub y: i32,
+    /// Section z.
+    pub z: i32,
+}
+
+/// A voxel that holds a light emitter: its index in the section (y, z, x
+/// order) and the strongest emission under it (ADR-0023 decision 3).
+#[derive(Encode, Decode, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LodEmitter {
+    /// Voxel index, `0..4096`.
+    pub voxel: u16,
+    /// Block light emitted, `0..=15`.
+    pub light: u8,
+}
+
+/// One voxel LOD section as sent (`ChunkStream::LodSection`): zstd of the
+/// palette section's encoding (`world::Section::encode`, states numbered
+/// as in the connection's [`crate::RegistrySync`]) followed by the
+/// emitters, each 2 bytes voxel and 1 byte light.
+#[derive(Encode, Decode, Clone, Debug, PartialEq, Eq)]
+pub struct LodSectionPayload {
+    /// The dimension.
+    pub dimension: u8,
+    /// Which section.
+    pub key: LodSectionKey,
+    /// Bytes of the section encoding inside the decompressed body.
+    pub section_len: u32,
+    /// zstd of the section encoding, then the emitters.
+    pub zstd: Vec<u8>,
+}
+
+impl LodSectionPayload {
+    /// Compresses an encoded section and its emitters.
+    pub fn encode(
+        dimension: u8,
+        key: LodSectionKey,
+        section: &[u8],
+        emitters: &[LodEmitter],
+    ) -> Result<Self, ProtocolError> {
+        check(emitters.len() <= MAX_LOD_EMITTERS, "LOD emitters")?;
+        let mut raw = Vec::with_capacity(section.len() + emitters.len() * 3);
+        raw.extend_from_slice(section);
+        for e in emitters {
+            raw.extend_from_slice(&e.voxel.to_le_bytes());
+            raw.push(e.light);
+        }
+        check(raw.len() <= MAX_LOD_SECTION_RAW, "LOD section size")?;
+        let zstd = zstd::bulk::compress(&raw, ZSTD_LEVEL)
+            .map_err(|e| ProtocolError::Malformed(e.to_string()))?;
+        let p = Self {
+            dimension,
+            key,
+            section_len: u32::try_from(section.len())
+                .map_err(|_| ProtocolError::Malformed("LOD section size".into()))?,
+            zstd,
+        };
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// Decompresses: the section encoding and the emitters. Bounded and
+    /// never panics on garbage.
+    pub fn decode(&self) -> Result<(Vec<u8>, Vec<LodEmitter>), ProtocolError> {
+        self.validate()?;
+        let mut raw = Vec::new();
+        zstd::stream::read::Decoder::new(self.zstd.as_slice())
+            .map_err(|e| ProtocolError::Malformed(e.to_string()))?
+            .take(MAX_LOD_SECTION_RAW as u64 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| ProtocolError::Malformed(format!("LOD section zstd: {e}")))?;
+        check(raw.len() <= MAX_LOD_SECTION_RAW, "LOD section size")?;
+        let n = self.section_len as usize;
+        check(n <= raw.len(), "LOD section length")?;
+        let (section, rest) = raw.split_at(n);
+        check(rest.len() % 3 == 0, "LOD emitters")?;
+        let emitters: Vec<LodEmitter> = rest
+            .chunks_exact(3)
+            .map(|b| LodEmitter {
+                voxel: u16::from_le_bytes([b[0], b[1]]),
+                light: b[2],
+            })
+            .collect();
+        check(
+            emitters.iter().all(|e| e.voxel < 4096 && e.light <= 15),
+            "LOD emitter",
+        )?;
+        Ok((section.to_vec(), emitters))
+    }
+
+    fn validate(&self) -> Result<(), ProtocolError> {
+        check(
+            (1..=MAX_VOXEL_LOD_LEVEL).contains(&self.key.level),
+            "LOD section level",
+        )?;
+        check(
+            self.section_len as usize <= MAX_LOD_SECTION_RAW,
+            "LOD section length",
+        )?;
+        if self.zstd.len() > MAX_LOD_COMPRESSED {
+            return Err(ProtocolError::TooLarge {
+                len: self.zstd.len(),
+                max: MAX_LOD_COMPRESSED,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The message of one chunk stream.
 #[derive(Encode, Decode, Clone, Debug, PartialEq, Eq)]
 pub enum ChunkStream {
@@ -218,6 +412,8 @@ pub enum ChunkStream {
     Column(ColumnPayload),
     /// A far-LOD height tile (T1-28).
     Lod(LodPayload),
+    /// A voxel LOD section (T1-59, protocol 12).
+    LodSection(LodSectionPayload),
 }
 
 impl Message for ChunkStream {
@@ -227,6 +423,7 @@ impl Message for ChunkStream {
         match self {
             Self::Column(c) => c.validate(),
             Self::Lod(l) => l.validate(),
+            Self::LodSection(l) => l.validate(),
         }
     }
 }

@@ -1,6 +1,6 @@
 # T4-07. Space and planets
 
-- **Status:** done
+- **Status:** needs-owner
 - **Depends on:** T4-02, T4-03
 - **Owner:** agent (cloud)
 

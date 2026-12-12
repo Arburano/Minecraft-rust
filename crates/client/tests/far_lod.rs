@@ -123,3 +123,60 @@ fn an_edit_refreshes_the_tile_over_it() {
     let _ = s.close();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// T1-60: a return visit draws the far view from the disk cache. The first
+/// visit fills the cache (in the world folder); the second shows cached
+/// tiles while the server's copies are on the way. Prints both times.
+#[test]
+fn a_return_visit_shows_cached_tiles() {
+    let root = std::env::temp_dir().join(format!("client-far-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = client::worlds::create(&root, "FarCache", 2026).expect("world");
+    let visit = |dir: &std::path::Path| {
+        let mut config =
+            SessionConfig::new(world::modset::source_build("classic_plus").expect("build"));
+        config.radius = 8;
+        config.threads = 2;
+        config.far_cache = Some((root.join("servers"), 64 << 20));
+        let mut s = Session::open(dir, config).expect("open");
+        s.set_far_view(256);
+        let start = Instant::now();
+        let mut playing = None;
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "far view filled"
+            );
+            s.update().expect("update");
+            s.fixed_tick(&PlayerInput::default());
+            s.lod_updates(|_| {});
+            if s.is_playing() && playing.is_none() {
+                playing = Some(start.elapsed());
+            }
+            let (shown, need, _) = s.lod_counts();
+            if s.is_playing() && need > 0 && shown == need {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (took, hits) = (start.elapsed(), s.far_cache_hits());
+        let _ = s.close();
+        (took, playing.unwrap_or_default(), hits)
+    };
+    let (first, joined1, hits1) = visit(&dir);
+    let (second, joined2, hits2) = visit(&dir);
+    println!(
+        "far view 256, world opened to all tiles shown: first visit {first:?} (joined {joined1:?}, {hits1} from cache), return {second:?} (joined {joined2:?}, {hits2} from cache)"
+    );
+    assert_eq!(hits1, 0, "nothing cached on the first visit");
+    assert!(hits2 > 0, "the return visit used the cache");
+    assert!(
+        dir.join("lod_cache/dim0").is_dir(),
+        "kept in the world folder"
+    );
+    assert!(
+        !root.join("servers").exists(),
+        "single-player does not use the servers folder"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

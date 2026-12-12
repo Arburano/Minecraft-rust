@@ -1,6 +1,6 @@
 # T1-20. Stage 1 exit review and stage 2 backlog
 
-- **Status:** in progress (stage 2 backlog and review done; waits for the owner's exit decision)
+- **Status:** needs-owner (stage 2 backlog and review done; waits for the owner's exit decision)
 - **Depends on:** T1-15
 - **Owner:** agent writes, owner decides
 

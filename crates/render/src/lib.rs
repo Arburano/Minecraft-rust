@@ -1,5 +1,6 @@
 //! GPU capability reporting and stage 0–1 rendering path selection.
 
+pub mod arena;
 pub mod entities;
 pub mod far;
 pub mod graph;

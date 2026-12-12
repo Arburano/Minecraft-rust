@@ -1,0 +1,10 @@
+description = "The far view at 512 chunks (T1-60's check): flown straight out at about 22 blocks/s, so new far tiles stream in all the time."
+route = "line"
+speed = 22
+height = 40
+seconds = 180
+screenshots = [10, 90, 175]
+
+[settings]
+quality = "high"
+far_view = 512

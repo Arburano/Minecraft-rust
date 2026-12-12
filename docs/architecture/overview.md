@@ -50,6 +50,7 @@ The engine is a "voxel OS": the core (world, rendering, networking, scheduling, 
 | `client` | bin | many (`server` only with the `singleplayer` feature) | window, in-game launcher menu, render loop; with `singleplayer` (default) the embedded server for single-player |
 | `server` | bin + lib | many | dedicated server; the library is also the client's embedded server |
 | `updater` | bin | — | binary update and game launch |
+| `launcher` | bin + lib | — (runs `git` and `cargo`) | developer launcher window: check the branch, pull and build, play (ADR-0022, Proposed) |
 | `engine-cli` | bin | — | tools for mods and development |
 
 Dependency rule: arrows only point down. `world` knows nothing about rendering, `sim` knows nothing about the network (the network feeds intents into `PreTick` and picks up deltas in `PostTick`). A new link between crates that violates the direction requires an ADR.
