@@ -49,6 +49,8 @@ pub struct Options {
     /// Run this test-mode scenario, write its report, then exit (T1-66;
     /// the stage 1 exit route of T1-15 is one).
     pub test: Option<client::scenario::Scenario>,
+    /// The build's test-mode scenarios, for the main menu's "Test mode".
+    pub scenarios: Vec<client::scenario::Scenario>,
     /// Present without vsync (measurements).
     pub no_vsync: bool,
     /// Prefer the GPU whose name contains this text, for this run only.
@@ -257,6 +259,12 @@ pub struct App {
     inv_search: String,
     bench: Option<crate::bench::Bench>,
     bench_world: Option<PathBuf>,
+    /// The whole frame's GPU time during a test run (T1-66), when the
+    /// device has timestamp queries.
+    frame_timer: Option<render::graph::timing::FrameTimer>,
+    /// The settings before a test run started from the menu (T1-66): put
+    /// back when it ends, and nothing is saved meanwhile.
+    menu_test_settings: Option<Settings>,
     /// Where the current frame's time goes (T1-25 spike attribution).
     cost: crate::bench::FrameCost,
     /// The mods of the world being played (its build may differ from the
@@ -287,6 +295,7 @@ impl App {
         );
         let play_mods = opts.mods.clone();
         menu.languages = client::i18n::languages(&opts.mods);
+        menu.scenarios.clone_from(&opts.scenarios);
         let strings_error = load_strings(&mut menu, &opts.mods, &settings.language);
         menu.message = error
             .map(|e| menu.strings().fmt("settings.damaged", &[&e]))
@@ -308,6 +317,8 @@ impl App {
             inv_search: String::new(),
             bench: None,
             bench_world: None,
+            frame_timer: None,
+            menu_test_settings: None,
             cost: crate::bench::FrameCost::default(),
             play_mods,
         }
@@ -370,7 +381,7 @@ impl App {
     }
 
     fn save_settings(&mut self) {
-        if self.opts.test.is_some() {
+        if self.opts.test.is_some() || self.menu_test_settings.is_some() {
             return;
         }
         let _ = std::fs::create_dir_all(&self.opts.data_dir);
@@ -698,8 +709,11 @@ impl App {
         game.pack_options = options;
     }
 
-    /// Writes the stage 1 exit numbers, deletes the route's world, exits.
+    /// Writes the run's folder and deletes the route's world; then exits,
+    /// or, for a run started from the menu, puts the settings back and
+    /// returns to the menu.
     fn finish_bench(&mut self, event_loop: &ActiveEventLoop) {
+        let mut saved = None;
         if let Some(b) = self.bench.take() {
             let profile = format!(
                 "{:?} ({} chunks), far view {}, smooth lighting {}, ambient occlusion {}",
@@ -722,8 +736,14 @@ impl App {
                 }
             );
             match b.finish(&gpu, &profile) {
-                Ok((path, summary)) => println!("{summary}saved {}", path.display()),
-                Err(e) => eprintln!("bench: {e}"),
+                Ok((path, summary)) => {
+                    println!("{summary}saved {}", path.display());
+                    saved = Some(Ok(path));
+                }
+                Err(e) => {
+                    eprintln!("bench: {e}");
+                    saved = Some(Err(e.to_string()));
+                }
             }
         }
         if let Some(game) = self.game.take() {
@@ -732,7 +752,65 @@ impl App {
         if let Some(dir) = self.bench_world.take() {
             let _ = client::worlds::delete(&dir);
         }
-        event_loop.exit();
+        self.frame_timer = None;
+        match self.menu_test_settings.take() {
+            Some(old) => {
+                self.apply_settings(old, false);
+                self.set_grab(false);
+                self.menu.screen = crate::menu::Screen::Main;
+                self.menu.message = saved.map(|r| match r {
+                    Ok(path) => {
+                        let dir = path.parent().unwrap_or(&path).display().to_string();
+                        self.menu.strings().fmt("test.saved", &[&dir])
+                    }
+                    Err(e) => format!("bench: {e}"),
+                });
+            }
+            None => event_loop.exit(),
+        }
+    }
+
+    /// Starts a test-mode run of `scenario` (T1-66): a fresh world, the run's
+    /// folder under `<data>/bench/`, then the route.
+    ///
+    /// # Errors
+    /// The folder or the world could not be made.
+    fn start_test(&mut self, scenario: client::scenario::Scenario) -> Result<(), String> {
+        let root = self.opts.data_dir.join("worlds");
+        let stamp = client::worlds::now();
+        let name = format!("test-{}-{stamp}", scenario.name);
+        let dir = client::scenario::bench_dir(&self.opts.data_dir)
+            .join(scenario.run_folder(&client::scenario::utc_stamp(stamp)));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let world =
+            client::worlds::create(&root, &name, scenario.seed).map_err(|e| e.to_string())?;
+        println!(
+            "test mode: {} ({}), {:.0} s after a {:.0} s warm-up, into {}",
+            scenario.name,
+            scenario.route.name(),
+            scenario.seconds,
+            scenario.warmup,
+            dir.display()
+        );
+        self.bench = Some(crate::bench::Bench::new(scenario, dir));
+        self.bench_world = Some(world.clone());
+        self.open_world(world);
+        Ok(())
+    }
+
+    /// Test mode from the main menu: the run's settings apply for the run
+    /// only and are put back by [`Self::finish_bench`].
+    fn start_menu_test(&mut self, scenario: client::scenario::Scenario) {
+        let old = self.settings.clone();
+        let mut run = old.clone();
+        scenario.settings.apply(&mut run);
+        self.menu_test_settings = Some(old.clone());
+        self.apply_settings(run, false);
+        if let Err(e) = self.start_test(scenario) {
+            self.menu_test_settings = None;
+            self.apply_settings(old, false);
+            self.menu.message = Some(format!("bench: {e}"));
+        }
     }
 
     /// Rebuilds block textures for the running world (resource packs changed).
@@ -1196,6 +1274,14 @@ impl App {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        // A test run records each frame's GPU time (T1-66).
+        if self.bench.is_some() && self.frame_timer.is_none() {
+            self.frame_timer = render::graph::timing::FrameTimer::new(&gpu.device, &gpu.queue);
+        }
+        let frame_timer = self.frame_timer.as_mut().filter(|_| self.bench.is_some());
+        if let Some(t) = frame_timer {
+            t.begin(&mut encoder);
+        }
         let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
         if let Some(game) = &mut self.game {
             let t = game.started.elapsed().as_secs_f32();
@@ -1351,6 +1437,11 @@ impl App {
         for id in &full.textures_delta.free {
             gpu.egui.free_texture(id);
         }
+        let frame_timer = self.frame_timer.as_mut().filter(|_| self.bench.is_some());
+        let frame_timed = frame_timer.is_some();
+        if let Some(t) = frame_timer {
+            t.end(&mut encoder);
+        }
         self.frames += 1;
         let shot = self
             .opts
@@ -1376,6 +1467,9 @@ impl App {
         if let Some(g) = self.game.as_mut().and_then(|g| g.graph.as_mut()) {
             g.after_submit();
         }
+        if frame_timed && let Some(t) = &mut self.frame_timer {
+            t.after_submit();
+        }
         if let (Some(path), Some(buf)) = (shot, readback) {
             save_frame(gpu, &buf, &path);
             event_loop.exit();
@@ -1394,6 +1488,7 @@ impl App {
                     columns: u32::try_from(g.session.map().len()).unwrap_or(u32::MAX),
                     far_tiles: u32::try_from(g.view.far_tiles()).unwrap_or(u32::MAX),
                 });
+                b.gpu_time(self.frame_timer.as_mut().and_then(|t| t.take_ms()));
                 b.frame(dt, &prev_cost, g.playing_since)
             }
             _ => false,
@@ -1427,6 +1522,7 @@ impl App {
             },
             MenuAction::SaveSettings(s) => self.apply_settings(s, true),
             MenuAction::PreviewSettings(s) => self.apply_settings(s, false),
+            MenuAction::Test(s) => self.start_menu_test(*s),
             MenuAction::Quit => event_loop.exit(),
         }
         match pause_action {
@@ -1995,34 +2091,9 @@ impl ApplicationHandler for App {
         self.window = Some(window);
         self.apply_display();
         if let Some(scenario) = self.opts.test.clone() {
-            let root = self.opts.data_dir.join("worlds");
-            let stamp = client::worlds::now();
-            let name = format!("test-{}-{stamp}", scenario.name);
-            let dir = client::scenario::bench_dir(&self.opts.data_dir)
-                .join(scenario.run_folder(&client::scenario::utc_stamp(stamp)));
-            let made = std::fs::create_dir_all(&dir)
-                .map_err(|e| e.to_string())
-                .and_then(|()| {
-                    client::worlds::create(&root, &name, scenario.seed).map_err(|e| e.to_string())
-                });
-            match made {
-                Ok(d) => {
-                    println!(
-                        "test mode: {} ({}), {:.0} s after a {:.0} s warm-up, into {}",
-                        scenario.name,
-                        scenario.route.name(),
-                        scenario.seconds,
-                        scenario.warmup,
-                        dir.display()
-                    );
-                    self.bench = Some(crate::bench::Bench::new(scenario, dir));
-                    self.bench_world = Some(d.clone());
-                    self.open_world(d);
-                }
-                Err(e) => {
-                    eprintln!("bench: {e}");
-                    event_loop.exit();
-                }
+            if let Err(e) = self.start_test(scenario) {
+                eprintln!("bench: {e}");
+                event_loop.exit();
             }
             return;
         }

@@ -46,7 +46,7 @@ pub const CLIMB_TOP: f64 = 300.0;
 /// At most this many screenshots of slow frames per run.
 pub const MAX_SPIKE_SHOTS: usize = 8;
 /// Longest run accepted, seconds.
-const MAX_SECONDS: f64 = 3600.0;
+pub const MAX_SECONDS: f64 = 3600.0;
 
 /// The path a scenario takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -228,6 +228,13 @@ impl Scenario {
         s.name = name.to_owned();
         s.validate()?;
         Ok(s)
+    }
+
+    /// The flying speeds a scenario may set, blocks per second (the fly
+    /// speed notches' range).
+    #[must_use]
+    pub fn speed_range() -> [f64; 2] {
+        FLY_MULTIPLIER.map(|m| m * FLY_BLOCKS_PER_SECOND)
     }
 
     /// Checks every value's range.
@@ -565,6 +572,23 @@ pub struct RunInfo<'a> {
     pub memory_mib: (f64, f64),
     /// Screenshot files in the run's folder, with when they were taken.
     pub shots: &'a [(String, String)],
+    /// Whole-frame GPU times measured during the run, ms (T1-66; empty
+    /// without timestamp queries).
+    pub gpu_frames: &'a [f32],
+}
+
+/// The report line of the measured GPU frame times: p50 / p95 / longest and
+/// how many frames were measured, or why there is no number.
+#[must_use]
+pub fn gpu_line(gpu_frames: &[f32]) -> String {
+    if gpu_frames.is_empty() {
+        return "not measured (no GPU timestamp queries)".to_owned();
+    }
+    let s = Stats::of(gpu_frames);
+    format!(
+        "{:.2} / {:.2} / {:.2} ms ({} frames measured)",
+        s.p50, s.p95, s.max, s.frames
+    )
 }
 
 /// The run's `report.md`.
@@ -613,6 +637,7 @@ pub fn report_markdown(run: &RunInfo<'_>) -> String {
          | Frame time p50 / p95 / p99 | {:.2} / {:.2} / {:.2} ms | |\n\
          | Longest frame | {:.2} ms | |\n\
          | Frames over 33 ms | {} | 0 |\n\
+         | GPU frame time p50 / p95 / longest | {} | |\n\
          | Process memory peak / average | {:.0} / {:.0} MiB | ≤ 1536 MiB |\n",
         s.frames,
         s.avg_fps,
@@ -622,6 +647,7 @@ pub fn report_markdown(run: &RunInfo<'_>) -> String {
         s.p99,
         s.max,
         s.spikes,
+        gpu_line(run.gpu_frames),
         run.memory_mib.0,
         run.memory_mib.1,
     );
@@ -809,6 +835,7 @@ mod tests {
             aborted: None,
             causes: "spikes attributed: 0\n",
             memory_mib: (300.0, 200.0),
+            gpu_frames: &[],
             shots: &shots,
         });
         assert!(md.starts_with("# Test mode: fly-default"));

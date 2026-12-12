@@ -242,6 +242,12 @@ pub struct Bench {
     frame_counts: Vec<WorldCounts>,
     /// The player pressed Esc: the run ends with what was recorded.
     stopped: bool,
+    /// The GPU time handed over for the frame being drawn (see
+    /// [`Bench::gpu_time`]).
+    gpu: Option<f32>,
+    /// The GPU time per measured frame, parallel to `frames`; `None` where
+    /// no new GPU measurement arrived (readbacks lag and skip frames).
+    frame_gpu: Vec<Option<f32>>,
 }
 
 /// What the world holds at a frame (T1-66): written per frame to `frames.csv`.
@@ -287,6 +293,8 @@ impl Bench {
             counts: WorldCounts::default(),
             frame_counts: Vec::with_capacity(scenario.seconds as usize * 70),
             stopped: false,
+            gpu: None,
+            frame_gpu: Vec::with_capacity(scenario.seconds as usize * 70),
             scenario,
         }
     }
@@ -390,6 +398,13 @@ impl Bench {
     /// records them with the frame's time.
     pub fn world_counts(&mut self, counts: WorldCounts) {
         self.counts = counts;
+    }
+
+    /// A whole frame's GPU milliseconds measured since the last frame, if
+    /// any (the timestamps arrive a frame or more late, so the value belongs
+    /// to a recent frame, not exactly this one); [`Bench::frame`] records it.
+    pub fn gpu_time(&mut self, ms: Option<f32>) {
+        self.gpu = ms;
     }
 
     /// Gives the run up; the summary says why.
@@ -511,6 +526,7 @@ impl Bench {
             return false;
         }
         let started = *self.started.get_or_insert_with(Instant::now);
+        let gpu = self.gpu.take();
         if std::mem::take(&mut self.skip_next) {
             self.skipped += 1;
             return started.elapsed() >= self.duration;
@@ -529,6 +545,7 @@ impl Bench {
         }
         self.frames.push(ms);
         self.frame_counts.push(self.counts);
+        self.frame_gpu.push(gpu);
         if self.last_ram.elapsed() >= Duration::from_secs(1) {
             self.last_ram = Instant::now();
             if let Some(m) = memory_stats::memory_stats() {
@@ -586,10 +603,16 @@ impl Bench {
             causes: &causes,
             memory_mib: (mib(peak), mib(avg)),
             shots: &self.shots,
+            gpu_frames: &self.gpu_frames(),
         });
         let path = dir.join("report.md");
         std::fs::write(&path, report)?;
         Ok((path, summary))
+    }
+
+    /// The whole-frame GPU times recorded, ms.
+    fn gpu_frames(&self) -> Vec<f32> {
+        self.frame_gpu.iter().flatten().copied().collect()
     }
 
     /// The loaded columns and far tiles at the last measured frame and
@@ -600,22 +623,30 @@ impl Bench {
         };
         let peak = |f: fn(&WorldCounts) -> u32| self.frame_counts.iter().map(f).max().unwrap_or(0);
         format!(
-            "loaded columns {} at the end (peak {}), far tiles on the GPU {} at the end (peak {})\n",
+            "loaded columns {} at the end (peak {}), far tiles on the GPU {} at the end (peak {})\nGPU frame time p50 / p95 / longest: {}\n",
             last.columns,
             peak(|c| c.columns),
             last.far_tiles,
             peak(|c| c.far_tiles),
+            scenario::gpu_line(&self.gpu_frames()),
         )
     }
 
     /// One row per measured frame: its time into the run, its length and
     /// the world's counts.
     fn frames_csv(&self) -> String {
-        let mut csv = String::from("frame,time_s,ms,columns,far_tiles\n");
+        let mut csv = String::from("frame,time_s,ms,columns,far_tiles,gpu_ms\n");
         let mut t = 0.0f64;
-        for (i, (f, c)) in self.frames.iter().zip(&self.frame_counts).enumerate() {
+        for (i, ((f, c), g)) in self
+            .frames
+            .iter()
+            .zip(&self.frame_counts)
+            .zip(&self.frame_gpu)
+            .enumerate()
+        {
             t += f64::from(*f) / 1000.0;
-            let _ = writeln!(csv, "{i},{t:.3},{f:.3},{},{}", c.columns, c.far_tiles);
+            let gpu = g.map(|g| format!("{g:.3}")).unwrap_or_default();
+            let _ = writeln!(csv, "{i},{t:.3},{f:.3},{},{},{gpu}", c.columns, c.far_tiles);
         }
         csv
     }
@@ -975,6 +1006,7 @@ mod tests {
             columns: 100,
             far_tiles: 7,
         });
+        b.gpu_time(Some(4.0));
         assert!(!b.frame(ms(16), &cost, since));
         b.world_counts(WorldCounts {
             columns: 120,
@@ -987,15 +1019,23 @@ mod tests {
             .expect("the run's folder is written");
         let csv = std::fs::read_to_string(dir.join("frames.csv")).expect("frames.csv");
         let lines: Vec<&str> = csv.lines().collect();
-        assert_eq!(lines[0], "frame,time_s,ms,columns,far_tiles");
-        assert_eq!(lines[1], "0,0.016,16.000,100,7");
-        assert_eq!(lines[2], "1,0.033,17.000,120,5");
+        assert_eq!(lines[0], "frame,time_s,ms,columns,far_tiles,gpu_ms");
+        assert_eq!(lines[1], "0,0.016,16.000,100,7,4.000");
+        assert_eq!(lines[2], "1,0.033,17.000,120,5,", "no new GPU reading");
         let summary = std::fs::read_to_string(dir.join("summary.txt")).expect("summary.txt");
         assert!(summary.contains("stopped with Esc"), "{summary}");
         assert!(
             summary.contains("loaded columns 120 at the end (peak 120), far tiles on the GPU 5 at the end (peak 7)"),
             "{summary}"
         );
+        assert!(
+            summary.contains(
+                "GPU frame time p50 / p95 / longest: 4.00 / 4.00 / 4.00 ms (1 frames measured)"
+            ),
+            "{summary}"
+        );
+        let report = std::fs::read_to_string(dir.join("report.md")).expect("report.md");
+        assert!(report.contains("| GPU frame time p50 / p95 / longest | 4.00 / 4.00 / 4.00 ms (1 frames measured) | |"), "{report}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

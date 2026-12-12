@@ -34,6 +34,8 @@ pub enum Screen {
     About,
     /// Multiplayer: direct connect, the server list, LAN servers (T2-08).
     Multiplayer,
+    /// Test mode (T1-66): a scenario, its speed and duration.
+    TestMode,
 }
 
 /// What the player asked for.
@@ -49,6 +51,8 @@ pub enum MenuAction {
     /// A setting that applies at once changed (render distance, frame
     /// rate, …): apply it without saving ([`Settings::with_live`]).
     PreviewSettings(Settings),
+    /// Start a test-mode run of this scenario (T1-66), overrides applied.
+    Test(Box<client::scenario::Scenario>),
     /// Leave the game.
     Quit,
 }
@@ -97,6 +101,12 @@ pub struct Menu {
     /// Builds a new world can be made with (`id`, name), and the choice.
     builds: Vec<(String, String)>,
     new_build: String,
+    /// The build's test-mode scenarios (T1-66), the chosen one and the
+    /// speed and seconds typed for it.
+    pub scenarios: Vec<client::scenario::Scenario>,
+    test_choice: usize,
+    test_speed: f64,
+    test_seconds: f64,
 }
 
 /// How the build wants the menu to look (T1-27).
@@ -225,6 +235,10 @@ impl Menu {
             look: Look::default(),
             builds: Vec::new(),
             new_build: String::new(),
+            scenarios: Vec::new(),
+            test_choice: 0,
+            test_speed: 0.0,
+            test_seconds: 0.0,
         }
     }
 
@@ -298,6 +312,7 @@ impl Menu {
                         Screen::Settings => self.settings_screen(ui, settings),
                         Screen::About => self.about(ui),
                         Screen::Multiplayer => self.multiplayer(ui, settings),
+                        Screen::TestMode => self.test_mode(ui),
                     };
                 });
             });
@@ -357,6 +372,16 @@ impl Menu {
             self.tab = SettingsTab::Graphics;
             self.shader_cache = None;
             self.screen = Screen::Settings;
+        }
+        if client::embedded::AVAILABLE
+            && !self.scenarios.is_empty()
+            && ui
+                .add_enabled_ui(valid, |ui| button(ui, t.get("menu.test_mode")))
+                .inner
+        {
+            self.message = None;
+            self.choose_scenario(self.test_choice);
+            self.screen = Screen::TestMode;
         }
         if button(ui, t.get("menu.about")) {
             self.screen = Screen::About;
@@ -1278,6 +1303,94 @@ impl Menu {
                 None => {}
             }
         }
+    }
+
+    /// Picks scenario `i` and fills in its speed and seconds.
+    fn choose_scenario(&mut self, i: usize) {
+        if let Some(s) = self.scenarios.get(i) {
+            self.test_choice = i;
+            self.test_speed = s.speed;
+            self.test_seconds = s.seconds;
+        }
+    }
+
+    /// The chosen scenario with the typed speed and seconds, validated.
+    fn test_run(&self) -> Result<client::scenario::Scenario, String> {
+        let s = self
+            .scenarios
+            .get(self.test_choice)
+            .ok_or_else(|| "no scenario".to_owned())?;
+        let speed = s.route.flies().then_some(self.test_speed);
+        s.clone().with_overrides(speed, Some(self.test_seconds))
+    }
+
+    /// Test mode (T1-66): the scenario list, speed and duration, Start.
+    fn test_mode(&mut self, ui: &mut Ui) -> MenuAction {
+        let t = std::sync::Arc::clone(&self.strings);
+        let mut action = MenuAction::None;
+        ui.label(RichText::new(t.get("test.heading")).strong());
+        ui.small(t.get("test.note"));
+        ui.add_space(8.0);
+        let mut picked = None;
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .show(ui, |ui| {
+                for (i, s) in self.scenarios.iter().enumerate() {
+                    let label = if s.description.is_empty() {
+                        s.name.clone()
+                    } else {
+                        format!("{} · {}", s.name, s.description)
+                    };
+                    if ui.selectable_label(i == self.test_choice, label).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = picked {
+            self.choose_scenario(i);
+        }
+        ui.add_space(8.0);
+        let flies = self
+            .scenarios
+            .get(self.test_choice)
+            .is_some_and(|s| s.route.flies());
+        let [lo, hi] = client::scenario::Scenario::speed_range();
+        egui::Grid::new("test_mode").num_columns(2).show(ui, |ui| {
+            ui.label(t.get("test.speed"));
+            ui.add_enabled(
+                flies,
+                egui::DragValue::new(&mut self.test_speed)
+                    .range(lo..=hi)
+                    .speed(0.25)
+                    .max_decimals(1),
+            );
+            ui.end_row();
+            ui.label(t.get("test.seconds"));
+            ui.add(
+                egui::DragValue::new(&mut self.test_seconds)
+                    .range(5.0..=client::scenario::MAX_SECONDS)
+                    .speed(1.0)
+                    .max_decimals(0),
+            );
+            ui.end_row();
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.button(t.get("test.start")).clicked() {
+                match self.test_run() {
+                    Ok(s) => {
+                        self.message = None;
+                        action = MenuAction::Test(Box::new(s));
+                    }
+                    Err(e) => self.message = Some(e),
+                }
+            }
+            if ui.button(t.get("common.back")).clicked() {
+                self.message = None;
+                self.screen = Screen::Main;
+            }
+        });
+        action
     }
 
     fn about(&mut self, ui: &mut Ui) -> MenuAction {
@@ -2379,6 +2492,48 @@ mod tests {
             texts = visible_texts(&full);
         }
         assert!(!texts.iter().any(|t| t == "Back to game"), "{texts:?}");
+    }
+
+    #[test]
+    fn test_mode_fills_the_scenario_and_checks_the_overrides() {
+        let core =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/core/data");
+        let (scenarios, errors) = client::scenario::load(&[core]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut menu = Menu::new(
+            std::env::temp_dir().join("client-menu-test-mode"),
+            &Settings::default(),
+        );
+        menu.scenarios = scenarios;
+        let i = menu
+            .scenarios
+            .iter()
+            .position(|s| s.name == "fly-default")
+            .expect("fly-default is built in");
+        menu.choose_scenario(i);
+        let built_in = menu.scenarios[i].clone();
+        assert_eq!(menu.test_speed, built_in.speed);
+        assert_eq!(menu.test_seconds, built_in.seconds);
+        menu.test_speed = 20.0;
+        menu.test_seconds = 12.0;
+        let run = menu.test_run().expect("valid overrides");
+        assert_eq!(
+            (run.name.as_str(), run.speed, run.seconds),
+            ("fly-default", 20.0, 12.0)
+        );
+        assert!(run.screenshots.iter().all(|t| *t <= 12.0));
+        menu.test_speed = 10_000.0;
+        let e = menu.test_run().expect_err("too fast");
+        assert!(e.contains("speed"), "{e}");
+        // A walking route keeps its own pace: the speed field is not used.
+        let walk = menu
+            .scenarios
+            .iter()
+            .position(|s| s.name == "sprint-line")
+            .expect("sprint-line is built in");
+        menu.choose_scenario(walk);
+        menu.test_speed = 10_000.0;
+        assert!(menu.test_run().is_ok());
     }
 
     #[test]

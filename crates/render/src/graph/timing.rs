@@ -73,6 +73,8 @@ pub(crate) struct StageTimer {
     active: bool,
     state: Arc<AtomicU8>,
     last: Vec<StageTime>,
+    /// Readbacks finished so far (tells a fresh `last` from a stale one).
+    measured: u64,
 }
 
 impl StageTimer {
@@ -107,6 +109,7 @@ impl StageTimer {
             active: false,
             state: Arc::new(AtomicU8::new(IDLE)),
             last: Vec::new(),
+            measured: 0,
         })
     }
 
@@ -180,6 +183,7 @@ impl StageTimer {
                 self.readback.unmap();
                 if let Some(raw) = raw {
                     self.last = stage_times(&raw, &self.in_flight, self.period_ns);
+                    self.measured += 1;
                 }
                 self.state.store(IDLE, Ordering::Release);
             }
@@ -192,6 +196,82 @@ impl StageTimer {
     pub(crate) fn last(&mut self) -> &[StageTime] {
         self.collect();
         &self.last
+    }
+}
+
+/// GPU time of a whole frame (T1-66 test mode): a timestamp before the
+/// first command and one after the last, each from an empty compute pass,
+/// so it measures every pass in between (the built-in renderer, a pack's
+/// graph, the menu). Read back without blocking like [`StageTimer`]: a
+/// frame is measured only while no earlier readback is pending, and
+/// [`FrameTimer::take_ms`] gives each measured frame once.
+pub struct FrameTimer {
+    inner: StageTimer,
+    /// The query pair of the frame being recorded, between `begin` and `end`.
+    open: Option<TimedPass>,
+    /// `inner.measured` when a value was last taken.
+    taken: u64,
+}
+
+impl FrameTimer {
+    /// A timer, or `None` when the device has no timestamp queries.
+    #[must_use]
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+        Some(Self {
+            inner: StageTimer::new(device, queue)?,
+            open: None,
+            taken: 0,
+        })
+    }
+
+    /// Writes the frame's first timestamp; call before the first pass of
+    /// `encoder`.
+    pub fn begin(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        self.inner.begin_frame();
+        self.open = self.inner.pass(Stage::Final);
+        if let Some(TimedPass(q, i)) = &self.open {
+            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("frame timer begin"),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: q,
+                    beginning_of_pass_write_index: Some(*i),
+                    end_of_pass_write_index: None,
+                }),
+            }));
+        }
+    }
+
+    /// Writes the frame's last timestamp and resolves the pair; call after
+    /// the last pass of `encoder`, before it is finished.
+    pub fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(TimedPass(q, i)) = self.open.take() {
+            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("frame timer end"),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: &q,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(i + 1),
+                }),
+            }));
+        }
+        self.inner.end_frame(encoder);
+    }
+
+    /// Starts reading back the frame ended last; call after submitting.
+    pub fn after_submit(&mut self) {
+        self.inner.after_submit();
+    }
+
+    /// The GPU milliseconds of a frame measured since the last call, or
+    /// `None` when no new readback has finished (the device must be polled,
+    /// which every submission does).
+    pub fn take_ms(&mut self) -> Option<f32> {
+        let ms: f32 = self.inner.last().iter().map(|t| t.ms).sum();
+        if self.inner.measured == self.taken {
+            return None;
+        }
+        self.taken = self.inner.measured;
+        Some(ms)
     }
 }
 

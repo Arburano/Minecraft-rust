@@ -145,7 +145,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let test = match (&args.test_scenario, args.bench_route) {
-        (Some(name), _) => match scenarios.into_iter().find(|s| &s.name == name) {
+        (Some(name), _) => match scenarios.iter().find(|s| &s.name == name).cloned() {
             Some(s) => match s.with_overrides(args.speed, args.seconds) {
                 Ok(s) => Some(s),
                 Err(e) => {
@@ -175,6 +175,7 @@ fn main() -> ExitCode {
         screenshot,
         safe_mode: args.safe_mode,
         test,
+        scenarios,
         no_vsync: args.no_vsync,
         gpu: args.gpu.clone(),
         connect: args.connect,
