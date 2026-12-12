@@ -101,7 +101,7 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 
 The voxel rings of "Model" above, planned in detail for the owner's request of 2026-12-07 (3D shapes far away, [Voxy review](../research/voxy-review-2026-12-07.md)). ADR-0023 accepted by the owner on 2026-12-11; part 2 wires it into the server and client.
 
-- **Sections.** Level *n* (1–4) is a 16³ palette `Section` of 2ⁿ-block voxels. Level 1 is built from the 8 world sections under it, level *n* from the 8 level-*n − 1* sections under it (`lod::voxel::mip`, a reference implementation).
+- **Sections.** Level *n* (1–4) is a 16³ palette `Section` of 2ⁿ-block voxels. Level 1 is built from the 8 world sections under it, level *n* from the 8 level-*n − 1* sections under it (`lod::voxel::mip`, a reference implementation; `lod::voxel::mip_into` is the optimized one used by the server, checked against it).
 - **Mip rule** (`MipRule::PROPOSED`). Classes come from the registry: air, blended (water), cut-out (leaves, glass), opaque.
   - A voxel is opaque with ≥ 2 of 8 opaque children at level 1 (a one-block trunk survives) and ≥ 4 of 8 above it: one-voxel walls and floors survive every level, and thin things fade instead of swelling.
   - Otherwise, with ≥ 4 non-air children, it takes the most common class (ties: opaque, cut-out, blended); else it is air.
@@ -117,6 +117,7 @@ The voxel rings of "Model" above, planned in detail for the owner's request of 2
 - **Measured** (`lod` example `voxel_lod_size`, 1,024 columns, seed 7, cloud VM 4 vCPU, release; VM numbers, one run per build, two for `classic`'s timings):
   - Levels 1–4 take **17.5 %** of the columns' palette memory: 1.81–1.90 MiB per 1,000 columns. Compressed with zstd they take 0.39–0.43 MiB per 1,000 columns (26–28 %, each section compressed alone), 219–336 bytes per section.
   - Reference mip step: 0.08–0.38 ms per section.
+  - Optimized mip step (`mip_into`, part 2: a class table, counters instead of lists, no allocation, missing and uniform children in one step): **p50 0.03–0.06 ms** per section, the same result on every generated section of both builds; level 1 on the `lod` bench `voxel_mip`: 194 → 48 µs per section (4.0×).
   - One edit: 4 whole ancestors rebuilt take 0.83–1.41 ms; one voxel per level takes **p50 0.9–1.4 µs, p99 2.3–3.2 µs**.
   - Builds `classic` and `classic_plus`; table in ADR-0023.
 - **Not measured yet:** vertices per section and frame time with voxel levels (part 2, before/after at far view 256).

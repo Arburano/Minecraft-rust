@@ -7,9 +7,12 @@
 //! [`mip`]: a voxel becomes one state chosen from the 2³ voxels (or blocks)
 //! under it.
 //!
-//! **This is the reference implementation** used to measure the design for
-//! the ADR (`lod` example `voxel_lod_size`). It is written for clarity, not
-//! speed; part 2 adds an optimized one checked against it.
+//! [`mip`] and [`mip_voxel`] are **the reference implementation** used to
+//! measure the design for the ADR (`lod` example `voxel_lod_size`), written
+//! for clarity, not speed. [`mip_into`] is the optimized one (part 2): the
+//! same result (tests compare them on random and generated terrain), no
+//! allocation, classes from a [`ClassTable`], and whole missing or uniform
+//! children done in one step.
 //!
 //! The engine does not know blocks: the caller classifies each state
 //! ([`VoxelClass`], from the registry's `opaque` flag and render layer).
@@ -203,6 +206,169 @@ pub fn remip_at(
     ((px, py, pz), changed)
 }
 
+/// The class of every state, looked up by id: the input of the optimized
+/// [`mip_into`]. Built once per registry.
+#[derive(Clone, Debug)]
+pub struct ClassTable {
+    classes: Vec<VoxelClass>,
+}
+
+impl ClassTable {
+    /// Classes of the states `0..states` from `class`. Ids past the table
+    /// count as [`VoxelClass::Opaque`] (a registry never hands them out).
+    #[must_use]
+    pub fn from_fn(states: usize, class: impl Fn(BlockStateId) -> VoxelClass) -> Self {
+        let states = states.min(usize::from(u16::MAX) + 1);
+        let classes = (0..states)
+            .map(|i| class(BlockStateId(u16::try_from(i).unwrap_or(u16::MAX))))
+            .collect();
+        Self { classes }
+    }
+
+    /// The class of `s`.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, s: BlockStateId) -> VoxelClass {
+        self.classes
+            .get(usize::from(s.0))
+            .copied()
+            .unwrap_or(VoxelClass::Opaque)
+    }
+}
+
+/// Index of a class in the per-class counters of [`pick`].
+#[inline]
+const fn slot(c: VoxelClass) -> usize {
+    match c {
+        VoxelClass::Air => 0,
+        VoxelClass::Blended => 1,
+        VoxelClass::Cutout => 2,
+        VoxelClass::Opaque => 3,
+    }
+}
+
+/// [`mip_voxel`] without allocation: counters per class instead of lists.
+/// Same result for every rule with non-zero thresholds.
+#[inline]
+fn pick(cube: &[BlockStateId; 8], table: &ClassTable, threshold: u8, filled: u8) -> BlockStateId {
+    let first = cube[0];
+    if cube.iter().all(|&s| s == first) {
+        return match table.get(first) {
+            VoxelClass::Air => BlockStateId::AIR,
+            VoxelClass::Opaque if 8 >= threshold => first,
+            _ if 8 >= filled => first,
+            _ => BlockStateId::AIR,
+        };
+    }
+    let mut cls = [0u8; 8];
+    let mut n = [0u8; 4];
+    let mut top = [0u8; 4];
+    for (i, &s) in cube.iter().enumerate() {
+        let c = slot(table.get(s));
+        cls[i] = c as u8;
+        n[c] += 1;
+        if i >= 4 {
+            top[c] += 1;
+        }
+    }
+    const OPAQUE: usize = 3;
+    let chosen = if n[OPAQUE] >= threshold {
+        OPAQUE
+    } else {
+        if n[1] + n[2] + n[3] < filled {
+            return BlockStateId::AIR;
+        }
+        // Ties: opaque, then cut-out, then blended (as in `mip_voxel`).
+        let mut best = OPAQUE;
+        for c in [2, 1] {
+            if n[c] > n[best] {
+                best = c;
+            }
+        }
+        best
+    };
+    // The most frequent state of the chosen class, in the upper four when
+    // they hold any; ties go to the first in order.
+    let start = if top[chosen] > 0 { 4 } else { 0 };
+    let mut best = BlockStateId::AIR;
+    let mut best_n = 0;
+    for i in start..8 {
+        if usize::from(cls[i]) != chosen {
+            continue;
+        }
+        let s = cube[i];
+        let k = cube[start..].iter().filter(|&&t| t == s).count();
+        if k > best_n {
+            best = s;
+            best_n = k;
+        }
+    }
+    best
+}
+
+/// The optimized [`mip`]: writes the section of `level` built from the 8
+/// sections under it into `out`, with the same result as [`mip`]. A missing
+/// child gives air and a uniform child one [`pick`] for its 512 voxels.
+pub fn mip_into(
+    out: &mut [BlockStateId; SECTION_VOLUME],
+    children: [Option<&[BlockStateId; SECTION_VOLUME]>; 8],
+    level: u8,
+    rule: MipRule,
+    table: &ClassTable,
+) {
+    let threshold = if level <= 1 {
+        rule.l1_opaque
+    } else {
+        rule.opaque
+    };
+    const HALF: usize = EDGE / 2;
+    for (c, child) in children.into_iter().enumerate() {
+        let (ox, oz, oy) = ((c & 1) * HALF, ((c >> 1) & 1) * HALF, (c >> 2) * HALF);
+        let uniform = match child {
+            None => Some(BlockStateId::AIR),
+            Some(g) => {
+                let s = g[0];
+                g.iter()
+                    .all(|&t| t == s)
+                    .then(|| pick(&[s; 8], table, threshold, rule.filled))
+            }
+        };
+        if let Some(v) = uniform {
+            for y in 0..HALF {
+                for z in 0..HALF {
+                    let i = index(ox, oy + y, oz + z);
+                    out[i..i + HALF].fill(v);
+                }
+            }
+            continue;
+        }
+        let Some(g) = child else {
+            continue;
+        };
+        for y in 0..HALF {
+            for z in 0..HALF {
+                let (r0, r1) = (index(0, 2 * y, 2 * z), index(0, 2 * y, 2 * z + 1));
+                let (r2, r3) = (index(0, 2 * y + 1, 2 * z), index(0, 2 * y + 1, 2 * z + 1));
+                let row = index(ox, oy + y, oz + z);
+                for x in 0..HALF {
+                    let bx = 2 * x;
+                    let cube = [
+                        g[r0 + bx],
+                        g[r0 + bx + 1],
+                        g[r1 + bx],
+                        g[r1 + bx + 1],
+                        g[r2 + bx],
+                        g[r2 + bx + 1],
+                        g[r3 + bx],
+                        g[r3 + bx + 1],
+                    ];
+                    out[row + x] = pick(&cube, table, threshold, rule.filled);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,7 +393,7 @@ mod tests {
     type Grid = Box<[BlockStateId; SECTION_VOLUME]>;
 
     /// A 32³ world (8 sections) from a function of block position.
-    fn world(f: impl Fn(usize, usize, usize) -> BlockStateId) -> Vec<Grid> {
+    fn world(mut f: impl FnMut(usize, usize, usize) -> BlockStateId) -> Vec<Grid> {
         (0..8)
             .map(|c| {
                 let (ox, oz, oy) = ((c & 1) * 16, ((c >> 1) & 1) * 16, (c >> 2) * 16);
@@ -424,5 +590,97 @@ mod tests {
             );
         }
         assert_eq!(parent, mip(children(&w), 1, MipRule::PROPOSED, &class));
+    }
+
+    fn table() -> ClassTable {
+        ClassTable::from_fn(8, class)
+    }
+
+    fn fast(children: [Option<&[BlockStateId; SECTION_VOLUME]>; 8], level: u8) -> Grid {
+        let mut out = Box::new([GRASS; SECTION_VOLUME]);
+        mip_into(&mut out, children, level, MipRule::PROPOSED, &table());
+        out
+    }
+
+    #[test]
+    fn class_table_matches_the_function() {
+        let t = table();
+        for id in 0..8 {
+            assert_eq!(t.get(BlockStateId(id)), class(BlockStateId(id)));
+        }
+        assert_eq!(t.get(BlockStateId(900)), VoxelClass::Opaque);
+    }
+
+    #[test]
+    fn optimized_mip_matches_the_reference_on_random_worlds() {
+        let states = [AIR, STONE, DIRT, GRASS, WATER, LEAVES, LOG];
+        let mut seed = 17u32;
+        for round in 0..40 {
+            // Some rounds are sparse (mostly air), some dense, some few states.
+            let spread = 2 + round % 6;
+            let mut w = world(|_, _, _| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                states[(seed >> 16) as usize % spread]
+            });
+            // Uniform and missing children take the fast paths.
+            w[3].fill(STONE);
+            w[5].fill(WATER);
+            let mut kids = children(&w);
+            if round % 3 == 0 {
+                kids[6] = None;
+            }
+            for level in 1..=MAX_VOXEL_LEVEL {
+                assert_eq!(
+                    fast(kids, level),
+                    mip(kids, level, MipRule::PROPOSED, &class),
+                    "round {round}, level {level}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn optimized_mip_matches_the_reference_on_shapes() {
+        type Shape = fn(usize, usize, usize) -> BlockStateId;
+        let shapes: [Shape; 6] = [
+            |x, _, _| if x == 13 { STONE } else { AIR },
+            |x, _, z| if (x, z) == (5, 9) { LOG } else { AIR },
+            |x, y, _| {
+                if y < 8 || (x < 16 && (20..24).contains(&y)) {
+                    STONE
+                } else {
+                    AIR
+                }
+            },
+            |_, y, _| match y {
+                0..=8 => DIRT,
+                9 => GRASS,
+                _ => AIR,
+            },
+            |_, y, _| match y {
+                0..=3 => STONE,
+                4..=13 => WATER,
+                _ => AIR,
+            },
+            |x, y, z| {
+                if y == 20 && x % 2 == 0 && z % 2 == 0 {
+                    LEAVES
+                } else {
+                    AIR
+                }
+            },
+        ];
+        for (n, f) in shapes.into_iter().enumerate() {
+            let w = world(f);
+            let reference = mip(children(&w), 1, MipRule::PROPOSED, &class);
+            assert_eq!(fast(children(&w), 1), reference, "shape {n}, level 1");
+            let mut up: [Option<&[BlockStateId; SECTION_VOLUME]>; 8] = [None; 8];
+            up[0] = Some(&*reference);
+            assert_eq!(
+                fast(up, 2),
+                mip(up, 2, MipRule::PROPOSED, &class),
+                "shape {n}, level 2"
+            );
+        }
     }
 }

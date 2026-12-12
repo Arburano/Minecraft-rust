@@ -16,6 +16,11 @@ bytemuck = { workspace = true }
 worldgen = { path = "../worldgen" }
 engine-core = { path = "../engine-core" }
 zstd = { workspace = true }
+criterion = { workspace = true }
+
+[[bench]]
+name = "voxel_mip"
+harness = false
 
 [lints]
 workspace = true

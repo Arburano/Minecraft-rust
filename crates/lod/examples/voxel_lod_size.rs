@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine_core::jobs::JobPool;
-use lod::voxel::{MAX_VOXEL_LEVEL, MipRule, VoxelClass, mip, remip_at};
+use lod::voxel::{ClassTable, MAX_VOXEL_LEVEL, MipRule, VoxelClass, mip, mip_into, remip_at};
 use world::registry::RenderLayer;
 use world::{BlockStateId, ColumnPos, SECTION_VOLUME, Section, WorldBounds};
 use worldgen::{GenContext, Pipeline, WorldgenConfig};
@@ -121,6 +121,8 @@ fn main() {
     );
 
     let rule = MipRule::PROPOSED;
+    let table = ClassTable::from_fn(reg.len(), class);
+    let mut fast = Box::new([BlockStateId::AIR; SECTION_VOLUME]);
     let mut pyramid: Vec<HashMap<Key, Grid>> = vec![level];
     let (mut all_mem, mut all_zstd) = (0usize, 0usize);
     let mut step_p50 = Vec::new();
@@ -134,11 +136,17 @@ fn main() {
         keys.dedup();
         let mut next = HashMap::new();
         let mut times = Vec::with_capacity(keys.len());
+        let mut fast_times = Vec::with_capacity(keys.len());
         let (mut mem, mut zst, mut empty) = (0usize, 0usize, 0usize);
         for k in keys {
             let t = Instant::now();
             let g = mip(children(below, k), lvl, rule, &class);
             times.push(t.elapsed());
+            // The optimized mip (part 2), checked against the reference.
+            let t = Instant::now();
+            mip_into(&mut fast, children(below, k), lvl, rule, &table);
+            fast_times.push(t.elapsed());
+            assert_eq!(*fast, *g, "optimized mip differs at level {lvl}, {k:?}");
             if g.iter().all(|&s| s == BlockStateId::AIR) {
                 empty += 1;
                 continue;
@@ -149,15 +157,18 @@ fn main() {
             next.insert(k, g);
         }
         times.sort();
+        fast_times.sort();
         step_p50.push(pct(&times, 0.5));
         println!(
-            "level {lvl}: {} sections built ({empty} came out empty), memory {:.2} MiB, zstd {:.2} MiB ({:.0} bytes per section), mip p50 {:.3} ms, p99 {:.3} ms",
+            "level {lvl}: {} sections built ({empty} came out empty), memory {:.2} MiB, zstd {:.2} MiB ({:.0} bytes per section), mip p50 {:.3} ms, p99 {:.3} ms; optimized p50 {:.4} ms, p99 {:.4} ms (same result)",
             next.len(),
             mem as f64 / 1048576.0,
             zst as f64 / 1048576.0,
             zst as f64 / next.len().max(1) as f64,
             pct(&times, 0.5),
             pct(&times, 0.99),
+            pct(&fast_times, 0.5),
+            pct(&fast_times, 0.99),
         );
         all_mem += mem;
         all_zstd += zst;

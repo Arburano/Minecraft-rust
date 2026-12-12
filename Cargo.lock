@@ -2834,6 +2834,7 @@ name = "lod"
 version = "0.0.1"
 dependencies = [
  "bytemuck",
+ "criterion",
  "engine-core",
  "world",
  "worldgen",
