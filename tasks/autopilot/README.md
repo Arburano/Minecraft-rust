@@ -33,6 +33,7 @@ Only one session works at a time. `queue.md` is the lock.
 
 ## Working
 
+- **Check CI first.** Look at the CI result of the newest commit on `autopilot` (`gh api "repos/arburano/minecraft-rust/actions/runs?branch=autopilot&per_page=5"`; a cancelled run means a newer commit came, look at the next finished one). If it is red, fixing it comes before any task: claim nothing else, find the failing step in the job log, fix it, push, and say so in "Notes for the owner". `cargo test --workspace` stops at the first failing test binary, so while CI is red the crates after it are not tested at all. (Audit 2026-12-12: CI was red for 9 pushes in a row, from T1-66 part 1 to T1-59 step 4c, because of one launcher test that needs a git identity; no session noticed.)
 - **Read the owner's machine reports first.** `git fetch origin test-reports` and read `reports/*/INDEX.md` there (`git show origin/test-reports:reports/<machine>/INDEX.md`). A failed test, a failed build or a crash newer than the last session is the first thing to fix (a new `todo` row at the top of the queue, or the running task's "Next step"). Logs are under `reports/<machine>/logs/`. (T1-65.)
 
 - Follow `AGENTS.md`:

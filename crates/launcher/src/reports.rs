@@ -359,23 +359,28 @@ impl ReportStore {
         git(&self.dir, args)
     }
 
-    fn commit(&self, message: &str) -> Result<()> {
-        // The owner's git identity when set; otherwise a neutral one (a
-        // fresh PC must still be able to report).
-        let has_identity = self
-            .git(&["config", "user.email"])
-            .is_ok_and(|e| !e.trim().is_empty());
-        let mut args: Vec<&str> = Vec::new();
-        if !has_identity {
-            args.extend([
-                "-c",
-                "user.name=launcher",
-                "-c",
-                "user.email=launcher@localhost.invalid",
-            ]);
+    /// Runs a git command that writes commits (commit, rebase) with the
+    /// owner's git identity when it is set; otherwise with a neutral one, so
+    /// a fresh PC (or CI) without `user.name` / `user.email` can still report.
+    fn git_as_committer(&self, args: &[&str]) -> Result<String> {
+        let set = |key: &str| {
+            self.git(&["config", key])
+                .is_ok_and(|v| !v.trim().is_empty())
+        };
+        let mut all: Vec<&str> = Vec::new();
+        if !set("user.name") {
+            all.extend(["-c", "user.name=launcher"]);
         }
-        args.extend(["commit", "--quiet", "-m", message]);
-        self.git(&args).map(|_| ())
+        if !set("user.email") {
+            all.extend(["-c", "user.email=launcher@localhost.invalid"]);
+        }
+        all.extend(args);
+        self.git(&all)
+    }
+
+    fn commit(&self, message: &str) -> Result<()> {
+        self.git_as_committer(&["commit", "--quiet", "-m", message])
+            .map(|_| ())
     }
 
     /// Writes and commits a report (and the launcher logs). Returns the
@@ -453,7 +458,7 @@ impl ReportStore {
     /// reports (a rebase never conflicts: each machine has its own files).
     pub fn push(&self) -> Result<()> {
         if self.git(&["fetch", "--quiet", "origin", BRANCH]).is_ok() {
-            self.git(&["rebase", "--quiet", &format!("origin/{BRANCH}")])
+            self.git_as_committer(&["rebase", "--quiet", &format!("origin/{BRANCH}")])
                 .inspect_err(|_| {
                     let _ = self.git(&["rebase", "--abort"]);
                 })?;
