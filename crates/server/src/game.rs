@@ -314,6 +314,9 @@ pub struct World {
     /// The far-LOD service that learns the surfaces of edited columns
     /// (T1-43); `None` until [`World::set_lod`].
     lod: Option<Arc<crate::lod::LodService>>,
+    /// The voxel LOD pyramids (T1-59): fed every arrived and edited column;
+    /// `None` until [`World::set_voxel_lod`].
+    voxel_lod: Option<Arc<crate::voxel_lod::VoxelLodService>>,
     /// LOD tiles dirtied by edits since they were last announced.
     lod_dirty: HashSet<protocol::LodTileXz>,
     /// Edited surfaces changed since the last save.
@@ -448,6 +451,7 @@ impl World {
             #[cfg(feature = "moving_grids")]
             grids: None,
             lod: None,
+            voxel_lod: None,
             lod_dirty: HashSet::new(),
             lod_unsaved: false,
             modes: GameModeRules::default(),
@@ -466,6 +470,12 @@ impl World {
         let rid = *self.owner.get(id)?;
         let r = self.regions.iter().find(|r| r.id == rid)?;
         r.player(id).map(|p| (p.mode, p.inventory.clone()))
+    }
+
+    /// Hands every column that arrives or is edited to the voxel LOD
+    /// pyramids from now on (T1-59, ADR-0023).
+    pub fn set_voxel_lod(&mut self, voxel_lod: Arc<crate::voxel_lod::VoxelLodService>) {
+        self.voxel_lod = Some(voxel_lod);
     }
 
     /// Hands the surfaces of edited columns to `lod` from now on, so far
@@ -920,6 +930,7 @@ impl World {
         if arrived.is_empty() {
             return;
         }
+        let mut voxel_feed = Vec::new();
         for (pos, c) in arrived {
             self.pending.remove(&pos);
             let Some((column, bytes)) = c else {
@@ -927,12 +938,18 @@ impl World {
                 continue;
             };
             self.cache.insert(pos, bytes);
+            if self.voxel_lod.is_some() {
+                voxel_feed.push((pos, column.sections().to_vec()));
+            }
             if let Some(&(rid, _)) = self.coverage.get(&pos)
                 && let Some(r) = self.region_mut(rid)
                 && r.map.column(pos).is_none()
             {
                 let _ = r.map.insert_column(column);
             }
+        }
+        if let Some(v) = &self.voxel_lod {
+            v.columns(self.dimension.0, voxel_feed);
         }
     }
 
@@ -1393,6 +1410,9 @@ impl World {
                 && let Ok(bytes) = encode(col, self.dimension.0)
             {
                 self.cache.insert(c, bytes);
+                if let Some(v) = &self.voxel_lod {
+                    v.columns(self.dimension.0, vec![(c, col.sections().to_vec())]);
+                }
                 if let Some(lod) = &self.lod {
                     let surface = crate::lod::ColumnSurface::of(col);
                     let tiles = lod.column_edited(self.dimension.0, c, surface);

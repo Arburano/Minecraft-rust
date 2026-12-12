@@ -62,3 +62,27 @@
 - **Not measured yet:** vertices per voxel section and frame time with voxel levels. Part 2 measures them before and after at far view 256 (rule 3).
 - **Light far away is a design only.** The emitter list and sky exposure are not tested yet.
 - **The owner asked for this task instead of T1-53.** The session had claimed T1-53 (the first `todo` row) and released it unchanged.
+
+## Part 2, steps 1–2 (2026-12-12, in progress)
+
+### What was done
+
+- `lod::voxel`: `ClassTable`, `mip_into` and `mip_octant`, the optimized mip next to the reference `mip`. Tests compare them on 40 random worlds (all levels, uniform and missing children) and on the shape cases; the `voxel_lod_size` example asserts the same result on every section of 1,024 generated columns (`classic` and `classic_plus`).
+- `lod::pyramid::Pyramid`: levels 1–4 of a dimension kept current from columns (`insert_columns`, batched) and edited sections, one octant per level; completeness per footprint, `take_changed`, `newly_complete`. 6 tests, including equality with the whole-level reference build after shuffled inserts, batches and 300 edits.
+- `server::voxel_lod::VoxelLodService` (one low-priority thread, a pyramid per dimension), fed by `World::receive_columns` and the edit path in `game.rs`, started in `lib.rs` for every dimension. Keeps the encoding of complete non-air sections and the changed list. 1 test.
+- New `lod` bench `voxel_mip`. Docs: `lod.md`, `performance-budgets.md` (two rows), the task file.
+- Numbers (cloud VM 4 vCPU, release, VM numbers, one run each):
+  - `voxel_mip` bench (80 level-1 sections of classic seed 7, criterion 100 samples): reference **194 µs**, optimized **48 µs** per section (4.0×).
+  - `voxel_lod_size` (1,024 columns): optimized mip p50 0.03–0.06 ms at every level, both builds (reference 0.06–0.24 ms).
+  - Pyramid: **0.14 ms per column** in batches of 64; 0.28–0.31 ms p50 one column at a time (0.41 ms before batching); one edited section p50 15–17 µs, p99 40–50 µs.
+
+### What went wrong
+
+- The first pyramid unpacked and packed every ancestor once per column: 0.41 ms per column, as much as generating the column. Batching by parent (`insert_columns`) brought it to 0.14 ms; the ADR target (≤ 0.1 ms) is not met yet.
+- One test expected a level-2 footprint to be complete over columns −2..1, which never fill one footprint; the test was wrong, not the code.
+
+### Issues encountered
+
+- Pyramid build cost above target (follow-up in the task file: square batches, packing without `Section::from_blocks` per ancestor).
+- The world thread clones a column's sections for each arrived or edited column to feed the service (a palette copy; not measured separately yet).
+- Remaining part 2 steps (protocol 12, background generation and `lod_voxels/`, client meshing and drawing, frame time at far view 256, laptop look check) are listed in the task file under "Part 2 progress".

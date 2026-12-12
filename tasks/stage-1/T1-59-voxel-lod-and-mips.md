@@ -1,6 +1,6 @@
 # T1-59. Voxel LOD sections and mips (hierarchical voxelization)
 
-- **Status:** todo (part 2; part 1 done 2026-12-07; [ADR-0023](../../docs/adr/0023-voxel-lod-levels.md) accepted by the owner 2026-12-11, open question 27 answered: generate the rings ahead, serve every player from memory)
+- **Status:** in-progress (part 2 steps 1–2 done 2026-12-12; part 1 done 2026-12-07; [ADR-0023](../../docs/adr/0023-voxel-lod-levels.md) accepted by the owner 2026-12-11, open question 27 answered: generate the rings ahead, serve every player from memory)
 - **Depends on:** T1-43
 - **Owner:** agent (cloud autopilot) + owner decision
 
@@ -57,3 +57,11 @@ Owner request (2026-12-07), from the [Voxy review](../../docs/research/voxy-revi
 ## Owner decision (2026-12-11)
 
 ADR-0023 accepted. Open question 27: **generate ahead**. The server first generates the columns of the voxel LOD rings in the background (below play priority), builds the pyramid, and serves every player from the encoded sections it keeps in memory (ADR-0023 decision 6). Part 2 implements this.
+
+## Part 2 progress
+
+- **Step 1 (2026-12-12): optimized mip.** `lod::voxel::mip_into` / `mip_octant` with a `ClassTable`: counters per class instead of lists, no allocation, missing and uniform children in one step. Same result as the reference `mip` on random worlds, the test shapes, and every section of 1,024 generated columns of `classic` and `classic_plus` (the `voxel_lod_size` example asserts it). `lod` bench `voxel_mip`: 194 → 48 µs per level-1 section (VM).
+- **Step 2a: the pyramid.** `lod::pyramid::Pyramid`: levels 1–4 of one dimension as palette sections, fed whole columns (`insert_columns`, batched) and edited sections. One octant per level per changed child, stopping where nothing changed; completeness per footprint; `take_changed` and `newly_complete` for serving. Tests compare it with the whole-level reference build after shuffled inserts, batches and 300 edits.
+- **Step 2b: the server.** `server::voxel_lod::VoxelLodService`: one low-priority thread with a pyramid per dimension; the worlds feed it every arrived (loaded or generated) column and every edited column (`World::set_voxel_lod`); it keeps `Section::encode` of every complete non-air section and a list of changed complete sections for `LodChanged`.
+- **Next steps:** (3) protocol 12: `ClientEvent::LodSectionRequest`, `ChunkStream::LodSection` (zstd + emitter list), `LodChanged` with section keys, serving from `VoxelLodService::section`; (4) background generation of the rings (below play priority) and `lod_voxels/` persistence with the memory limit; (5) client: receive, mesh on workers, draw, hand-over with tiles; (6) screenshot route, frame time at far view 256 before/after; laptop look check → `needs-owner`.
+- **Follow-up found:** the pyramid costs 0.14 ms per column in batches of 64 (target ≤ 0.1 ms): square batches and packing without `Section::from_blocks` for every ancestor.

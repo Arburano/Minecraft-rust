@@ -47,6 +47,10 @@ pub struct Pyramid {
     coverage: [HashMap<(i32, i32), u32>; LEVELS],
     columns: HashSet<ColumnPos>,
     changed: HashSet<(u8, SectionKey)>,
+    /// Footprints `(level, x, z)` whose last column arrived.
+    completed: Vec<(u8, i32, i32)>,
+    /// The highest world section index seen (bounds the y of every level).
+    max_sy: i32,
     child_buf: Box<Grid>,
     parent_buf: Box<Grid>,
     before_buf: Box<Grid>,
@@ -63,6 +67,8 @@ impl Pyramid {
             coverage: Default::default(),
             columns: HashSet::new(),
             changed: HashSet::new(),
+            completed: Vec::new(),
+            max_sy: 0,
             child_buf: Box::new([BlockStateId::AIR; SECTION_VOLUME]),
             parent_buf: Box::new([BlockStateId::AIR; SECTION_VOLUME]),
             before_buf: Box::new([BlockStateId::AIR; SECTION_VOLUME]),
@@ -87,9 +93,17 @@ impl Pyramid {
             if self.columns.insert(pos) {
                 for (i, cov) in self.coverage.iter_mut().enumerate() {
                     let shift = i + 1;
-                    *cov.entry((pos.x >> shift, pos.z >> shift)).or_insert(0) += 1;
+                    let foot = (pos.x >> shift, pos.z >> shift);
+                    let n = cov.entry(foot).or_insert(0);
+                    *n += 1;
+                    if *n == 1 << (2 * shift) {
+                        let level = u8::try_from(shift).unwrap_or(MAX_VOXEL_LEVEL);
+                        self.completed.push((level, foot.0, foot.1));
+                    }
                 }
             }
+            let top = i32::try_from(sections.len()).unwrap_or(i32::MAX) - 1;
+            self.max_sy = self.max_sy.max(top);
             for (sy, s) in sections.iter().enumerate() {
                 let key = (pos.x, i32::try_from(sy).unwrap_or(i32::MAX), pos.z);
                 let (pk, c) = parent_of(key);
@@ -134,6 +148,22 @@ impl Pyramid {
         let mut v: Vec<_> = self.changed.drain().collect();
         v.sort_unstable();
         v
+    }
+
+    /// The non-air sections whose footprint became complete since the last
+    /// call (their last column arrived), sorted. They may not have changed,
+    /// so [`Self::take_changed`] does not list them.
+    pub fn newly_complete(&mut self) -> Vec<(u8, SectionKey)> {
+        let mut out = Vec::new();
+        for (level, x, z) in self.completed.drain(..) {
+            for y in 0..=self.max_sy >> level {
+                if self.levels[usize::from(level) - 1].contains_key(&(x, y, z)) {
+                    out.push((level, (x, y, z)));
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     /// Non-air sections per level (index `level - 1`).
@@ -462,6 +492,14 @@ mod tests {
             "any y: completeness is per footprint"
         );
         assert!(!p.complete(0, (0, 0, 0)));
+        let done = p.newly_complete();
+        assert!(
+            !done.is_empty()
+                && done
+                    .iter()
+                    .all(|&(l, (x, _, z))| l == 1 && (x, z) == (0, 0))
+        );
+        assert!(p.newly_complete().is_empty());
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub mod partition;
 pub mod players;
 pub mod region;
 pub mod storage;
+pub mod voxel_lod;
 pub mod zones;
 
 use std::net::SocketAddr;
@@ -518,7 +519,14 @@ impl Server {
 
         // Far LOD (T1-28): tiles for every dimension; the worlds hand it the
         // surfaces of edited columns (T1-43).
+        let lod_dims: Vec<u8> = lod_contexts.iter().map(|(d, _)| *d).collect();
         let lod_service = lod::LodService::start(lod_contexts, lod::worker_threads(config.threads));
+        // Voxel LOD (T1-59): one pyramid per dimension, fed by the worlds.
+        let voxel_lod = voxel_lod::VoxelLodService::start(&registry, &lod_dims);
+        world.set_voxel_lod(Arc::clone(&voxel_lod));
+        for w in &mut others {
+            w.set_voxel_lod(Arc::clone(&voxel_lod));
+        }
         world.set_lod(Arc::clone(&lod_service));
         world.set_game_modes(config.game_modes);
         for w in &mut others {
