@@ -151,5 +151,5 @@ The height tiles of the same view hold ≈ 2.5 M vertices (`lod.md`). The first 
 
 ### Issues encountered
 
-- **A decision for the owner** (task file and `lod.md`): 87–91 % of the vertices are the walls of caves nobody can see from outside. Sections will be drawn with that air filled. Whether the server sends them filled, or each client fills them, is not settled; no client step that depends on it was started.
+- **A decision for the owner** (task file and `lod.md`): 87–91 % of the vertices are the walls of caves nobody can see from outside. Sections will be drawn with that air filled. Whether the server sends them filled, or each client fills them, is not settled: written as ADR-0024 (Proposed) for the owner; no client step that depends on it was started.
 - Light (ADR-0023 decision 3) is not in the mesh: the triangles carry a color only.

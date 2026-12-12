@@ -128,7 +128,7 @@ The voxel rings of "Model" above, planned in detail for the owner's request of 2
   - Vertices per 1,000 columns as the mip rule gives the sections (caves included): level 1 **2.19 M** (`classic_plus` 2.44 M), level 2 0.48 M (0.47 M), level 3 0.07 M (0.07 M), level 4 0.005 M.
   - **The voxel rings of a far view of 256 chunks around 12 chunks of full data would hold 11.0 M vertices (168 MiB at 16 bytes) in `classic` and 11.15 M (170 MiB) in `classic_plus`**; the height tiles of the same view hold ≈ 2.5 M.
   - **87–91 % of that is the walls of caves nobody can see from outside.** With the air of a section column that is not connected to the sky within that column filled (a flood fill from the column's top layer): **2.84 M (43 MiB)** and **1.97 M (30 MiB)**; overhangs, arches and the space under trees stay open. With everything under the surface filled instead (which loses them): 1.46 M (22 MiB) and 1.01 M (15 MiB).
-  - So the client draws sections with enclosed air filled. Whether the server sends them that way or each client fills them is the owner's decision (task T1-59, "Part 2 progress").
+  - So sections are drawn with enclosed air filled: [ADR-0024](../adr/0024-enclosed-air-in-voxel-lod.md) (Proposed). Whether the server sends them that way or each client fills them is the owner's decision (task T1-59, "Part 2 progress").
 - **Not measured yet:** frame time with voxel levels at far view 256 (before and after).
 
 ### Edits in the far LOD (T1-43, design)
