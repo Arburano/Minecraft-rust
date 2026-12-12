@@ -79,8 +79,18 @@ const AHEAD_IN_FLIGHT: usize = 8;
 /// Columns generated ahead for the voxel LOD (T1-59).
 #[derive(Default)]
 struct Ahead {
-    /// Still to ask for, in order.
+    /// Radius in columns around each centre (0: off).
+    radius: i32,
+    /// Columns still to ask for, in order (the footprint being filled,
+    /// and refilled footprints in front).
     queue: std::collections::VecDeque<ColumnPos>,
+    /// Footprints still to fill, nearest to their centre first, with the
+    /// centre (column order inside the footprint).
+    footprints: std::collections::VecDeque<((i32, i32), ColumnPos)>,
+    /// Footprints ever put in `footprints`: each is filled once.
+    listed: HashSet<(i32, i32)>,
+    /// Footprints that were ring centres (the spawn's and each player's).
+    centres: HashSet<(i32, i32)>,
     /// Asked for ahead, not arrived.
     pending: HashSet<ColumnPos>,
     /// Arrived at least once (play or ahead): not asked for again.
@@ -88,6 +98,25 @@ struct Ahead {
     /// Level-4 footprints whose columns were queued again after an edit
     /// (saved voxel LOD sections, columns not all arrived since start).
     refilled: HashSet<(i32, i32)>,
+}
+
+impl Ahead {
+    /// Puts the rings around `center` in front of the footprints still to
+    /// fill, once per footprint `center` stands in; footprints already
+    /// listed keep their place.
+    fn centre(&mut self, center: ColumnPos) {
+        let f = |c: i32| c.div_euclid(crate::voxel_lod::FOOTPRINT_COLUMNS);
+        if self.radius == 0 || !self.centres.insert((f(center.x), f(center.z))) {
+            return;
+        }
+        let new: Vec<(i32, i32)> = crate::voxel_lod::ahead_footprints(center, self.radius)
+            .into_iter()
+            .filter(|fp| self.listed.insert(*fp))
+            .collect();
+        for fp in new.into_iter().rev() {
+            self.footprints.push_front((fp, center));
+        }
+    }
 }
 
 fn spawn_column() -> ColumnPos {
@@ -504,14 +533,43 @@ impl World {
     /// level-4 footprints nearest first, at background priority and only
     /// while no column a player needs is pending. They go to the voxel LOD
     /// and to disk, not into the regions or the column cache.
+    /// Players get rings of their own as they reach new footprints
+    /// (nearest the newest centre first).
     pub fn set_voxel_lod_ahead(&mut self, radius: i32) {
-        self.ahead = Ahead::default();
-        if radius > 0 {
-            let center = spawn_column();
-            self.ahead.queue = crate::voxel_lod::ahead_footprints(center, radius)
-                .into_iter()
-                .flat_map(|f| crate::voxel_lod::footprint_columns(f, center))
-                .collect();
+        self.ahead = Ahead {
+            radius: radius.max(0),
+            ..Ahead::default()
+        };
+        self.centre_ahead(spawn_column());
+    }
+
+    /// Puts the rings around `center` in front of the footprints still to
+    /// fill, once per footprint it stands in.
+    fn centre_ahead(&mut self, center: ColumnPos) {
+        self.ahead.centre(center);
+    }
+
+    /// Gives every player rings of their own (ADR-0023 decision 6:
+    /// players far apart extend the generated area around each of them).
+    fn centre_ahead_on_players(&mut self) {
+        if self.ahead.radius == 0 {
+            return;
+        }
+        let f = |c: i32| c.div_euclid(crate::voxel_lod::FOOTPRINT_COLUMNS);
+        // Only players in a footprint that was not a centre yet: no
+        // allocation on an ordinary tick.
+        let new: Vec<ColumnPos> = self
+            .regions
+            .iter()
+            .flat_map(|r| {
+                r.player_ids()
+                    .filter_map(|id| r.player(id))
+                    .map(|p| p.column())
+            })
+            .filter(|c| !self.ahead.centres.contains(&(f(c.x), f(c.z))))
+            .collect();
+        for c in new {
+            self.centre_ahead(c);
         }
     }
 
@@ -547,10 +605,21 @@ impl World {
         }
         let limit = AHEAD_IN_FLIGHT;
         while self.ahead.pending.len() < limit {
+            if self.ahead.queue.is_empty() {
+                let Some((fp, center)) = self.ahead.footprints.pop_front() else {
+                    break;
+                };
+                self.ahead
+                    .queue
+                    .extend(crate::voxel_lod::footprint_columns(fp, center));
+            }
             let Some(c) = self.ahead.queue.pop_front() else {
                 break;
             };
-            if self.ahead.seen.contains(&c) || self.cache.contains_key(&c) {
+            if self.ahead.seen.contains(&c)
+                || self.ahead.pending.contains(&c)
+                || self.cache.contains_key(&c)
+            {
                 continue;
             }
             self.ahead.pending.insert(c);
@@ -1269,6 +1338,7 @@ impl World {
     /// tick) or requested from storage and generation.
     fn fill_territories(&mut self) {
         if self.to_fill.is_empty() {
+            self.centre_ahead_on_players();
             self.request_ahead();
             return;
         }
@@ -2205,6 +2275,39 @@ impl World {
 mod tests {
     use super::*;
     use crate::region::columns_by_distance;
+
+    #[test]
+    fn ahead_rings_centre_on_each_player_once() {
+        let mut a = Ahead {
+            radius: 40,
+            ..Ahead::default()
+        };
+        a.centre(ColumnPos { x: 0, z: 0 });
+        let spawn_rings = a.footprints.len();
+        assert_eq!(a.footprints.front().map(|f| f.0), Some((0, 0)));
+        // The same footprint again: nothing new.
+        a.centre(ColumnPos { x: 15, z: 3 });
+        assert_eq!(a.footprints.len(), spawn_rings);
+        // A player far away: their own footprint comes first, then their
+        // rings, then what was left of the spawn's.
+        let far = ColumnPos { x: 1000, z: -500 };
+        a.centre(far);
+        let fp = (far.x.div_euclid(16), far.z.div_euclid(16));
+        assert_eq!(a.footprints.front().map(|f| f.0), Some(fp));
+        assert_eq!(
+            a.footprints.back().map(|f| f.1),
+            Some(ColumnPos { x: 0, z: 0 })
+        );
+        // A player next to the spawn: only footprints not listed yet.
+        a.centre(ColumnPos { x: 40, z: 0 });
+        let all: Vec<(i32, i32)> = a.footprints.iter().map(|f| f.0).collect();
+        let unique: HashSet<(i32, i32)> = all.iter().copied().collect();
+        assert_eq!(all.len(), unique.len(), "each footprint once");
+        // Off: nothing is listed.
+        let mut off = Ahead::default();
+        off.centre(ColumnPos { x: 0, z: 0 });
+        assert!(off.footprints.is_empty());
+    }
 
     #[test]
     fn columns_come_nearest_first() {
