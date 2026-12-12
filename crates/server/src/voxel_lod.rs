@@ -14,11 +14,17 @@
 //! although the mip rule drops the torch itself). Every player is served
 //! the same bytes.
 //!
-//! Not yet (next steps of T1-59): generating the rings ahead in the
-//! background, `lod_voxels/` on disk and the memory limit.
+//! Served sections are kept in *groups*, one per level-4 section: the
+//! level-4 section and the level 1–3 sections inside its volume. A group is
+//! the unit of the disk (`lod_voxels/dim<N>/<x>.<y>.<z>.vox`, ADR-0023
+//! decision 7) and of the memory limit: above it, the least recently
+//! requested groups that are saved are dropped, and read back from disk
+//! when a player asks for one of their sections (decision 6).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use lod::pyramid::{Pyramid, SectionKey};
@@ -59,20 +65,256 @@ enum Feed {
     Flush(Sender<()>),
 }
 
+/// A group: dimension and level-4 section position.
+type GroupKey = (u8, SectionKey);
+
+/// A group's sections and their messages, sorted, as written to disk.
+type GroupEntries = Vec<(LevelKey, Arc<[u8]>)>;
+
+/// The group a section belongs to.
+#[must_use]
+fn group_of((dimension, level, (x, y, z)): VoxelKey) -> GroupKey {
+    let s = u32::from(MAX_VOXEL_LEVEL.saturating_sub(level));
+    (dimension, (x >> s, y >> s, z >> s))
+}
+
+/// The served sections of one level-4 section's volume.
 #[derive(Default)]
-struct Shared {
+struct Group {
     /// The `ChunkStream::LodSection` message of every complete section
     /// that holds a block or an emitter.
-    encoded: HashMap<VoxelKey, Arc<[u8]>>,
+    sections: HashMap<LevelKey, Arc<[u8]>>,
+    /// Message bytes of `sections`.
+    bytes: usize,
+    /// When a player last asked for one of its sections (`Shared::clock`).
+    used: u64,
+    /// Changed since it was last written to disk.
+    dirty: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    /// The groups in memory.
+    groups: HashMap<GroupKey, Group>,
+    /// The groups saved on disk (in memory or not).
+    on_disk: HashSet<GroupKey>,
+    /// Message bytes of every group in memory.
+    bytes: usize,
+    /// Counts requests, for least recently requested.
+    clock: u64,
     /// Complete sections whose contents changed, per dimension, for
     /// `LodSectionsChanged`.
     changed: HashMap<u8, Vec<(u8, SectionKey)>>,
+}
+
+impl Shared {
+    /// Puts a group read from disk in memory, unless one is there already
+    /// or it was removed meanwhile.
+    fn adopt(&mut self, key: GroupKey, mut group: Group) {
+        if self.groups.contains_key(&key) || !self.on_disk.contains(&key) {
+            return;
+        }
+        group.used = self.clock;
+        self.bytes += group.bytes;
+        self.groups.insert(key, group);
+    }
+
+    /// Drops the least recently requested saved groups until the messages
+    /// fit in `limit` bytes. Changed groups stay until they are written.
+    fn evict(&mut self, limit: usize) {
+        if self.bytes <= limit {
+            return;
+        }
+        let mut clean: Vec<(u64, GroupKey)> = self
+            .groups
+            .iter()
+            .filter(|(k, g)| !g.dirty && self.on_disk.contains(k))
+            .map(|(k, g)| (g.used, *k))
+            .collect();
+        clean.sort_unstable();
+        for (_, k) in clean {
+            if self.bytes <= limit {
+                break;
+            }
+            if let Some(g) = self.groups.remove(&k) {
+                self.bytes -= g.bytes;
+            }
+        }
+    }
+}
+
+/// Where the groups are saved, and the registry they were encoded with.
+#[derive(Clone)]
+struct Store {
+    dir: PathBuf,
+    fingerprint: u64,
+}
+
+const MAGIC: &[u8; 4] = b"VLOD";
+const VERSION: u8 = 1;
+/// Sections in a group at most: 1 + 8 + 64 + 512.
+const MAX_GROUP_SECTIONS: u32 = 585;
+/// Bytes of one stored message at most (a section message is a few KiB).
+const MAX_MESSAGE: u32 = 1 << 20;
+
+impl Store {
+    fn path(&self, (d, (x, y, z)): GroupKey) -> PathBuf {
+        self.dir
+            .join(format!("dim{d}"))
+            .join(format!("{x}.{y}.{z}.vox"))
+    }
+
+    /// The groups saved for `dimensions`, from the file names.
+    fn scan(&self, dimensions: &[u8]) -> HashSet<GroupKey> {
+        let mut out = HashSet::new();
+        for &d in dimensions {
+            let Ok(entries) = std::fs::read_dir(self.dir.join(format!("dim{d}"))) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".vox")) else {
+                    continue;
+                };
+                let mut parts = stem.split('.').map(str::parse::<i32>);
+                if let (Some(Ok(x)), Some(Ok(y)), Some(Ok(z)), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                {
+                    out.insert((d, (x, y, z)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Writes a group (to a temporary file first, then renamed).
+    fn write(&self, key: GroupKey, sections: &[(LevelKey, Arc<[u8]>)]) -> std::io::Result<()> {
+        let mut buf =
+            Vec::with_capacity(17 + sections.iter().map(|(_, b)| 17 + b.len()).sum::<usize>());
+        buf.extend_from_slice(MAGIC);
+        buf.push(VERSION);
+        buf.extend_from_slice(&self.fingerprint.to_le_bytes());
+        let n = u32::try_from(sections.len()).map_err(std::io::Error::other)?;
+        buf.extend_from_slice(&n.to_le_bytes());
+        for ((level, (x, y, z)), bytes) in sections {
+            buf.push(*level);
+            for v in [x, y, z] {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            let len = u32::try_from(bytes.len()).map_err(std::io::Error::other)?;
+            buf.extend_from_slice(&len.to_le_bytes());
+            buf.extend_from_slice(bytes);
+        }
+        let path = self.path(key);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &buf)?;
+        std::fs::rename(&tmp, &path)
+    }
+
+    /// Reads a group; `None` when the file is missing, damaged, or was
+    /// written with another block registry.
+    fn read(&self, key: GroupKey) -> Option<Group> {
+        let data = std::fs::read(self.path(key)).ok()?;
+        parse_group(&data, self.fingerprint, key)
+    }
+}
+
+/// Parses a group file, checking every bound and that every section lies
+/// in the group.
+fn parse_group(data: &[u8], fingerprint: u64, key: GroupKey) -> Option<Group> {
+    let mut r = data;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let (a, b) = r.split_at_checked(n)?;
+        r = b;
+        Some(a)
+    };
+    if take(4)? != MAGIC || take(1)? != [VERSION] {
+        return None;
+    }
+    if u64::from_le_bytes(take(8)?.try_into().ok()?) != fingerprint {
+        return None;
+    }
+    let n = u32::from_le_bytes(take(4)?.try_into().ok()?);
+    if n > MAX_GROUP_SECTIONS {
+        return None;
+    }
+    let mut group = Group::default();
+    for _ in 0..n {
+        let level = *take(1)?.first()?;
+        let mut v = [0i32; 3];
+        for c in &mut v {
+            *c = i32::from_le_bytes(take(4)?.try_into().ok()?);
+        }
+        let len = u32::from_le_bytes(take(4)?.try_into().ok()?);
+        if !(1..=MAX_VOXEL_LEVEL).contains(&level) || len > MAX_MESSAGE {
+            return None;
+        }
+        let k = (v[0], v[1], v[2]);
+        if group_of((key.0, level, k)) != key {
+            return None;
+        }
+        let bytes: Arc<[u8]> = Arc::from(take(usize::try_from(len).ok()?)?);
+        group.bytes += bytes.len();
+        group.sections.insert((level, k), bytes);
+    }
+    take(1).is_none().then_some(group)
+}
+
+/// Where and how much the service keeps.
+#[derive(Clone, Debug)]
+pub struct VoxelLodStorage {
+    /// The `lod_voxels` folder of the world; `None` keeps nothing on disk
+    /// (and then nothing is ever dropped from memory).
+    pub dir: Option<PathBuf>,
+    /// Message bytes kept in memory above which saved groups are dropped
+    /// (ADR-0023 decision 6: 256 MiB by default).
+    pub memory_limit: usize,
+}
+
+impl VoxelLodStorage {
+    /// The default memory limit: 256 MiB.
+    pub const DEFAULT_MEMORY_LIMIT: usize = 256 << 20;
+
+    /// Memory only, no limit (tests).
+    #[must_use]
+    pub const fn memory() -> Self {
+        Self {
+            dir: None,
+            memory_limit: usize::MAX,
+        }
+    }
+
+    /// The world's `lod_voxels` folder with the default memory limit.
+    #[must_use]
+    pub fn in_world(world_dir: &Path) -> Self {
+        Self {
+            dir: Some(world_dir.join("lod_voxels")),
+            memory_limit: Self::DEFAULT_MEMORY_LIMIT,
+        }
+    }
+}
+
+/// FNV-1a over the registry's state names in id order: changes whenever an
+/// id would mean another state (stored sections hold state ids).
+fn fingerprint(registry: &Registry) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for name in registry.id_table().names {
+        for b in name.bytes().chain(std::iter::once(0)) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
 }
 
 /// Keeps the voxel LOD pyramids of every dimension.
 pub struct VoxelLodService {
     feed: Sender<Feed>,
     shared: Arc<Mutex<Shared>>,
+    store: Option<Store>,
 }
 
 fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -80,11 +322,28 @@ fn lock(m: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 impl VoxelLodService {
-    /// Starts the thread for `dimensions`, classing states with `registry`.
+    /// Starts the thread for `dimensions`, classing states with `registry`
+    /// and keeping the served sections as `storage` says. Sections saved by
+    /// an earlier run are served again (read when first asked for).
     #[must_use]
-    pub fn start(registry: &Registry, dimensions: &[u8]) -> Arc<Self> {
+    pub fn start(registry: &Registry, dimensions: &[u8], storage: &VoxelLodStorage) -> Arc<Self> {
         let (feed, rx) = crossbeam_channel::unbounded();
-        let shared: Arc<Mutex<Shared>> = Arc::default();
+        let store = storage.dir.clone().map(|dir| Store {
+            dir,
+            fingerprint: fingerprint(registry),
+        });
+        let shared: Arc<Mutex<Shared>> = Arc::new(Mutex::new(Shared {
+            on_disk: store
+                .as_ref()
+                .map(|s| s.scan(dimensions))
+                .unwrap_or_default(),
+            ..Shared::default()
+        }));
+        let limit = if store.is_some() {
+            storage.memory_limit
+        } else {
+            usize::MAX
+        };
         let table = class_table(registry);
         let emission: Vec<u8> = (0..registry.len())
             .map(|i| u16::try_from(i).map_or(0, |i| registry.props(BlockStateId(i)).light_emission))
@@ -102,15 +361,26 @@ impl VoxelLodService {
             })
             .collect();
         let s = Arc::clone(&shared);
+        let thread_store = store.clone();
         let _ = std::thread::Builder::new()
             .name("voxel-lod".into())
             .spawn(move || {
                 let _ = thread_priority::set_current_thread_priority(
                     thread_priority::ThreadPriority::Min,
                 );
-                run(&rx, &s, pyramids, &emission);
+                let mut keeper = Keeper {
+                    shared: &s,
+                    store: thread_store,
+                    limit,
+                    written: Instant::now(),
+                };
+                run(&rx, &mut keeper, pyramids, &emission);
             });
-        Arc::new(Self { feed, shared })
+        Arc::new(Self {
+            feed,
+            shared,
+            store,
+        })
     }
 
     /// Columns of `dimension` that arrived (loaded or generated) or were
@@ -121,7 +391,8 @@ impl VoxelLodService {
         }
     }
 
-    /// Waits until everything fed so far is in the pyramids.
+    /// Waits until everything fed so far is in the pyramids and every
+    /// changed group is on disk.
     pub fn flush(&self) {
         let (tx, rx) = crossbeam_channel::bounded(1);
         if self.feed.send(Feed::Flush(tx)).is_ok() {
@@ -131,10 +402,29 @@ impl VoxelLodService {
 
     /// The encoded `ChunkStream::LodSection` message of a complete
     /// section, `None` while it is incomplete or holds neither a block nor
-    /// an emitter.
+    /// an emitter. A group dropped from memory is read back from disk, so
+    /// call this off the async workers (`spawn_blocking`).
     #[must_use]
     pub fn section(&self, key: VoxelKey) -> Option<Arc<[u8]>> {
-        lock(&self.shared).encoded.get(&key).cloned()
+        let g = group_of(key);
+        let lk = (key.1, key.2);
+        {
+            let mut s = lock(&self.shared);
+            s.clock += 1;
+            let clock = s.clock;
+            if let Some(group) = s.groups.get_mut(&g) {
+                group.used = clock;
+                return group.sections.get(&lk).cloned();
+            }
+            if !s.on_disk.contains(&g) {
+                return None;
+            }
+        }
+        // Read without the lock: the thread keeps feeding meanwhile.
+        let group = self.store.as_ref()?.read(g)?;
+        let mut s = lock(&self.shared);
+        s.adopt(g, group);
+        s.groups.get(&g)?.sections.get(&lk).cloned()
     }
 
     /// Sections of `dimension` that started being served, changed, or
@@ -148,11 +438,11 @@ impl VoxelLodService {
         v.into_iter().filter(|k| seen.insert(*k)).collect()
     }
 
-    /// Served sections and their message bytes.
+    /// Served sections in memory and their message bytes.
     #[must_use]
     pub fn stats(&self) -> (usize, usize) {
         let s = lock(&self.shared);
-        (s.encoded.len(), s.encoded.values().map(|b| b.len()).sum())
+        (s.groups.values().map(|g| g.sections.len()).sum(), s.bytes)
     }
 }
 
@@ -348,13 +638,101 @@ fn column_emitters(sections: &[Section], emission: &[u8]) -> Vec<Emitter> {
     out
 }
 
+/// The thread's side of the served sections: writing and the limit.
+struct Keeper<'a> {
+    shared: &'a Mutex<Shared>,
+    store: Option<Store>,
+    limit: usize,
+    /// When changed groups were last written.
+    written: Instant,
+}
+
+/// How often changed groups are written at most (a group changes many
+/// times while the columns under it arrive).
+const WRITE_EVERY: Duration = Duration::from_secs(1);
+
+impl Keeper<'_> {
+    /// Writes every changed group, then applies the memory limit.
+    fn save(&mut self) {
+        self.written = Instant::now();
+        let Some(store) = &self.store else {
+            return;
+        };
+        let dirty: Vec<(GroupKey, GroupEntries)> = {
+            let mut s = lock(self.shared);
+            s.groups
+                .iter_mut()
+                .filter(|(_, g)| g.dirty)
+                .map(|(k, g)| {
+                    g.dirty = false;
+                    let mut v: Vec<_> = g
+                        .sections
+                        .iter()
+                        .map(|(k, b)| (*k, Arc::clone(b)))
+                        .collect();
+                    v.sort_unstable_by_key(|(k, _)| *k);
+                    (*k, v)
+                })
+                .collect()
+        };
+        let mut saved = Vec::with_capacity(dirty.len());
+        for (k, sections) in dirty {
+            match store.write(k, &sections) {
+                Ok(()) => saved.push(k),
+                Err(e) => {
+                    eprintln!("server: saving voxel LOD {k:?}: {e}");
+                    if let Some(g) = lock(self.shared).groups.get_mut(&k) {
+                        g.dirty = true;
+                    }
+                }
+            }
+        }
+        let mut s = lock(self.shared);
+        s.on_disk.extend(saved);
+        s.evict(self.limit);
+    }
+
+    /// Reads the saved groups among `keys` that are not in memory, so a
+    /// change applies to the whole group.
+    fn load(&self, keys: &[(LevelKey, Option<Arc<[u8]>>)], dimension: u8) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let missing: HashSet<GroupKey> = {
+            let s = lock(self.shared);
+            keys.iter()
+                .map(|((l, k), _)| group_of((dimension, *l, *k)))
+                .filter(|g| !s.groups.contains_key(g) && s.on_disk.contains(g))
+                .collect()
+        };
+        for g in missing {
+            match store.read(g) {
+                Some(group) => lock(self.shared).adopt(g, group),
+                None => {
+                    // Damaged or from another registry: rebuilt from here.
+                    lock(self.shared).on_disk.remove(&g);
+                    let _ = std::fs::remove_file(store.path(g));
+                }
+            }
+        }
+    }
+}
+
 fn run(
     rx: &Receiver<Feed>,
-    shared: &Mutex<Shared>,
+    keeper: &mut Keeper<'_>,
     mut dims: HashMap<u8, Dimension>,
     emission: &[u8],
 ) {
-    while let Ok(first) = rx.recv() {
+    loop {
+        let first = match rx.recv_timeout(WRITE_EVERY) {
+            Ok(f) => f,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                keeper.save();
+                continue;
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+        };
         // Everything queued goes in as one batch per dimension: each
         // ancestor is packed once per batch (`Pyramid::insert_columns`).
         let mut batches: HashMap<u8, Vec<(ColumnPos, Vec<Section>)>> = HashMap::new();
@@ -372,17 +750,21 @@ fn run(
             dim.pyramid
                 .insert_columns(cols.iter().map(|(pos, s)| (*pos, s.as_slice())));
             let lit = dim.emitters.update(&cols, emission);
-            publish(d, dim, lit, shared);
+            publish(d, dim, lit, keeper);
+        }
+        if !flushes.is_empty() || keeper.written.elapsed() >= WRITE_EVERY {
+            keeper.save();
         }
         for tx in flushes {
             let _ = tx.send(());
         }
     }
+    keeper.save();
 }
 
 /// Re-encodes the sections that changed (blocks or emitters) and those a
 /// batch made complete.
-fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, shared: &Mutex<Shared>) {
+fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, keeper: &Keeper<'_>) {
     let p = &mut dim.pyramid;
     let mut keys = p.take_changed();
     // Sections that were built before their last column arrived become
@@ -414,20 +796,54 @@ fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, share
     if out.is_empty() {
         return;
     }
-    let mut s = lock(shared);
+    keeper.load(&out, dimension);
+    let mut emptied = Vec::new();
+    let mut guard = lock(keeper.shared);
+    let s = &mut *guard;
     for (k, bytes) in out {
-        let full = (dimension, k.0, k.1);
+        let g = group_of((dimension, k.0, k.1));
+        let group = s.groups.entry(g).or_default();
+        let old = group.bytes;
         // Announced when served now or before (a section that stays empty
         // is not news).
         let announce = match bytes {
             Some(b) => {
-                s.encoded.insert(full, b);
-                true
+                group.bytes += b.len();
+                match group.sections.insert(k, b) {
+                    Some(prev) => {
+                        group.bytes -= prev.len();
+                        // Same bytes (a restarted server rebuilding what
+                        // it saved) are not news.
+                        group.sections.get(&k).is_none_or(|b| *b != prev)
+                    }
+                    None => true,
+                }
             }
-            None => s.encoded.remove(&full).is_some(),
+            None => match group.sections.remove(&k) {
+                Some(prev) => {
+                    group.bytes -= prev.len();
+                    true
+                }
+                None => false,
+            },
         };
         if announce {
+            group.dirty = true;
             s.changed.entry(dimension).or_default().push(k);
+        }
+        let new = group.bytes;
+        if group.sections.is_empty() {
+            s.groups.remove(&g);
+            if s.on_disk.remove(&g) {
+                emptied.push(g);
+            }
+        }
+        s.bytes = s.bytes + new - old;
+    }
+    drop(guard);
+    if let Some(store) = &keeper.store {
+        for g in emptied {
+            let _ = std::fs::remove_file(store.path(g));
         }
     }
 }
@@ -492,7 +908,7 @@ mod tests {
     #[test]
     fn sections_are_served_once_complete_and_edits_are_reported() {
         let reg = registry();
-        let lod = VoxelLodService::start(&reg, &[0]);
+        let lod = VoxelLodService::start(&reg, &[0], &VoxelLodStorage::memory());
         let cols = column(&reg);
         let at = |x, z| (ColumnPos { x, z }, cols.clone());
         lod.columns(0, vec![at(0, 0), at(1, 0), at(0, 1)]);
@@ -536,7 +952,7 @@ mod tests {
         else {
             panic!("the classic build has light emitters");
         };
-        let lod = VoxelLodService::start(&reg, &[0, 1]);
+        let lod = VoxelLodService::start(&reg, &[0, 1], &VoxelLodStorage::memory());
         let air = || vec![Section::new(); 4];
         // Column (0, 0): two emitters in one level-1 voxel (blocks 0..2 of
         // x, y 32..34, z), and one emitter alone higher up.
@@ -591,6 +1007,127 @@ mod tests {
         assert!(changed.contains(&(4, (0, 0, 0))), "{changed:?}");
         // Other dimensions see nothing.
         assert!(lod.take_changed(1).is_empty());
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("voxel-lod-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// The 16 × 16 columns of level-4 footprint `(fx, fz)`, all `cols`.
+    fn footprint(fx: i32, fz: i32, cols: &[Section]) -> Vec<(ColumnPos, Vec<Section>)> {
+        footprint_columns((fx, fz), ColumnPos { x: 0, z: 0 })
+            .into_iter()
+            .map(|c| (c, cols.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn served_sections_survive_a_restart_and_removals_reach_the_disk() {
+        let reg = registry();
+        let dir = scratch("restart");
+        let storage = VoxelLodStorage::in_world(&dir);
+        let cols = column(&reg);
+        let lod = VoxelLodService::start(&reg, &[0], &storage);
+        lod.columns(0, footprint(0, 0, &cols));
+        lod.columns(0, footprint(1, 0, &cols));
+        lod.flush();
+        let keys = [(0, 4, (0, 0, 0)), (0, 1, (3, 1, 5)), (0, 3, (3, 0, 1))];
+        let want: Vec<_> = keys
+            .iter()
+            .map(|&k| lod.section(k).expect("served"))
+            .collect();
+        let files = std::fs::read_dir(dir.join("lod_voxels").join("dim0"))
+            .expect("dim0")
+            .count();
+        assert_eq!(files, 2, "one file per level-4 section");
+        drop(lod);
+        // A new run serves the same bytes before any column arrives.
+        let again = VoxelLodService::start(&reg, &[0], &storage);
+        assert_eq!(again.stats(), (0, 0), "nothing read until asked");
+        for (k, w) in keys.iter().zip(&want) {
+            assert_eq!(again.section(*k).as_deref(), Some(&w[..]), "{k:?}");
+        }
+        assert_eq!(again.section((0, 4, (5, 0, 5))), None);
+        // A footprint cleared by edits loses its file.
+        again.columns(0, footprint(1, 0, &cols));
+        again.columns(0, footprint(1, 0, &vec![Section::new(); 4]));
+        again.flush();
+        assert_eq!(again.section((0, 4, (1, 0, 0))), None);
+        assert!(again.take_changed(0).contains(&(4, (1, 0, 0))));
+        assert!(!dir.join("lod_voxels/dim0/1.0.0.vox").exists());
+        assert!(dir.join("lod_voxels/dim0/0.0.0.vox").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_memory_limit_drops_saved_groups_and_reads_them_back() {
+        let reg = registry();
+        let dir = scratch("limit");
+        let cols = column(&reg);
+        let unlimited = VoxelLodService::start(&reg, &[0], &VoxelLodStorage::memory());
+        let lod = VoxelLodService::start(
+            &reg,
+            &[0],
+            &VoxelLodStorage {
+                memory_limit: 1,
+                ..VoxelLodStorage::in_world(&dir)
+            },
+        );
+        for fp in [(0, 0), (1, 0), (0, 1)] {
+            unlimited.columns(0, footprint(fp.0, fp.1, &cols));
+            lod.columns(0, footprint(fp.0, fp.1, &cols));
+        }
+        unlimited.flush();
+        lod.flush();
+        let (n, bytes) = unlimited.stats();
+        assert!(n > 3 && bytes > 1);
+        // Saved and over the limit: nothing stays in memory.
+        assert_eq!(lod.stats(), (0, 0));
+        for k in [(0, 4, (0, 0, 0)), (0, 2, (5, 0, 1)), (0, 1, (1, 1, 12))] {
+            assert_eq!(lod.section(k), unlimited.section(k), "{k:?}");
+            assert!(lod.section(k).is_some(), "{k:?}");
+        }
+        // Read back on request, dropped again on the next save.
+        assert!(lod.stats().1 > 0);
+        lod.flush();
+        assert_eq!(lod.stats(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_or_foreign_group_files_are_refused() {
+        let store = Store {
+            dir: PathBuf::new(),
+            fingerprint: 7,
+        };
+        let dir = scratch("parse");
+        let store = Store { dir, ..store };
+        let key = (0, (1, 0, -1));
+        let msg: Arc<[u8]> = Arc::from(&b"message"[..]);
+        let sections = vec![((4, (1, 0, -1)), Arc::clone(&msg)), ((1, (8, 7, -1)), msg)];
+        store.write(key, &sections).expect("writes");
+        let data = std::fs::read(store.path(key)).expect("file");
+        let g = parse_group(&data, 7, key).expect("parses");
+        assert_eq!(g.sections.len(), 2);
+        assert_eq!(g.bytes, 14);
+        assert_eq!(store.scan(&[0, 1]), HashSet::from([key]));
+        assert!(parse_group(&data, 8, key).is_none(), "another registry");
+        assert!(
+            parse_group(&data, 7, (0, (1, 0, 0))).is_none(),
+            "another group"
+        );
+        for cut in [0, 5, 16, data.len() - 1] {
+            assert!(parse_group(&data[..cut], 7, key).is_none(), "cut at {cut}");
+        }
+        let mut long = data.clone();
+        long.push(0);
+        assert!(parse_group(&long, 7, key).is_none(), "trailing bytes");
+        let mut huge = data;
+        huge[13..17].copy_from_slice(&10_000u32.to_le_bytes());
+        assert!(parse_group(&huge, 7, key).is_none(), "too many sections");
+        let _ = std::fs::remove_dir_all(&store.dir);
     }
 
     #[test]

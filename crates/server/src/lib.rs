@@ -101,6 +101,10 @@ pub struct ServerConfig {
     /// LOD rings (T1-59, ADR-0023 decision 6); 0 is off. Off by default
     /// until the client draws voxel sections (T1-59 step 5).
     pub voxel_lod_ahead: i32,
+    /// Bytes of voxel LOD section messages kept in memory; above it the
+    /// least recently requested saved sections are dropped and read back
+    /// from `lod_voxels/` when asked for (ADR-0023 decision 6).
+    pub voxel_lod_memory: usize,
 }
 
 impl ServerConfig {
@@ -132,6 +136,7 @@ impl ServerConfig {
             subsystems: capabilities::SubsystemRegistry::builtin(),
             game_modes: game::GameModeRules::default(),
             voxel_lod_ahead: 0,
+            voxel_lod_memory: voxel_lod::VoxelLodStorage::DEFAULT_MEMORY_LIMIT,
         }
     }
 }
@@ -527,7 +532,14 @@ impl Server {
         let lod_dims: Vec<u8> = lod_contexts.iter().map(|(d, _)| *d).collect();
         let lod_service = lod::LodService::start(lod_contexts, lod::worker_threads(config.threads));
         // Voxel LOD (T1-59): one pyramid per dimension, fed by the worlds.
-        let voxel_lod = voxel_lod::VoxelLodService::start(&registry, &lod_dims);
+        let voxel_lod = voxel_lod::VoxelLodService::start(
+            &registry,
+            &lod_dims,
+            &voxel_lod::VoxelLodStorage {
+                memory_limit: config.voxel_lod_memory,
+                ..voxel_lod::VoxelLodStorage::in_world(&config.world_dir)
+            },
+        );
         world.set_voxel_lod(Arc::clone(&voxel_lod));
         world.set_voxel_lod_ahead(config.voxel_lod_ahead);
         for w in &mut others {

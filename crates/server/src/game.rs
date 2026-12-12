@@ -1666,6 +1666,10 @@ impl World {
         #[cfg(feature = "moving_grids")]
         self.save_grids();
         self.save_lod();
+        if let Some(v) = &self.voxel_lod {
+            // Every fed column in, every changed group on disk.
+            v.flush();
+        }
         self.subsystems.shutdown();
         let mut records = Vec::new();
         let (physics, swim) = (self.physics.clone(), self.swim.clone());

@@ -150,16 +150,16 @@ impl Pyramid {
         v
     }
 
-    /// The non-air sections whose footprint became complete since the last
-    /// call (their last column arrived), sorted. They may not have changed,
-    /// so [`Self::take_changed`] does not list them.
+    /// Every section (air ones too, up to the highest section seen) whose
+    /// footprint became complete since the last call (its last column
+    /// arrived), sorted. They may not have changed, so
+    /// [`Self::take_changed`] does not list them; the air ones matter to a
+    /// server that kept copies from an earlier run.
     pub fn newly_complete(&mut self) -> Vec<(u8, SectionKey)> {
         let mut out = Vec::new();
         for (level, x, z) in self.completed.drain(..) {
             for y in 0..=self.max_sy >> level {
-                if self.levels[usize::from(level) - 1].contains_key(&(x, y, z)) {
-                    out.push((level, (x, y, z)));
-                }
+                out.push((level, (x, y, z)));
             }
         }
         out.sort_unstable();
