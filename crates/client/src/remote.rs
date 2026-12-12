@@ -584,7 +584,8 @@ async fn receive_events(
                             None => continue,
                         }
                     }
-                    ServerEvent::Chat { .. } => continue,
+                    // Voxel LOD sections (T1-59): not drawn yet (step 5).
+                    ServerEvent::Chat { .. } | ServerEvent::LodSectionsChanged { .. } => continue,
                 };
                 if events.send(out).is_err() {
                     return;

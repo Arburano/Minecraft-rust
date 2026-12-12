@@ -1437,6 +1437,30 @@ impl World {
                 }
             }
         }
+        // Voxel LOD sections that changed or became complete (T1-59), at
+        // the same pace.
+        if self.ticks % LOD_CHANGED_TICKS == 0
+            && let Some(v) = &self.voxel_lod
+        {
+            let sections: Vec<protocol::LodSectionKey> = v
+                .take_changed(self.dimension.0)
+                .into_iter()
+                .map(|(level, (x, y, z))| protocol::LodSectionKey { level, x, y, z })
+                .collect();
+            if !sections.is_empty() {
+                for r in &self.regions {
+                    for id in r.player_ids() {
+                        let Some(p) = r.player(id) else { continue };
+                        for chunk in sections.chunks(protocol::MAX_LOD_SECTIONS_CHANGED) {
+                            let _ = p.out.send(ToConn::Event(ServerEvent::LodSectionsChanged {
+                                dimension: self.dimension.0,
+                                sections: chunk.to_vec(),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
         if !all_changes.is_empty() {
             for r in &self.regions {
                 for id in r.player_ids() {

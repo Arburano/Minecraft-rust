@@ -544,6 +544,7 @@ impl Server {
             block_states: Arc::new(registry.id_table().names),
             capabilities: active.names(),
             lod: Arc::clone(&lod_service),
+            voxel_lod: Arc::clone(&voxel_lod),
         });
         let accept = endpoint.clone();
         runtime.spawn(async move {

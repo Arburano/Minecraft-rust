@@ -46,7 +46,8 @@ pub use entities::{
 };
 pub use events::{
     BlockChange, ClientEvent, INVENTORY_SLOTS, InventoryAction, LodTileXz, MAX_BLOCK_CHANGES,
-    MAX_CHAT_LEN, MAX_LOD_CHANGED, MAX_LOD_REQUEST, MAX_STACK, ServerEvent, WireStack,
+    MAX_CHAT_LEN, MAX_LOD_CHANGED, MAX_LOD_REQUEST, MAX_LOD_SECTION_REQUEST,
+    MAX_LOD_SECTIONS_CHANGED, MAX_STACK, ServerEvent, WireStack,
 };
 pub use frame::{FRAME_HEADER_LEN, MAX_FRAME, encode_frame, split_frame};
 pub use input::{Buttons, InputDatagram, Intent, MAX_INTENTS};

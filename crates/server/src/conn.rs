@@ -59,6 +59,8 @@ pub struct ConnContext {
     pub capabilities: Vec<String>,
     /// Far-LOD tiles (T1-28).
     pub lod: Arc<crate::lod::LodService>,
+    /// Voxel LOD sections (T1-59).
+    pub voxel_lod: Arc<crate::voxel_lod::VoxelLodService>,
 }
 
 fn close(conn: &Connection, code: u32, reason: &str) {
@@ -194,6 +196,7 @@ async fn play(
         ctx.world.clone(),
         id.clone(),
         Arc::clone(&ctx.lod),
+        Arc::clone(&ctx.voxel_lod),
     ));
 
     let mut tokens = DATAGRAM_BURST;
@@ -295,6 +298,7 @@ async fn read_client_events(
     world: Sender<ToWorld>,
     id: String,
     lod: Arc<crate::lod::LodService>,
+    voxel_lod: Arc<crate::voxel_lod::VoxelLodService>,
 ) {
     let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let Ok((_, mut recv)) = conn.accept_bi().await else {
@@ -354,6 +358,32 @@ async fn read_client_events(
                                 if let Ok(Some(bytes)) = rx.await {
                                     send_column(&conn, &bytes, crate::lod::LOD_PRIORITY).await;
                                 }
+                                in_flight.fetch_sub(1, Ordering::Relaxed);
+                            });
+                        }
+                        None
+                    }
+                    ClientEvent::LodSectionRequest {
+                        dimension,
+                        sections,
+                    } => {
+                        use std::sync::atomic::Ordering;
+                        for k in sections {
+                            // Sections not held yet get no answer (a later
+                            // `LodSectionsChanged` names them); over the
+                            // cap the rest are dropped and asked again.
+                            let Some(bytes) =
+                                voxel_lod.section((dimension, k.level, (k.x, k.y, k.z)))
+                            else {
+                                continue;
+                            };
+                            if in_flight.load(Ordering::Relaxed) >= crate::lod::MAX_IN_FLIGHT {
+                                break;
+                            }
+                            in_flight.fetch_add(1, Ordering::Relaxed);
+                            let (conn, in_flight) = (conn.clone(), Arc::clone(&in_flight));
+                            tokio::spawn(async move {
+                                send_column(&conn, &bytes, crate::lod::LOD_PRIORITY).await;
                                 in_flight.fetch_sub(1, Ordering::Relaxed);
                             });
                         }
