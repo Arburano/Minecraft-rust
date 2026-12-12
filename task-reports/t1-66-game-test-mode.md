@@ -1,6 +1,6 @@
 # T1-66. Test mode: an automatic run in the real game
 
-Status: part 1 and part 2a done (the game side, Esc, per-frame counts, the launcher's "Benchmark" button); part 2b (main-menu entry, GPU timestamps, CI screenshot test) is next.
+Status: parts 1, 2a and 2b done; `needs-owner` for the laptop check (the menu entry and the launcher's "Benchmark" button pressed once each).
 
 ## What was done
 
@@ -22,15 +22,24 @@ Status: part 1 and part 2a done (the game side, Esc, per-frame counts, the launc
 - **Launcher "Benchmark"** (`crates/launcher`): a scenario list read from the installed version's `mods/*/data/bench/*.toml` (`scenarios`), `play_scenario` starts the game with `--test-scenario`, and when it exits `latest_bench_run` finds the run's folder (`<data>/bench/<stamp>-<name>`, the whole name after the stamp, written after the start) and `reports::bench_report` turns it into a `bench` report. Reports gained `binaries`: PNG/JPG files written as bytes (no text to scrub), at most 4 MiB each; larger or non-text files are named in `left-out.txt`. A run folder without `report.md` is an error.
 - **Tests** (cloud VM): `bench::frames_carry_the_world_counts_and_esc_keeps_the_run`; `reports::a_bench_run_becomes_a_report_with_its_images` (headline, text vs bytes, size cap, the run lookup by whole name and time, the missing `report.md`), `reports::scenarios_are_listed_from_every_mod`.
 
+**Part 2b (2026-12-12, session_01LdVRbvLxXDELMmP5eCcwXU, took over the stale part-2a session):**
+- **GPU time per frame** (`crates/render/src/graph/timing.rs`, `FrameTimer`): an empty compute pass writes a timestamp before the frame's first pass and another after its last (the built-in renderer or a pack graph, and the HUD), reusing `StageTimer`'s non-blocking readback; `take_ms` gives each measured frame once. The client turns it on only during a test run. `frames.csv` gains `gpu_ms` (empty where no new reading arrived), `summary.txt` and `report.md` give GPU p50 / p95 / longest and how many frames were measured, or "not measured" without timestamp queries.
+- **Main-menu "Test mode"** (`menu.rs`, `app.rs`): the scenario list with descriptions, speed (flying routes only) and measured seconds checked by `Scenario::with_overrides`, Start. The run's settings apply through the normal live-apply path, nothing is saved meanwhile, and when the run ends (or Esc) the old settings come back, the world is deleted and the menu shows "Test run saved: <folder>". The command-line run shares the same `start_test`. Strings in en and uk.
+- **Screenshot test for CI** (`app.rs`, `a_screenshot_is_read_back_and_written_as_png`): a BGRA texture with a known pattern (odd width, so rows are padded) goes through the game's own `copy_frame` / `save_frame` / PNG writer and is decoded back pixel by pixel. It runs on software Vulkan in CI (`REQUIRE_GPU` makes a missing adapter a failure). The readback functions now take a small `FrameTarget` (device, format, size) instead of the whole windowed `Gpu`.
+- **Tests** (cloud VM, 4 vCPU, Mesa 25.2.8 llvmpipe): `render --test reference_scene a_whole_frame_is_timed_on_the_gpu` (3 frames: 0.48 / 0.26 / 0.21 ms for one clear pass), `bench::frames_carry_the_world_counts_and_esc_keeps_the_run` (now with `gpu_ms` and the report row), `menu::tests::test_mode_fills_the_scenario_and_checks_the_overrides`, the screenshot test. `cargo test --release -p client` and `-p render --test reference_scene`: all pass; workspace clippy with `-D warnings`: clean.
+- **A real run** (same VM, Xvfb, llvmpipe; VM numbers, 1 run): `client --test-scenario fly-default --seconds 10`: 7.5 FPS average, GPU frame time p50 / p95 / longest 123.7 / 139.8 / 150.0 ms over 30 measured frames of 62; the GPU time is about the CPU frame time, as expected for software rendering. Not a number about the engine.
+
 ## What went wrong
 
 - The first report printed "GPU: GPU: llvmpipe …" (the menu's GPU line already starts with "GPU:"); fixed.
 - The first run folder was named with Unix seconds; it now uses the UTC stamp the launcher's reports use.
+- **Part 2b:** the first menu test used `sprint-line` to check the speed override, but it is a walking route and keeps its pace; the test now uses `fly-default` and checks that a walking route ignores the speed field. The local VM had no Vulkan driver or `libxkbcommon-x11` at first (installed `mesa-vulkan-drivers` and `libxkbcommon-x11-0`, as CI does for the former).
 
 ## Issues encountered
 
 - **Part 2a:** the first `latest_bench_run` matched the folder name's suffix, so the scenario `default` would have picked a `fly-default` run; it now compares the whole name after the time stamp (and the test checks it). The Benchmark button was not pressed on a real desktop here (no launcher window in the cloud); the owner's first press is the check.
 
-- **Part 2b is not done:** the main-menu "Test mode" entry with scenario, speed and duration, GPU timestamps per frame, and a screenshot test under software Vulkan in CI.
+- **GPU time is per frame, not per stage**, and arrives late: a frame is timed only when no readback is pending, so roughly every other frame on llvmpipe has a value. Per-stage times stay in F3 for pack graphs (T1-41); the built-in renderer has no per-stage split.
+- **The menu entry was not clicked in a real window here** (the VM run used the command line); its logic is unit-tested and shares `start_test` with the command line. The owner's first click is the check, together with the launcher's Benchmark button.
 - **Speed accuracy:** the fly speed moves in ×1.25 notches, so a set speed lands within about ±12 %; the report shows the measured speed next to the set one. A finer control would change the movement protocol (fly-speed steps are sent to the server), which this task does not do.
 - **`FLY_BLOCKS_PER_SECOND` = 11** comes from the T1-15 route (×0.5 ≈ 5.5 blocks/s); the VM run measured ≈ 12.4 blocks/s at ×0.8 around a circle. Laptop runs will tell which constant fits; until then the report's measured speed is the number to trust.

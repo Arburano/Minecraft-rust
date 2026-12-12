@@ -43,10 +43,13 @@ client --list-scenarios
 client --offline-name tester --test-scenario fly-default [--speed 11] [--seconds 60] [--no-vsync]
 ```
 
-The run creates a fresh world, warms up, measures, writes `<data>/bench/<YYYYMMDD-HHMMSSZ>-<scenario>/` and exits:
-- `report.md`: the numbers against their targets (average and 1 % low FPS, p50/p95/p99, longest frame, frames over 33 ms, memory), the route with its set and measured speed, the GPU, the settings, the chart, the screenshots and the spike causes;
+From the game: **Test mode** in the main menu (shown when the build has scenarios and the embedded server) lists the scenarios with their descriptions; pick one, change the speed (flying routes only; walking keeps its pace) and the measured seconds, and press Start. The scenario's settings apply for the run only; when it ends (or Esc stops it) the previous settings come back, the run's world is deleted, and the menu shows the report folder. Nothing is saved to `settings.toml` during the run.
+
+The run creates a fresh world, warms up, measures, writes `<data>/bench/<YYYYMMDD-HHMMSSZ>-<scenario>/` and exits (from the command line) or returns to the menu:
+- `report.md`: the numbers against their targets (average and 1 % low FPS, p50/p95/p99, longest frame, frames over 33 ms, GPU frame time, memory), the route with its set and measured speed, the GPU, the settings, the chart, the screenshots and the spike causes;
 - `chart.svg`: frame time over the run, the slowest frame of each pixel column drawn so no spike hides, spikes in red (written as text, no dependency);
-- `frames.csv` (`frame,time_s,ms,columns,far_tiles`: the frame's length, the columns in the client's world map and the far-LOD tiles on the GPU at that frame), `spikes.csv` (T1-25's phases per slow frame), `summary.txt` (with the columns and far tiles at the end and their peaks);
+- `frames.csv` (`frame,time_s,ms,columns,far_tiles,gpu_ms`: the frame's length, the columns in the client's world map, the far-LOD tiles on the GPU at that frame, and a whole frame's GPU time), `spikes.csv` (T1-25's phases per slow frame), `summary.txt` (with the columns and far tiles at the end and their peaks, and GPU p50 / p95 / longest);
+- **GPU time** (`render::graph::timing::FrameTimer`): two timestamps around every pass of the frame (built-in renderer or pack graph, plus the HUD), read back without blocking. A frame is timed only while no earlier readback is pending, and the value arrives a frame or more late, so `gpu_ms` is empty on many rows and belongs to a recent frame rather than exactly that row. Without timestamp queries the column stays empty and the report says "not measured";
 - `shot-<s>s.png` and `spike-<n>.png`. The frame interval that contains a screenshot's readback is not measured (it stalls the GPU); the summary counts those frames.
 
 **Esc** during a run ends it: the folder is written with what was recorded so far, and the report and summary say "stopped with Esc after N of M measured seconds".

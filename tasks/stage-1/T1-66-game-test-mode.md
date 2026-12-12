@@ -1,6 +1,6 @@
 # T1-66. Test mode: an automatic flight benchmark in the real game
 
-- **Status:** in-progress
+- **Status:** needs-owner (check on the laptop: the menu entry and the launcher's Benchmark button once each)
 - **Depends on:** T1-65 (reports are pushed by the launcher); builds on the T1-15 / T1-25 bench route (`client --bench-route`)
 - **Owner:** agent (cloud); the runs on the laptop are the owner's checks
 
@@ -61,5 +61,6 @@ Many `needs-owner` rows only wait for such numbers and pictures: T1-28, T1-36, T
 
 - **Part 1 (2026-12-11, done):** scenarios and their files, the routes, speed, settings, recording, chart, screenshots, the report folder, `client --test-scenario`, docs, tests. Report: `task-reports/t1-66-game-test-mode.md`.
 - **Part 2a (2026-12-11, done):** Esc ends a run and keeps what was recorded; `frames.csv` carries loaded columns and far tiles per frame; the launcher's scenario list and "Benchmark" button run the installed game on a scenario and file its folder (screenshots as bytes) as a `bench` report on `test-reports`.
-- **Part 2b (next):** the main-menu "Test mode" entry (scenario, speed, duration), GPU timestamps per frame, a screenshot test under software Vulkan in CI.
+- **Part 2b (2026-12-12, done):** the main-menu "Test mode" entry (scenario, speed, duration; the run's settings for the run only, back to the menu after), whole-frame GPU time per frame (`gpu_ms` in `frames.csv`, GPU p50 / p95 / longest in the report), a screenshot test through the game's readback and PNG writer under software Vulkan in CI.
+- **Owner check:** start "Test mode" from the main menu once and press the launcher's "Benchmark" once on the laptop; the first `test-reports` run gives the laptop numbers several `needs-owner` rows wait for.
 - ~~Part 2 (was):~~ the launcher's "Benchmark" button (binary files in reports), the main-menu "Test mode" entry, Esc keeps a partial run, GPU timestamps and loaded-column / far-tile counts per frame, a screenshot test under software Vulkan in CI.

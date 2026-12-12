@@ -1453,12 +1453,17 @@ impl App {
             .map(|(p, _)| p.clone());
         let readback = shot
             .as_ref()
-            .map(|_| copy_frame(gpu, &mut encoder, &frame.texture));
+            .map(|_| copy_frame(gpu.frame_target(), &mut encoder, &frame.texture));
         let bench_shot = self
             .bench
             .as_mut()
             .and_then(crate::bench::Bench::take_shot)
-            .map(|p| (p, copy_frame(gpu, &mut encoder, &frame.texture)));
+            .map(|p| {
+                (
+                    p,
+                    copy_frame(gpu.frame_target(), &mut encoder, &frame.texture),
+                )
+            });
         self.cost.encode = encode_start.elapsed();
         let submit_start = Instant::now();
         gpu.queue
@@ -1471,11 +1476,11 @@ impl App {
             t.after_submit();
         }
         if let (Some(path), Some(buf)) = (shot, readback) {
-            save_frame(gpu, &buf, &path);
+            save_frame(gpu.frame_target(), &buf, &path);
             event_loop.exit();
         }
         if let Some((path, buf)) = bench_shot {
-            save_frame(gpu, &buf, &path);
+            save_frame(gpu.frame_target(), &buf, &path);
         }
         let present_start = Instant::now();
         window.pre_present_notify();
@@ -1939,8 +1944,31 @@ fn inventory_click(g: &mut Game, click: menu::InventoryClick, catalog: &[world::
 }
 
 /// Copies the frame for a screenshot (the surface allows `COPY_SRC`).
-fn copy_frame(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tex: &wgpu::Texture) -> wgpu::Buffer {
-    let (w, h) = (gpu.config.width, gpu.config.height);
+/// What the screenshot readback needs of the GPU: the device, and the
+/// frame's format and size.
+#[derive(Clone, Copy)]
+struct FrameTarget<'a> {
+    device: &'a wgpu::Device,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+}
+
+impl Gpu {
+    fn frame_target(&self) -> FrameTarget<'_> {
+        FrameTarget {
+            device: &self.device,
+            format: self.config.format,
+            size: (self.config.width, self.config.height),
+        }
+    }
+}
+
+fn copy_frame(
+    gpu: FrameTarget<'_>,
+    encoder: &mut wgpu::CommandEncoder,
+    tex: &wgpu::Texture,
+) -> wgpu::Buffer {
+    let (w, h) = gpu.size;
     let row = (w * 4).div_ceil(256) * 256;
     let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("screenshot"),
@@ -1968,8 +1996,8 @@ fn copy_frame(gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tex: &wgpu::Texture
 }
 
 /// Writes a copied frame as a 24-bit BMP.
-fn save_frame(gpu: &Gpu, buf: &wgpu::Buffer, path: &std::path::Path) {
-    let (w, h) = (gpu.config.width, gpu.config.height);
+fn save_frame(gpu: FrameTarget<'_>, buf: &wgpu::Buffer, path: &std::path::Path) {
+    let (w, h) = gpu.size;
     let row = (w * 4).div_ceil(256) * 256;
     buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     let _ = gpu.device.poll(wgpu::PollType::Wait {
@@ -1981,7 +2009,7 @@ fn save_frame(gpu: &Gpu, buf: &wgpu::Buffer, path: &std::path::Path) {
         return;
     };
     let bgra = matches!(
-        gpu.config.format,
+        gpu.format,
         wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
     );
     if path
@@ -2337,8 +2365,96 @@ fn stage_times_line(times: &[render::graph::timing::StageTime]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ease_zoom, present_mode, vsync_cap, zoom_lod, zoomed_fov};
+    use super::{
+        FrameTarget, copy_frame, ease_zoom, present_mode, save_frame, vsync_cap, zoom_lod,
+        zoomed_fov,
+    };
     use wgpu::PresentMode;
+
+    /// A test-mode screenshot through the game's own readback and PNG
+    /// writer (T1-66), on whatever adapter there is: software Vulkan in CI
+    /// (`REQUIRE_GPU` makes a missing adapter a failure). The width is odd so
+    /// the rows are padded, and the frame is BGRA like most swap chains.
+    #[test]
+    fn a_screenshot_is_read_back_and_written_as_png() {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let adapter = match pollster::block_on(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+        ) {
+            Ok(a) => a,
+            Err(_) if std::env::var_os("REQUIRE_GPU").is_some() => {
+                panic!("REQUIRE_GPU is set but no GPU adapter was found")
+            }
+            Err(_) => {
+                eprintln!("skipped: no GPU adapter");
+                return;
+            }
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("device");
+        let (w, h) = (67u32, 5u32);
+        let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+        let size = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("frame"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        // Memory order B, G, R, A: blue = x, green = y, red = 7.
+        let mut texels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                texels.extend_from_slice(&[x as u8, y as u8, 7, 255]);
+            }
+        }
+        queue.write_texture(
+            tex.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            size,
+        );
+        let target = FrameTarget {
+            device: &device,
+            format,
+            size: (w, h),
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let buf = copy_frame(target, &mut encoder, &tex);
+        queue.submit([encoder.finish()]);
+        let path = std::env::temp_dir().join(format!("client-shot-{}.png", std::process::id()));
+        save_frame(target, &buf, &path);
+
+        let file = std::fs::File::open(&path).expect("the screenshot was written");
+        let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+            .read_info()
+            .expect("a PNG");
+        assert_eq!((reader.info().width, reader.info().height), (w, h));
+        let mut rgb = vec![0; reader.output_buffer_size().expect("size")];
+        let info = reader.next_frame(&mut rgb).expect("pixels");
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 3) as usize;
+                assert_eq!(rgb[i..i + 3], [7, y as u8, x as u8], "pixel ({x}, {y})");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn the_zoom_narrows_the_view_eases_and_refines_the_lod() {
