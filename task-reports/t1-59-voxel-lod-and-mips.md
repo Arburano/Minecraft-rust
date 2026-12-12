@@ -88,3 +88,33 @@
 - Pyramid build cost above target (follow-up in the task file: square batches, packing without `Section::from_blocks` per ancestor).
 - The world thread clones a column's sections for each arrived or edited column to feed the service (a palette copy; not measured separately yet).
 - Remaining part 2 steps (protocol 12, background generation and `lod_voxels/`, client meshing and drawing, frame time at far view 256, laptop look check) are listed in the task file under "Part 2 progress".
+
+## Part 2, step 4b follow-up: other dimensions (2026-12-12, in progress)
+
+Written from a desktop session at the owner's request (not the hourly one); it took the queue row over at 14:50 UTC, after the last session's 05:39.
+
+### What was done
+
+- **The other dimensions generate ahead too, but only around the players in them** (`World::set_voxel_lod_ahead_around_players`, called by `lib.rs` for every dimension but the overworld; the overworld keeps its rings around the spawn).
+  - Nobody appears at another dimension's spawn: a traveling player arrives where they were or above the same x and z.
+  - Rings around it would be a second generated area the size of the overworld's (ADR-0023 decision 6: about 116,000 columns at 16 · view distance) that nobody sees.
+  - Every world's job pool runs all its workers at the same OS priority; the job priority only orders the queues inside one pool. An empty dimension generating rings would therefore compete with play in the other worlds.
+- **Tests** (`crates/server/tests/voxel_lod_ahead.rs`):
+  - a node of two worlds: with nobody in the server, the overworld's spawn footprint is served and the other dimension's is not; a player far from that dimension's spawn gets rings around them, and the spawn still has none;
+  - `Server::start` with a build of two dimensions (`other`, generated like the overworld): the empty dimension saves exactly the four section groups of the columns kept live around its spawn, and the overworld more than twice as many;
+  - the second test was checked against a broken wiring (`set_voxel_lod_ahead` for the other dimensions): it fails with 10 saved groups instead of 4.
+- **Docs:** `lod.md` ("On the server"), `ServerConfig::voxel_lod_ahead`, the task file.
+
+### Numbers
+
+No performance number is involved (which worlds generate, not how fast). Test times only, so that the next session knows what to expect: the owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads, 13.9 GiB RAM, Windows; a physical machine), **debug** test build, one run each: the two new tests 29.8 s together, the two `join` voxel LOD tests 4.6 s, the `server` unit tests 30 passed in 0.14 s. Not run in release for this step: CI runs the same tests.
+
+### What went wrong
+
+- The `Server::start` test first waited 120 s in the folder of the wrong dimension: a build's dimensions are sorted by id, so `other` has index 0 and `overworld` index 1. The test now takes both from `Server::dimensions()`.
+- That test passed too narrowly at first: with the broken wiring it saw only one group more than allowed. It now waits for twice the spawn's groups in the overworld before it looks at the other dimension.
+- `git pull --rebase` before the first push stopped on a conflict: it replayed the commits that `main` had over `autopilot` (PR #61) without their merge commit. The rebase was aborted and the push done as the fast-forward it was. Later pushes: `git fetch origin autopilot`, then push, because `pull --rebase` refuses while the working tree holds uncommitted work.
+
+### Issues encountered
+
+- None for this step. The local clone this session works in had stayed 179 commits behind with an unpushed commit and staged copies of work that was already upstream; it was synced to `origin/main` (the staged copies kept in the local branch `backup/staged-before-sync-2026-12-12`, the unpushed commit `af86633` left on the local `main`).

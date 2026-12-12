@@ -97,9 +97,10 @@ pub struct ServerConfig {
     pub subsystems: capabilities::SubsystemRegistry,
     /// Game mode of new players and whether players may switch (T1-58).
     pub game_modes: game::GameModeRules,
-    /// Radius in columns around the spawn generated ahead for the voxel
-    /// LOD rings (T1-59, ADR-0023 decision 6); 0 is off. Off by default
-    /// until the client draws voxel sections (T1-59 step 5).
+    /// Radius in columns generated ahead for the voxel LOD rings (T1-59,
+    /// ADR-0023 decision 6): around the spawn and each player in the
+    /// overworld, around each player in the other dimensions; 0 is off.
+    /// Off by default until the client draws voxel sections (T1-59 step 5).
     pub voxel_lod_ahead: i32,
     /// Bytes of voxel LOD section messages kept in memory; above it the
     /// least recently requested saved sections are dropped and read back
@@ -544,6 +545,10 @@ impl Server {
         world.set_voxel_lod_ahead(config.voxel_lod_ahead);
         for w in &mut others {
             w.set_voxel_lod(Arc::clone(&voxel_lod));
+            // Rings only around the players of that dimension: nobody
+            // appears at its spawn, and an empty dimension must not take
+            // CPU from play in the other worlds.
+            w.set_voxel_lod_ahead_around_players(config.voxel_lod_ahead);
         }
         world.set_lod(Arc::clone(&lod_service));
         world.set_game_modes(config.game_modes);
