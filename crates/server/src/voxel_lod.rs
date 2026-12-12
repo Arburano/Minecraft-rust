@@ -438,6 +438,18 @@ impl VoxelLodService {
         v.into_iter().filter(|k| seen.insert(*k)).collect()
     }
 
+    /// Whether sections of the level-4 footprint `(fx, fz)` (16 × 16
+    /// columns) of `dimension` are saved on disk. After a restart the
+    /// pyramid is empty: an edit there reaches the voxel LOD only once
+    /// every column under it has arrived again, so the world reloads them.
+    #[must_use]
+    pub fn saved(&self, dimension: u8, (fx, fz): (i32, i32)) -> bool {
+        lock(&self.shared)
+            .on_disk
+            .iter()
+            .any(|&(d, (x, _, z))| (d, x, z) == (dimension, fx, fz))
+    }
+
     /// Served sections in memory and their message bytes.
     #[must_use]
     pub fn stats(&self) -> (usize, usize) {
@@ -1057,6 +1069,9 @@ mod tests {
         assert_eq!(again.section((0, 4, (1, 0, 0))), None);
         assert!(again.take_changed(0).contains(&(4, (1, 0, 0))));
         assert!(!dir.join("lod_voxels/dim0/1.0.0.vox").exists());
+        assert!(again.saved(0, (0, 0)));
+        assert!(!again.saved(0, (1, 0)), "its only group was removed");
+        assert!(!again.saved(1, (0, 0)), "another dimension");
         assert!(dir.join("lod_voxels/dim0/0.0.0.vox").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

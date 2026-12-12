@@ -85,6 +85,9 @@ struct Ahead {
     pending: HashSet<ColumnPos>,
     /// Arrived at least once (play or ahead): not asked for again.
     seen: HashSet<ColumnPos>,
+    /// Level-4 footprints whose columns were queued again after an edit
+    /// (saved voxel LOD sections, columns not all arrived since start).
+    refilled: HashSet<(i32, i32)>,
 }
 
 fn spawn_column() -> ColumnPos {
@@ -509,6 +512,31 @@ impl World {
                 .into_iter()
                 .flat_map(|f| crate::voxel_lod::footprint_columns(f, center))
                 .collect();
+        }
+    }
+
+    /// After a restart the voxel LOD pyramid is empty, so an edit in a
+    /// footprint with saved sections would not reach them until every
+    /// column under it arrives again (T1-59 step 4c): queue those columns
+    /// first among the ahead columns (storage, background priority).
+    fn refill_voxel_lod(&mut self, edited: impl Iterator<Item = ColumnPos>) {
+        let Some(v) = &self.voxel_lod else {
+            return;
+        };
+        let f = |c: i32| c.div_euclid(crate::voxel_lod::FOOTPRINT_COLUMNS);
+        for c in edited {
+            let fp = (f(c.x), f(c.z));
+            if self.ahead.refilled.contains(&fp) || !v.saved(self.dimension.0, fp) {
+                continue;
+            }
+            self.ahead.refilled.insert(fp);
+            let missing: Vec<ColumnPos> = crate::voxel_lod::footprint_columns(fp, c)
+                .into_iter()
+                .filter(|p| !self.ahead.seen.contains(p))
+                .collect();
+            for p in missing.into_iter().rev() {
+                self.ahead.queue.push_front(p);
+            }
         }
     }
 
@@ -1470,6 +1498,7 @@ impl World {
             needs.append(&mut r.out.needs);
             self.held += r.out.held;
         }
+        self.refill_voxel_lod(edited.keys().copied());
         for (&c, &rid) in &edited {
             if let Some(r) = self.regions.iter().find(|r| r.id == rid)
                 && let Some(col) = r.map.column(c)

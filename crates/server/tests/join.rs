@@ -500,7 +500,7 @@ fn voxel_lod_rings_are_generated_ahead() {
     config.voxel_lod_ahead = 20;
     let server = Server::start(config).expect("server starts");
     let rt = runtime();
-    let result: anyhow::Result<()> = rt.block_on(async {
+    let result: anyhow::Result<protocol::LodSectionKey> = rt.block_on(async {
         let j = join(server.local_addr(), "ahead").await?;
         let streams = j.conn.clone();
         tokio::spawn(async move {
@@ -515,13 +515,66 @@ fn voxel_lod_rings_are_generated_ahead() {
             let e =
                 tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await??;
             if let Some(ServerEvent::LodSectionsChanged { sections, .. }) = e
-                && sections.iter().any(|k| k.level == 4)
+                && let Some(k) = sections.iter().find(|k| k.level == 4)
             {
-                return Ok(());
+                return Ok(*k);
             }
         }
     });
+    let key = result.expect("a level-4 section generated ahead");
+    // Step 4c: the section is saved and served again after a restart,
+    // before any column under it arrives (no generation ahead now).
+    server.shutdown();
+    let saved = std::fs::read_dir(dir.join("lod_voxels").join("dim0"))
+        .map(Iterator::count)
+        .unwrap_or(0);
+    assert!(saved > 0, "lod_voxels/dim0 holds the groups");
+    let data = world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build");
+    let mut config = ServerConfig::new(
+        "127.0.0.1:0".parse().expect("addr"),
+        AdmissionPolicy {
+            allow_offline: true,
+        },
+        dir.clone(),
+        data,
+    );
+    config.view_distance = 2;
+    config.threads = 2;
+    let server = Server::start(config).expect("server restarts");
+    let served: anyhow::Result<()> = rt.block_on(async {
+        let j = join(server.local_addr(), "after").await?;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let streams = j.conn.clone();
+        tokio::spawn(async move {
+            while let Ok(mut s) = streams.accept_uni().await {
+                let Ok(bytes) = s.read_to_end(ChunkStream::MAX_LEN).await else {
+                    continue;
+                };
+                if let Ok(ChunkStream::LodSection(p)) = ChunkStream::decode(&bytes)
+                    && tx.send(p).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let (mut send, _recv) = j.conn.open_bi().await?;
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: vec![key],
+            },
+        )
+        .await?;
+        let p = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("streams ended"))?;
+        assert_eq!(p.key, key);
+        let (raw, _) = p.decode()?;
+        world::Section::decode(&raw)?;
+        Ok(())
+    });
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
-    result.expect("a level-4 section generated ahead");
+    served.expect("the saved section served after a restart");
 }
