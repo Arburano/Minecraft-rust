@@ -536,11 +536,24 @@ impl World {
     /// Players get rings of their own as they reach new footprints
     /// (nearest the newest centre first).
     pub fn set_voxel_lod_ahead(&mut self, radius: i32) {
+        self.set_voxel_lod_ahead_around_players(radius);
+        self.centre_ahead(spawn_column());
+    }
+
+    /// [`World::set_voxel_lod_ahead`] without the rings around the spawn:
+    /// only the players in this world get rings, so an empty dimension
+    /// generates nothing. For the dimensions players reach by travel or by
+    /// returning: they arrive where they were or above the same x and z,
+    /// never at the spawn. Rings around every spawn would be a second
+    /// generated area the size of the overworld's (ADR-0023 decision 6:
+    /// about 116,000 columns at 16 · view distance) that nobody sees, on a
+    /// job pool whose threads have the same OS priority as play in the
+    /// other worlds.
+    pub fn set_voxel_lod_ahead_around_players(&mut self, radius: i32) {
         self.ahead = Ahead {
             radius: radius.max(0),
             ..Ahead::default()
         };
-        self.centre_ahead(spawn_column());
     }
 
     /// Puts the rings around `center` in front of the footprints still to

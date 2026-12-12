@@ -377,15 +377,19 @@ async fn read_client_events(
                                 sections
                                     .into_iter()
                                     .filter_map(|k| {
-                                        vl.section((dimension, k.level, (k.x, k.y, k.z)))
+                                        let key = (dimension, k.level, (k.x, k.y, k.z));
+                                        // Complete and all air: answered
+                                        // empty. Columns not all in: not yet.
+                                        vl.section(key).or_else(|| vl.empty(key))
                                     })
                                     .collect::<Vec<_>>()
                             })
                             .await
                             .unwrap_or_default();
-                            // Sections not held yet get no answer (a later
-                            // `LodSectionsChanged` names them); over the
-                            // cap the rest are dropped and asked again.
+                            // Sections whose columns are not all in yet get
+                            // no answer (a later `LodSectionsChanged` names
+                            // them, or the client asks again); over the cap
+                            // the rest are dropped and asked again.
                             for bytes in found {
                                 if in_flight.load(Ordering::Relaxed) >= crate::lod::MAX_IN_FLIGHT {
                                     break;

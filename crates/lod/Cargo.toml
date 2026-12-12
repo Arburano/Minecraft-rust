@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 world = { path = "../world" }
+# The terrain's cubic greedy mesher, for voxel LOD sections (T1-59).
+mesh = { path = "../mesh" }
 bytemuck = { workspace = true }
 
 [dev-dependencies]
@@ -20,6 +22,11 @@ criterion = { workspace = true }
 
 [[bench]]
 name = "voxel_mip"
+harness = false
+
+# The enclosed air of section columns (ADR-0024).
+[[bench]]
+name = "enclosed_air"
 harness = false
 
 [lints]

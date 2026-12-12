@@ -403,7 +403,8 @@ fn a_world_keeps_its_generator() {
 
 /// T1-59 step 3b: the server announces complete voxel LOD sections with
 /// `LodSectionsChanged`, and a `LodSectionRequest` for them comes back as
-/// `ChunkStream::LodSection` streams that decode to palette sections.
+/// `ChunkStream::LodSection` streams that decode to palette sections. Step
+/// 5b: a complete all-air section is answered with an empty one.
 #[test]
 fn voxel_lod_sections_are_announced_and_served() {
     let (server, dir) = start("voxel-lod", 4);
@@ -472,6 +473,34 @@ fn voxel_lod_sections_are_announced_and_served() {
             assert!(!section.all_air() || !emitters.is_empty());
             got += 1;
         }
+        // Step 5b: a complete section column answers a section that is all
+        // air with an empty one (a client tells air from "not generated
+        // yet"): the top of the world over a served level-1 section.
+        let Some(base) = announced.iter().find(|k| k.level == 1).copied() else {
+            anyhow::bail!("no level-1 section announced");
+        };
+        let sky = protocol::LodSectionKey {
+            y: (world::DEFAULT_WORLD_HEIGHT / 16 - 1) >> 1,
+            ..base
+        };
+        // The server reads every request of a client from its one events
+        // stream, like the game's client.
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: vec![sky],
+            },
+        )
+        .await?;
+        let Some(p) = tokio::time::timeout(left(), rx.recv()).await? else {
+            anyhow::bail!("streams ended");
+        };
+        assert_eq!(p.key, sky);
+        let (raw, emitters) = p.decode()?;
+        let (section, used) = world::Section::decode(&raw)?;
+        assert_eq!(used, raw.len());
+        assert!(section.all_air() && emitters.is_empty());
         Ok(())
     });
     drop(server);

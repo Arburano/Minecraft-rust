@@ -88,3 +88,154 @@
 - Pyramid build cost above target (follow-up in the task file: square batches, packing without `Section::from_blocks` per ancestor).
 - The world thread clones a column's sections for each arrived or edited column to feed the service (a palette copy; not measured separately yet).
 - Remaining part 2 steps (protocol 12, background generation and `lod_voxels/`, client meshing and drawing, frame time at far view 256, laptop look check) are listed in the task file under "Part 2 progress".
+
+## Part 2, step 4b follow-up: other dimensions (2026-12-12, in progress)
+
+Written from a desktop session at the owner's request (not the hourly one); it took the queue row over at 14:50 UTC, after the last session's 05:39.
+
+### What was done
+
+- **The other dimensions generate ahead too, but only around the players in them** (`World::set_voxel_lod_ahead_around_players`, called by `lib.rs` for every dimension but the overworld; the overworld keeps its rings around the spawn).
+  - Nobody appears at another dimension's spawn: a traveling player arrives where they were or above the same x and z.
+  - Rings around it would be a second generated area the size of the overworld's (ADR-0023 decision 6: about 116,000 columns at 16 · view distance) that nobody sees.
+  - Every world's job pool runs all its workers at the same OS priority; the job priority only orders the queues inside one pool. An empty dimension generating rings would therefore compete with play in the other worlds.
+- **Tests** (`crates/server/tests/voxel_lod_ahead.rs`):
+  - a node of two worlds: with nobody in the server, the overworld's spawn footprint is served and the other dimension's is not; a player far from that dimension's spawn gets rings around them, and the spawn still has none;
+  - `Server::start` with a build of two dimensions (`other`, generated like the overworld): the empty dimension saves exactly the four section groups of the columns kept live around its spawn, and the overworld more than twice as many;
+  - the second test was checked against a broken wiring (`set_voxel_lod_ahead` for the other dimensions): it fails with 10 saved groups instead of 4.
+- **Docs:** `lod.md` ("On the server"), `ServerConfig::voxel_lod_ahead`, the task file.
+
+### Numbers
+
+No performance number is involved (which worlds generate, not how fast). Test times only, so that the next session knows what to expect: the owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads, 13.9 GiB RAM, Windows; a physical machine), **debug** test build, one run each: the two new tests 29.8 s together, the two `join` voxel LOD tests 4.6 s, the `server` unit tests 30 passed in 0.14 s. Not run in release for this step: CI runs the same tests.
+
+### What went wrong
+
+- The `Server::start` test first waited 120 s in the folder of the wrong dimension: a build's dimensions are sorted by id, so `other` has index 0 and `overworld` index 1. The test now takes both from `Server::dimensions()`.
+- That test passed too narrowly at first: with the broken wiring it saw only one group more than allowed. It now waits for twice the spawn's groups in the overworld before it looks at the other dimension.
+- `git pull --rebase` before the first push stopped on a conflict: it replayed the commits that `main` had over `autopilot` (PR #61) without their merge commit. The rebase was aborted and the push done as the fast-forward it was. Later pushes: `git fetch origin autopilot`, then push, because `pull --rebase` refuses while the working tree holds uncommitted work.
+
+### Issues encountered
+
+- None for this step. The local clone this session works in had stayed 179 commits behind with an unpushed commit and staged copies of work that was already upstream; it was synced to `origin/main` (the staged copies kept in the local branch `backup/staged-before-sync-2026-12-12`, the unpushed commit `af86633` left on the local `main`).
+
+## Part 2, step 5a: the section mesh (2026-12-12, in progress)
+
+### What was done
+
+- **`mesh::section`** (new module): `SectionInput` gathers one 16³ section and the slice of its six face neighbors that touches it into an 18³ buffer (the mesh chunks' ZXY order and masks); `SectionMesher` runs the same binary greedy mesher at size 16 (`Mesher<16>`). A LOD mesh stays per section, the unit of the protocol and of the client's cache. 4 tests: a lone cube (quads on their face planes, in section-local coordinates), opaque and see-through neighbors, each neighbor's own slice (a hole in front of the cube, and one cell deeper), air.
+- **`lod::sections`** (new): `SectionKey` (level and position, the 256 × 256-block square it lies in), `LodSection`, `SectionMesh`: the quads as `LodVertex` triangles for the far pass, a state's top color on `Up` and its side color elsewhere, shaded as tiles are (× 0.5 under, × 0.8 ±x, × 0.65 ±z). 4 tests.
+- `lod` depends on `mesh` from now on: a new edge, downwards; `overview.md` and `meshing-and-rendering.md` say so.
+- **Example `lod::voxel_lod_mesh`**: meshes every complete section of every level of 4,096 generated columns, with three ways to treat air nobody sees (`caves`, `sky`, `solid`), and prints vertices per section, per 1,000 columns and for the voxel rings of far view 256.
+
+### Numbers
+
+The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads, Windows), release, `cargo run --release -p lod --example voxel_lod_mesh -- 64 <build> <mode>`, 4,096 columns, seed 7, one run each; only sections whose neighbors all lie in the area are counted.
+
+| | `classic` | `classic_plus` |
+| --- | --- | --- |
+| One section meshed, p50 / p99 over levels 1–4 | 0.005–0.029 / ≤ 0.078 ms | 0.005–0.029 / ≤ 0.113 ms |
+| Vertices per 1,000 columns at level 1, sections as the mip rule gives them | 2.19 M | 2.44 M |
+| The same at levels 2 / 3 / 4 | 0.48 M / 0.07 M / 0.005 M | 0.47 M / 0.07 M / 0.004 M |
+| **Voxel rings of far view 256 (12 chunks of full data), as the mip rule gives them** | **11.00 M vertices (168 MiB)** | **11.15 M (170 MiB)** |
+| With the air of a section column not connected to the sky within that column filled | **2.84 M (43 MiB)** | **1.97 M (30 MiB)** |
+| With everything under the surface filled instead | 1.46 M (22 MiB) | 1.01 M (15 MiB) |
+
+The height tiles of the same view hold ≈ 2.5 M vertices (`lod.md`). The first estimate of the mesh size (`lod.md`, "Budget": ≈ 4 MB up to 64 chunks) was more than an order of magnitude low as the mip rule gives the sections (≈ 8.9 M vertices, 135 MiB); with enclosed air filled the rings up to 64 chunks are ≈ 1.8 M vertices (28 MiB) in `classic`.
+
+### What went wrong
+
+- The first ring estimate printed 39 M vertices: the example took a full-data distance of 24 chunks and shifted the levels by one. It follows the tile rule now (12 chunks; level 1 covers the middle too).
+- The first measurement sat in `voxel_lod_size` and would have changed its numbers; it moved into its own example, and `voxel_lod_size` is as it was.
+- A section that is opaque on every side skipped the mesher even with no neighbor at all, so it drew no faces. Its test caught it: the skip now needs all six neighbors opaque.
+
+### Issues encountered
+
+- **A decision for the owner** (task file and `lod.md`): 87–91 % of the vertices are the walls of caves nobody can see from outside. Sections will be drawn with that air filled. Whether the server sends them filled, or each client fills them, is not settled: written as ADR-0024 (Proposed) for the owner; no client step that depends on it was started. **Decided the same day (see the next section).**
+- Light (ADR-0023 decision 3) is not in the mesh: the triangles carry a color only.
+
+## Part 2, ADR-0024: enclosed air is filled by the server (2026-12-12, in progress)
+
+### What was done
+
+- **Owner decision (2026-12-12, in chat): "variant A", the server fills.** ADR-0024 is Accepted; its decision, consequences and alternatives say what was chosen (the client-fills variant moved to the alternatives).
+- **`lod::enclosed::EnclosedAir`:** which voxels of a section column are air that no path of air leads to the column's top layer from. A flood fill from the top layer, six ways, one voxel layer at a time: a row of 16 cells is a bitmask, a run of air that holds an open cell is taken whole, and a layer's newly open cells seed the layers under and over it. `scan` names the sections that hold such air, `fill` writes it into a section.
+- **The server:** `VoxelLodService::publish` groups the sections to encode by section column. For a column it scans, remembers which sections are served filled (per column, a bit per y), and encodes each section whose content or fill changed: changed ones, those filled before, those filled now. The fill state is the opaque state of the column's lowest section that holds one. The pyramid keeps the air; what is saved on disk is the filled message.
+- **Tests:** in `lod`: air under a roof, air under an overhang reached from the side, a pocket over a tunnel (reached only by going up again), and equality with the obvious queue on random columns (8 air densities × 30 rounds × 1–3 sections, every cell compared). In `server`: a closed layer of air is served filled while the pyramid built the same way keeps the air; a way up through the roof in one of four columns serves it as air and is announced; closing it fills it again. The example `voxel_lod_mesh` now measures with the shipped rule instead of its own flood fill.
+- **Docs:** ADR-0024, `docs/adr/README.md`, `lod.md`, `performance-budgets.md`, the task file. New `lod` bench `enclosed_air`.
+
+### Numbers
+
+The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads, Windows), release.
+
+- `cargo run --release -p lod --example voxel_lod_mesh -- 64 <build> sky`, 4,096 columns, seed 7, one run each. The vertices are those of the earlier measurement (the shipped rule gives the same result as the flood fill it replaces): level 1 1,491,384 vertices in `classic`.
+
+| Per section column | `classic` | `classic_plus` |
+| --- | --- | --- |
+| Finding the air, level 1 / 2 / 3 / 4 | 51 / 31 / 18 / 10 µs | 56 / 31 / 17 / 10 µs |
+| Filling it, level 1 / 2 / 3 / 4 | 33 / 16 / 6 / 1 µs | 40 / 17 / 5 / 2 µs |
+
+  An edit touches four section columns, one per level: 0.13 ms to find the air on the voxel LOD thread, 0.06 ms to fill it, before the encoding (ADR-0024 estimated 0.2 ms). When the rings are generated, every column is scanned once: about 2.8 s for the 116,000 columns of far view 256 at 16 · view distance, next to the pyramid's 16 s.
+
+- `lod` bench `enclosed_air` (criterion, 100 samples, 1 run), classic seed 7, 16 × 16 columns, one iteration over every section column of the area (64 at level 1, 16, 4, 1). Per column, finding the air:
+
+| Level | Time per iteration | Per column |
+| --- | --- | --- |
+| 1 | 3.70 ms (3.62–3.80) | **58 µs** |
+| 2 | 597 µs (586–609) | **37 µs** |
+| 3 | 97.0 µs (92.0–102.4) | **24 µs** |
+| 4 | 13.4 µs (12.9–14.0) | **13 µs** |
+
+  With the example's filling times: about **0.19 ms per edit** before the encoding.
+
+### What went wrong
+
+- **The first implementation was wrong.** It swept the column from the top layer down once, which is a flood fill only for paths that never go up. Its test against the obvious queue failed on the first random column with a pocket that opens downwards. It is a worklist of layers now, and the pocket-over-a-tunnel case has a test of its own.
+- In the rewrite the row buffer was sized for one row per voxel layer instead of one per `(layer, z)`; four tests failed on the first slice. The size follows the layout now.
+- The obvious queue in the test used `then_some` with an index computed eagerly, which overflowed for a neighbor outside the column; it is `then` now.
+- The criterion bench's closures captured the pyramid by value; they hold a reference now.
+
+### Issues encountered
+
+- **Known limit of the rule (in ADR-0024):** the flood stays inside one section column. A cave mouth at a column's border shows the fill where the cave continues in the next column, and a roof wider than a column (32 blocks at level 1, 256 at level 4) hides the space under it. To be looked for on the screenshot route; a flood across columns is the alternative if it shows.
+- The scan reads every non-air section of the column as blocks (4,096 cells each): about half of the level-1 time. Reading the packed palette directly would halve it; not needed against the budget.
+
+## Part 2, step 5c part 1: squares in `lod` (2026-12-12, in progress)
+
+### What was done
+
+- **`lod::sections`:** `SquareKey` (a 256 × 256-block square and the level its sections are drawn at), `SquareKey::sections` (every section of the square, bottom first), `ring_squares` (which squares the player needs and at what level: a square takes the level whose ring holds its center, as a tile's sample is taken in the middle of its cell; nearest first; the rings grow with the full-data distance up to 12 chunks, `MAX_RING_BASE`, because their cost grows with the square of it), `SectionMesh::mesh_square` (one mesh per square; face neighbors are taken from the square only, so a square's mesh never waits for another's) and `FarKey` (a far mesh is a height tile or a square). `SectionStyle` carries the colors, the opacity and the world's bottom.
+- **Tests:** a square lists its sections (count per level, order); a square is one mesh and its sections take the shared faces away (a lone slab 36 vertices, a 2 × 2 block of slabs 96); the squares take the level of their center, nearest first (529 squares at far view 256 around 12 chunks of full data: 9, 16, 96, 408 per level; the far view cuts; a larger view distance keeps the rings of 12).
+- **Numbers** (estimate, not measured): from the numbers per 1,000 columns of the step-5a measurement, the client's squares hold about **2.45 M vertices (37 MiB)** in `classic` at far view 256, with 10.4 thousand section keys. Measured when the client draws them (steps 5c and 5d).
+
+### What went wrong
+
+- `SquareKey::columns` had `16 >> (level - 1)` instead of `16 >> level`: two columns per side at level 4 instead of one. Its test failed on the count; the code was fixed, not the test.
+- `mesh_square` and `mesh_in_square` had 8 and 11 arguments; clippy's limit is 7. The position is one `[i32; 3]` and the look of the voxels a `SectionStyle` now.
+
+### Issues encountered
+
+- None. Nothing uses the squares yet: the client's `VoxelView` comes next.
+
+## Part 2, step 5b: air against "not generated yet" (2026-12-12, in progress)
+
+### What was done
+
+- **ADR-0024 (Proposed):** enclosed air is filled in voxel LOD sections; the owner decides, and chooses where (the server, recommended; or each client). Its row is in `docs/adr/README.md`; `lod.md`, `performance-budgets.md` and the task file point to it.
+- **The server answers a request for a complete all-air section with an empty section** (`VoxelLodService::empty`). The client could not tell air from "not generated yet": only sections with a block or an emitter were answered. The service now keeps the complete section columns (level, x, z) per dimension, recorded in `publish` when a footprint's last column arrives; an empty section is made on request, not kept (about 38,500 columns against about 530,000 sections at far view 256). `conn.rs` answers `section(key)` or else `empty(key)`.
+- **Docs:** `lod.md` ("Coverage and hand-over"), `networking-protocol.md`, the doc comment of `ClientEvent::LodSectionRequest`.
+- **Tests:** `voxel_lod::a_complete_section_column_answers_its_empty_sections` (complete column: empty answer that decodes to an all-air section with the key asked for; an incomplete column, another level and another dimension: nothing; a served section emptied by an edit: answered empty; `take_changed` names it). The restart test checks that emptiness is not saved and returns with the columns. End to end, `voxel_lod_sections_are_announced_and_served` asks for the top of the world over a served level-1 section and gets an empty section.
+
+### Numbers
+
+No performance number. Test times, so that the next session knows what to expect: the owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, Windows), **debug** test build, one run each: the 8 `voxel_lod` unit tests 0.07 s, the end-to-end test 1.30 s. Not run in release for this step: CI runs the same tests.
+
+### What went wrong
+
+- The unit test's column held one stone block, which the mip rule drops at level 1 (two of eight children make a voxel), so nothing was served and the test failed at its first assertion. The test's column holds two blocks now; the code was right.
+- The end-to-end test sent its second request on a second bi stream. The server reads a client's events from one stream (`read_client_events` accepts the first), so nothing came back and the test ran into its deadline. The second request goes over the first stream, as the game's client does.
+- The end-to-end test was run once with `empty` taken out of the handler: it fails (the deadline), so the test covers the handler, not only the service.
+
+### Issues encountered
+
+- **Completeness is not saved.** After a restart the pyramid is empty and so is the set of complete section columns: saved sections are served, all-air ones are not answered, and a square stays on the height tiles until the columns arrived again (generation ahead around the spawn and each player, a player walking there, or the refill after an edit in a saved footprint). No holes either way, since a client hands a square over only when every section it asked for is answered. A follow-up can save 85 bits of completeness per group file.

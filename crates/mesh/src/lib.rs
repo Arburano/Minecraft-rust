@@ -15,10 +15,14 @@
 //!
 //! Meshing goes through the [`ChunkMesher`] boundary (ADR-0016,
 //! [`mesher`]); [`CubicGreedyMesher`] is the only implementation.
+//!
+//! [`section`] gathers and meshes one 16³ section with its face neighbors,
+//! for the voxel LOD sections of the far view (T1-59).
 
 pub mod batch;
 pub mod mesher;
 pub mod reference;
+pub mod section;
 pub mod visibility;
 
 pub use batch::{PackedBatch, RenderBatch};

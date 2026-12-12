@@ -166,6 +166,13 @@ impl Pyramid {
         out
     }
 
+    /// The highest world section seen, plus one (the world's height in
+    /// sections once its first column arrived); 0 until then.
+    #[must_use]
+    pub fn height_sections(&self) -> i32 {
+        self.max_sy + 1
+    }
+
     /// Non-air sections per level (index `level - 1`).
     #[must_use]
     pub fn sections_per_level(&self) -> [usize; LEVELS] {
