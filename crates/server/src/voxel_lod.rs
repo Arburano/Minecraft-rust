@@ -137,8 +137,8 @@ impl VoxelLodService {
         lock(&self.shared).encoded.get(&key).cloned()
     }
 
-    /// Complete sections of `dimension` that changed since the last call:
-    /// level and position.
+    /// Sections of `dimension` that started being served, changed, or
+    /// stopped being served since the last call: level and position.
     pub fn take_changed(&self, dimension: u8) -> Vec<(u8, SectionKey)> {
         let v = lock(&self.shared)
             .changed
@@ -370,15 +370,18 @@ fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, share
     let mut s = lock(shared);
     for (k, bytes) in out {
         let full = (dimension, k.0, k.1);
-        match bytes {
+        // Announced when served now or before (a section that stays empty
+        // is not news).
+        let announce = match bytes {
             Some(b) => {
                 s.encoded.insert(full, b);
+                true
             }
-            None => {
-                s.encoded.remove(&full);
-            }
+            None => s.encoded.remove(&full).is_some(),
+        };
+        if announce {
+            s.changed.entry(dimension).or_default().push(k);
         }
-        s.changed.entry(dimension).or_default().push(k);
     }
 }
 
