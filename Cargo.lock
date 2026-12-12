@@ -2836,6 +2836,7 @@ dependencies = [
  "bytemuck",
  "criterion",
  "engine-core",
+ "mesh",
  "world",
  "worldgen",
  "zstd 0.14.4",

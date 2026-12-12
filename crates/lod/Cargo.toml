@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 world = { path = "../world" }
+# The terrain's cubic greedy mesher, for voxel LOD sections (T1-59).
+mesh = { path = "../mesh" }
 bytemuck = { workspace = true }
 
 [dev-dependencies]

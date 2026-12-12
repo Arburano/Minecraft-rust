@@ -118,3 +118,38 @@ No performance number is involved (which worlds generate, not how fast). Test ti
 ### Issues encountered
 
 - None for this step. The local clone this session works in had stayed 179 commits behind with an unpushed commit and staged copies of work that was already upstream; it was synced to `origin/main` (the staged copies kept in the local branch `backup/staged-before-sync-2026-12-12`, the unpushed commit `af86633` left on the local `main`).
+
+## Part 2, step 5a: the section mesh (2026-12-12, in progress)
+
+### What was done
+
+- **`mesh::section`** (new module): `SectionInput` gathers one 16³ section and the slice of its six face neighbors that touches it into an 18³ buffer (the mesh chunks' ZXY order and masks); `SectionMesher` runs the same binary greedy mesher at size 16 (`Mesher<16>`). A LOD mesh stays per section, the unit of the protocol and of the client's cache. 4 tests: a lone cube (quads on their face planes, in section-local coordinates), opaque and see-through neighbors, each neighbor's own slice (a hole in front of the cube, and one cell deeper), air.
+- **`lod::sections`** (new): `SectionKey` (level and position, the 256 × 256-block square it lies in), `LodSection`, `SectionMesh`: the quads as `LodVertex` triangles for the far pass, a state's top color on `Up` and its side color elsewhere, shaded as tiles are (× 0.5 under, × 0.8 ±x, × 0.65 ±z). 4 tests.
+- `lod` depends on `mesh` from now on: a new edge, downwards; `overview.md` and `meshing-and-rendering.md` say so.
+- **Example `lod::voxel_lod_mesh`**: meshes every complete section of every level of 4,096 generated columns, with three ways to treat air nobody sees (`caves`, `sky`, `solid`), and prints vertices per section, per 1,000 columns and for the voxel rings of far view 256.
+
+### Numbers
+
+The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads, Windows), release, `cargo run --release -p lod --example voxel_lod_mesh -- 64 <build> <mode>`, 4,096 columns, seed 7, one run each; only sections whose neighbors all lie in the area are counted.
+
+| | `classic` | `classic_plus` |
+| --- | --- | --- |
+| One section meshed, p50 / p99 over levels 1–4 | 0.005–0.029 / ≤ 0.078 ms | 0.005–0.029 / ≤ 0.113 ms |
+| Vertices per 1,000 columns at level 1, sections as the mip rule gives them | 2.19 M | 2.44 M |
+| The same at levels 2 / 3 / 4 | 0.48 M / 0.07 M / 0.005 M | 0.47 M / 0.07 M / 0.004 M |
+| **Voxel rings of far view 256 (12 chunks of full data), as the mip rule gives them** | **11.00 M vertices (168 MiB)** | **11.15 M (170 MiB)** |
+| With the air of a section column not connected to the sky within that column filled | **2.84 M (43 MiB)** | **1.97 M (30 MiB)** |
+| With everything under the surface filled instead | 1.46 M (22 MiB) | 1.01 M (15 MiB) |
+
+The height tiles of the same view hold ≈ 2.5 M vertices (`lod.md`). The first estimate of the mesh size (`lod.md`, "Budget": ≈ 4 MB up to 64 chunks) was more than an order of magnitude low as the mip rule gives the sections (≈ 8.9 M vertices, 135 MiB); with enclosed air filled the rings up to 64 chunks are ≈ 1.8 M vertices (28 MiB) in `classic`.
+
+### What went wrong
+
+- The first ring estimate printed 39 M vertices: the example took a full-data distance of 24 chunks and shifted the levels by one. It follows the tile rule now (12 chunks; level 1 covers the middle too).
+- The first measurement sat in `voxel_lod_size` and would have changed its numbers; it moved into its own example, and `voxel_lod_size` is as it was.
+- A section that is opaque on every side skipped the mesher even with no neighbor at all, so it drew no faces. Its test caught it: the skip now needs all six neighbors opaque.
+
+### Issues encountered
+
+- **A decision for the owner** (task file and `lod.md`): 87–91 % of the vertices are the walls of caves nobody can see from outside. Sections will be drawn with that air filled. Whether the server sends them filled, or each client fills them, is not settled; no client step that depends on it was started.
+- Light (ADR-0023 decision 3) is not in the mesh: the triangles carry a color only.

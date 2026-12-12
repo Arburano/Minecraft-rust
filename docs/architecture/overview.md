@@ -34,10 +34,10 @@ The engine is a "voxel OS": the core (world, rendering, networking, scheduling, 
 | --- | --- | --- | --- |
 | `engine-core` | lib | — | `Tick`, `TickPhase`, `Budget`, prioritized task scheduler, profiler zones |
 | `world` | lib | engine-core | coordinates, `BlockStateId`, palette sections, columns, registries, ID table |
-| `mesh` | lib | world | gather, masks, `fast_mesh` for 32³, 64³ render batch assembly |
+| `mesh` | lib | world | gather, masks, `fast_mesh` for 32³, 64³ render batch assembly; one 16³ section for voxel LOD (`mesh::section`) |
 | `light` | lib | world | incremental add/remove BFS lighting on section snapshots |
 | `worldgen` | lib | world | generation pipeline, height and biome map |
-| `lod` | lib | world | LOD sections, dirty nodes, disk cache |
+| `lod` | lib | world, mesh | far LOD: height tiles, the voxel levels' mip rule and pyramid, their meshes for the far pass (voxel sections through `mesh`, T1-59) |
 | `render` | lib | mesh | wgpu: capability probe, vertex pulling, culling, texture arrays, render graph |
 | `protocol` | lib | world | versioned client↔server↔gateway messages |
 | `netcode` | lib | protocol, sim | what both ends of a connection compute the same way: intents ↔ physics input, state hash, corrections, entity deltas (T2-11) |

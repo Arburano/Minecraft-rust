@@ -234,7 +234,8 @@ pub struct LodVertex {
     pub color: u32,
 }
 
-fn shade(color: u32, f: f32) -> u32 {
+/// Scales a color's red, green and blue by `f`.
+pub(crate) fn shade(color: u32, f: f32) -> u32 {
     let c = |shift: u32| (((color >> shift) & 0xff) as f32 * f) as u32;
     c(0) | c(8) << 8 | c(16) << 16 | (color & 0xff00_0000)
 }
