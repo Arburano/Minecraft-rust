@@ -269,3 +269,27 @@ No performance number. Test times, so that the next session knows what to expect
 ### Issues encountered
 
 - **Completeness is not saved.** After a restart the pyramid is empty and so is the set of complete section columns: saved sections are served, all-air ones are not answered, and a square stays on the height tiles until the columns arrived again (generation ahead around the spawn and each player, a player walking there, or the refill after an edit in a saved footprint). No holes either way, since a client hands a square over only when every section it asked for is answered. A follow-up can save 85 bits of completeness per group file.
+
+## Part 2, step 5d, part 1: squares in the far pass (2026-12-20, in progress)
+
+### What was done
+
+- **`render::far::LodRenderer`:** one mesh per `lod::FarKey` (a height tile or a square of voxel sections) in the same vertex arena (`set_mesh`, `remove`; `set_tile` and `remove_tile` stay for tiles). The visible meshes are sorted squares first, then tiles, by block and offset, and the pass switches between two pipelines (sections and tiles); the same two behind a shader pack's render graph (T1-31), so four pipelines from one shader module.
+- **The mask of squares.** A second toroidal mask texture, `OWNED_MASK` = 64 squares of 256 blocks a side (16 km, more than the rings reach), bound at group 0 binding 2; `FarUniform.owned` holds the player's square and whether the mask is in use. In the shader `under_sections` tells whether a fragment lies in a masked square near the center; the tiles' two fragment entry points drop such fragments, the sections' two do not. `set_owned` writes the mask from the pure `owned_mask_bytes` (row = the square's z, column = its x, both modulo 64; a square farther than half the mask is ignored, it would wrap onto a nearer one); `clear` turns it off.
+- **The client:** `View::sync_far` hands every `LodChange` (a tile or a square) to the renderer and, when the view says its mask is stale (`Session::voxel_mask`, `VoxelView::take_mask`), writes it from `Session::voxel_owned`. One owner per square: it switches from the tiles to the sections as a whole, and back the moment its sections are gone. The tiles stay uploaded under the squares meanwhile.
+- **Docs:** `lod.md` ("Squares in the far pass"), the task file.
+- **Tests** (`render`): the shader module validates (naga, all flags) with its four entry points; it uses both mask sizes and the square size; `the_squares_mask_is_toroidal_around_the_player` (layout, negative coordinates, the half-mask limit). **Not covered by tests:** the pipelines on a GPU (their creation checks each entry point against its layout) and the look: the screenshot route, in part 2.
+
+### Numbers
+
+No performance number (the frame time is measured in part 2). Test times, the owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, Windows), debug test build, 1 run each: the `render` crate 30.4 s in all (the 4 `far` tests together under 0.01 s), the `client` unit tests 59 in 0.31 s, `far_lod` 6.5 s.
+
+### What went wrong
+
+- Clippy `double_must_use` on `voxel_owned` (an `impl Iterator` is already `must_use`): the attribute is gone.
+- My first lint run piped cargo through `tail`, which hid the failure behind exit code 0. The later runs print cargo's own exit code.
+
+### Issues encountered
+
+- `far_lod::a_return_visit_shows_cached_tiles` failed again in the run of all three `far_lod` tests at once ("0 from cache" on the return visit) and passed 3 of 3 alone: the laptop's known flake (step 5c above), not touched here.
+- The tiles stay in the arena under the squares, hidden: at far view 256 that is about 2.45 M vertices (37 MiB) more beside the sections' 2.45 M. They could be dropped while a square is drawn from sections, at the price of a hole when the square loses its sections before its tiles are back. Left as it is until part 2 measures the cost.

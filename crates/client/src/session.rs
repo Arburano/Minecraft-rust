@@ -1219,6 +1219,19 @@ impl Session {
         self.voxel.meshed
     }
 
+    /// The far pass must write its mask of squares again (T1-59): then
+    /// `Some`, with the square the player is in (the mask's center; `None`
+    /// before the first update, the tiles are shown everywhere).
+    pub fn voxel_mask(&mut self) -> Option<Option<(i32, i32)>> {
+        self.voxel.take_mask()
+    }
+
+    /// The squares drawn from voxel sections (T1-59): the far pass hides
+    /// the height tiles under them.
+    pub fn voxel_owned(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.voxel.owned()
+    }
+
     /// Where the last [`Session::update`] spent its time.
     #[must_use]
     pub fn last_update_cost(&self) -> &UpdateCost {

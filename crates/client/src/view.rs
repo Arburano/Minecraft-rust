@@ -289,18 +289,18 @@ impl WorldView {
         }
     }
 
-    /// Applies the session's far-LOD meshes and removals (T1-28).
+    /// Applies the session's far-LOD meshes and removals (T1-28): height
+    /// tiles and squares of voxel sections, then the mask of the squares
+    /// drawn from sections, which hides the tiles under them (T1-59).
     pub fn sync_far(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, session: &mut Session) {
         let far = &mut self.far;
         session.lod_updates(|c| match c {
-            client::far::LodChange::Mesh(lod::FarKey::Tile(k), v) => {
-                far.set_tile(device, queue, k, v);
-            }
-            client::far::LodChange::Remove(lod::FarKey::Tile(k)) => far.remove_tile(k),
-            // Squares of voxel sections (T1-59): drawn in step 5d.
-            client::far::LodChange::Mesh(lod::FarKey::Section(_), _)
-            | client::far::LodChange::Remove(lod::FarKey::Section(_)) => {}
+            client::far::LodChange::Mesh(k, v) => far.set_mesh(device, queue, k, v),
+            client::far::LodChange::Remove(k) => far.remove(k),
         });
+        if let Some(center) = session.voxel_mask() {
+            far.set_owned(queue, center, session.voxel_owned());
+        }
     }
 
     /// Far-LOD tiles on the GPU.
