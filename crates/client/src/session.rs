@@ -56,6 +56,10 @@ pub struct SessionConfig {
     /// No light, meshes or loader: columns near the player go straight into
     /// the map, the rest are dropped on arrival (headless bots, T2-05).
     pub headless: bool,
+    /// The voxel far view (T1-59): squares drawn from voxel sections over
+    /// the height tiles. The embedded server generates the rings ahead only
+    /// when it is on; a headless session never asks for them.
+    pub voxel_lod: bool,
     /// Network runtime shared with other sessions (bots); `None`: a private one.
     pub runtime: Option<tokio::runtime::Handle>,
     /// The player's name in single-player (offline identity; its ID names
@@ -79,6 +83,7 @@ impl SessionConfig {
             autosave: Duration::from_secs(30),
             light_sections_per_frame: 2,
             headless: false,
+            voxel_lod: true,
             runtime: None,
             player_name: "Player".into(),
             far_cache: None,
@@ -1164,12 +1169,32 @@ impl Session {
         self.far.cache_hits
     }
 
+    /// Far-LOD tiles looked up in the disk cache so far, shown from it or
+    /// not (the server's copy may have been faster).
+    #[must_use]
+    pub fn far_cache_lookups(&self) -> u64 {
+        self.far.cache_lookups
+    }
+
     /// The far view distance in chunks (T1-28; 0 turns it off). Headless
-    /// sessions never show it.
+    /// sessions never show it. Without the voxel far view (T1-59) its
+    /// squares are not asked for: the tiles are shown everywhere.
     pub fn set_far_view(&mut self, chunks: u32) {
         if !self.config.headless {
             self.far.set_distance(chunks);
-            self.voxel.set_distance(chunks);
+            let squares = if self.config.voxel_lod { chunks } else { 0 };
+            self.voxel.set_distance(squares);
+        }
+    }
+
+    /// The voxel far view (T1-59) on or off, at once. The embedded server
+    /// learns it when the world is opened again: without it the rings are
+    /// not generated ahead, and a square without sections keeps its tiles.
+    pub fn set_voxel_lod(&mut self, on: bool) {
+        if !self.config.headless && self.config.voxel_lod != on {
+            self.config.voxel_lod = on;
+            let chunks = (self.far_view() / 16.0) as u32;
+            self.voxel.set_distance(if on { chunks } else { 0 });
         }
     }
 

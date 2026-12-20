@@ -309,6 +309,12 @@ impl WorldView {
         self.far.tile_count()
     }
 
+    /// Squares of voxel LOD sections on the GPU (T1-59).
+    #[must_use]
+    pub fn far_squares(&self) -> usize {
+        self.far.square_count()
+    }
+
     /// The far meshes' vertex arena (T1-60, debug screen).
     #[must_use]
     pub fn far_arena(&self) -> render::arena::ArenaStats {

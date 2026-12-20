@@ -85,6 +85,9 @@ pub struct FarView {
     cached_rx: Receiver<(u64, TileKey, Option<LodTile>)>,
     /// Tiles shown from the disk cache so far (statistics).
     pub cache_hits: u64,
+    /// Tiles looked up in the disk cache so far (statistics): whether or
+    /// not the server's copy was faster.
+    pub cache_lookups: u64,
     /// Tiles meshed so far (statistics).
     pub meshed: u64,
 }
@@ -120,6 +123,7 @@ impl FarView {
             cached_tx,
             cached_rx,
             cache_hits: 0,
+            cache_lookups: 0,
             meshed: 0,
         }
     }
@@ -368,6 +372,7 @@ impl FarView {
                 *k,
             );
             self.cache_loads += 1;
+            self.cache_lookups += 1;
             pool.submit(Priority::Background, CancelToken::new(), move |_| {
                 let _ = tx.send((generation, key, cache.load(key)));
             });

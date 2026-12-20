@@ -340,6 +340,7 @@ impl App {
         }
         if let Some(game) = &mut self.game {
             game.session.set_far_view(self.settings.far_view);
+            game.session.set_voxel_lod(self.settings.voxel_lod);
             game.session
                 .set_render_distance(self.settings.render().render_distance as i32);
             game.session
@@ -485,6 +486,7 @@ impl App {
         let mut config = SessionConfig::new(self.play_mods.clone());
         config.radius = self.settings.render().render_distance as i32;
         config.threads = self.settings.threads();
+        config.voxel_lod = self.settings.voxel_lod;
         config.autosave = Duration::from_secs(u64::from(self.settings.autosave_seconds.max(5)));
         if let Some(name) = &self.settings.offline_name {
             config.player_name = name.clone();
@@ -1492,6 +1494,7 @@ impl App {
                 b.world_counts(crate::bench::WorldCounts {
                     columns: u32::try_from(g.session.map().len()).unwrap_or(u32::MAX),
                     far_tiles: u32::try_from(g.view.far_tiles()).unwrap_or(u32::MAX),
+                    far_squares: u32::try_from(g.view.far_squares()).unwrap_or(u32::MAX),
                 });
                 b.gpu_time(self.frame_timer.as_mut().and_then(|t| t.take_ms()));
                 b.frame(dt, &prev_cost, g.playing_since)

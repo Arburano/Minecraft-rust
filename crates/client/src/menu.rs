@@ -741,6 +741,7 @@ impl Menu {
             Opt::SmoothLighting,
             Opt::AmbientOcclusion,
             Opt::Fog,
+            Opt::VoxelLod,
             Opt::TranslucentWater,
             Opt::TextureFiltering,
             Opt::LoadBudget,
@@ -958,6 +959,7 @@ impl Menu {
                 }
             }
             Opt::Fog => check_row(ui, &mut d.fog, t.get("settings.fog"), cost, &t),
+            Opt::VoxelLod => check_row(ui, &mut d.voxel_lod, t.get("settings.voxel_lod"), cost, &t),
             Opt::TextureFiltering => {
                 let mut on = d.render().mipmaps;
                 let before = on;
@@ -1493,6 +1495,7 @@ enum Opt {
     SmoothLighting,
     AmbientOcclusion,
     Fog,
+    VoxelLod,
     TranslucentWater,
     TextureFiltering,
     LoadBudget,
@@ -1633,6 +1636,15 @@ const ENTRIES: &[Entry] = {
             "settings.name.fog",
             Some("settings.note.fog"),
             Some(Cost::Free),
+        ),
+        // T1-59: about twice the far pass's vertices near the player, and
+        // the server generates the rings ahead.
+        entry(
+            Opt::VoxelLod,
+            Advanced,
+            "settings.name.voxel_lod",
+            Some("settings.note.voxel_lod"),
+            Some(Cost::Medium),
         ),
         entry(
             Opt::TranslucentWater,

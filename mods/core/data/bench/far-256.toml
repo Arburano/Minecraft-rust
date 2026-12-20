@@ -1,0 +1,11 @@
+description = "The far view at 256 chunks (T1-59): a slow circle, so the land around is generated ahead and the squares near the player are drawn from voxel sections over the height tiles."
+route = "circle"
+speed = 8
+warmup = 120
+seconds = 120
+screenshots = [10, 60, 115]
+
+[settings]
+quality = "high"
+far_view = 256
+voxel_lod = true

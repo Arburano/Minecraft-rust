@@ -13,6 +13,8 @@ fn config() -> SessionConfig {
     SessionConfig {
         radius: 2,
         threads: 4,
+        // No rings generated ahead (T1-59): not what these tests are about.
+        voxel_lod: false,
         bounds: WorldBounds {
             min_section_y: 0,
             section_count: 8,

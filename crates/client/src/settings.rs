@@ -23,6 +23,10 @@ pub struct Settings {
     /// Far view (T1-28): how far height-tile LOD reaches, in chunks (0:
     /// off; up to 1024 in steps of 32, T1-31).
     pub far_view: u32,
+    /// Voxel far view (T1-59): the squares around the player are drawn
+    /// from voxel sections (hills, overhangs, cave mouths) over the height
+    /// tiles; off, the tiles are shown everywhere.
+    pub voxel_lod: bool,
     /// GPU and backend override (T1-05).
     pub gpu: GpuPreference,
     /// Frame rate cap (T1-30); 0 = unlimited.
@@ -131,6 +135,7 @@ impl Default for Settings {
             quality: QualityProfile::Default,
             render_distance: None,
             far_view: 128,
+            voxel_lod: true,
             gpu: GpuPreference::default(),
             max_fps: 0,
             vsync: true,
@@ -207,18 +212,19 @@ impl Settings {
     }
 
     /// `self` with what applies at once taken from `draft` (T1-30): the
-    /// render distance and quality, far view, frame rate cap, vsync, FPS
-    /// counter, smooth lighting, ambient occlusion, fog, brightness,
-    /// fullscreen, GUI and HUD scale, loading time, field of view and mouse.
-    /// Packs, textures, the GPU, worker threads and the rest stay: they
-    /// apply when the settings screen is left, a world is opened, or the
-    /// game restarts.
+    /// render distance and quality, far view, voxel far view, frame rate
+    /// cap, vsync, FPS counter, smooth lighting, ambient occlusion, fog,
+    /// brightness, fullscreen, GUI and HUD scale, loading time, field of
+    /// view and mouse. Packs, textures, the GPU, worker threads and the
+    /// rest stay: they apply when the settings screen is left, a world is
+    /// opened, or the game restarts.
     #[must_use]
     pub fn with_live(&self, draft: &Settings) -> Settings {
         Settings {
             quality: draft.quality,
             render_distance: draft.render_distance,
             far_view: draft.far_view,
+            voxel_lod: draft.voxel_lod,
             max_fps: draft.max_fps,
             vsync: draft.vsync,
             show_fps: draft.show_fps,
@@ -359,6 +365,7 @@ impl GraphicsPreset {
             texture_filtering: None,
             fog: true,
             translucent_water: self != Self::WeakPc,
+            voxel_lod: self != Self::WeakPc,
             load_budget_ms,
             upload_budget_mib,
             ..settings.clone()
@@ -448,6 +455,15 @@ mod tests {
             GraphicsPreset::WeakPc.apply(&Settings::default()).far_view,
             0
         );
+        assert!(!GraphicsPreset::WeakPc.apply(&Settings::default()).voxel_lod);
+        // The voxel far view follows the preset until switched (T1-59), and
+        // a switch in the settings screen applies at once.
+        let mut s = GraphicsPreset::High.apply(&Settings::default());
+        assert!(s.voxel_lod);
+        s.voxel_lod = false;
+        assert_eq!(s.preset(), None);
+        assert!(s.with_live(&GraphicsPreset::High.apply(&s)).voxel_lod);
+        assert!(!s.with_live(&GraphicsPreset::WeakPc.apply(&s)).voxel_lod);
         // One changed option makes it custom; a display option does not.
         let mut s = GraphicsPreset::High.apply(&Settings::default());
         s.brightness = 0.5;
@@ -468,6 +484,7 @@ mod tests {
         let old: Settings = toml::from_str("quality = \"high\"\nfar_view = 256").expect("parse");
         assert_eq!(old.preset(), Some(GraphicsPreset::High));
         assert_eq!(old.gui_scale, 1.0);
+        assert!(old.voxel_lod);
     }
 
     #[test]
