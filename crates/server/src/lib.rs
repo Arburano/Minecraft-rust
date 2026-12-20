@@ -55,6 +55,10 @@ pub const DEFAULT_PORT: u16 = 47_777;
 pub const DEFAULT_VIEW_DISTANCE: i32 = 14;
 /// Default simulated column radius (`server-regions.md`: 6–8 chunks).
 pub const DEFAULT_SIM_DISTANCE: i32 = 8;
+/// [`ServerConfig::voxel_lod_ahead`]: the voxel LOD rings are generated as
+/// far as the client's reach, 16 times the view distance and at most 12
+/// chunks of it ([`voxel_lod::ahead_radius`]).
+pub const VOXEL_LOD_AHEAD_AUTO: i32 = -1;
 
 /// Everything the server needs to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,8 +103,9 @@ pub struct ServerConfig {
     pub game_modes: game::GameModeRules,
     /// Radius in columns generated ahead for the voxel LOD rings (T1-59,
     /// ADR-0023 decision 6): around the spawn and each player in the
-    /// overworld, around each player in the other dimensions; 0 is off.
-    /// Off by default until the client draws voxel sections (T1-59 step 5).
+    /// overworld, around each player in the other dimensions; 0 is off;
+    /// [`VOXEL_LOD_AHEAD_AUTO`], the default, is as far as the client's
+    /// rings reach.
     pub voxel_lod_ahead: i32,
     /// Bytes of voxel LOD section messages kept in memory; above it the
     /// least recently requested saved sections are dropped and read back
@@ -136,7 +141,7 @@ impl ServerConfig {
             motd: String::new(),
             subsystems: capabilities::SubsystemRegistry::builtin(),
             game_modes: game::GameModeRules::default(),
-            voxel_lod_ahead: 0,
+            voxel_lod_ahead: VOXEL_LOD_AHEAD_AUTO,
             voxel_lod_memory: voxel_lod::VoxelLodStorage::DEFAULT_MEMORY_LIMIT,
         }
     }
@@ -542,13 +547,18 @@ impl Server {
             },
         );
         world.set_voxel_lod(Arc::clone(&voxel_lod));
-        world.set_voxel_lod_ahead(config.voxel_lod_ahead);
+        let ahead = if config.voxel_lod_ahead < 0 {
+            voxel_lod::ahead_radius(config.view_distance)
+        } else {
+            config.voxel_lod_ahead
+        };
+        world.set_voxel_lod_ahead(ahead);
         for w in &mut others {
             w.set_voxel_lod(Arc::clone(&voxel_lod));
             // Rings only around the players of that dimension: nobody
             // appears at its spawn, and an empty dimension must not take
             // CPU from play in the other worlds.
-            w.set_voxel_lod_ahead_around_players(config.voxel_lod_ahead);
+            w.set_voxel_lod_ahead_around_players(ahead);
         }
         world.set_lod(Arc::clone(&lod_service));
         world.set_game_modes(config.game_modes);

@@ -504,6 +504,17 @@ impl VoxelLodService {
 /// 256 × 256 blocks).
 pub const FOOTPRINT_COLUMNS: i32 = 1 << MAX_VOXEL_LEVEL;
 
+/// The radius to generate ahead around a server whose view distance is
+/// `view_distance` chunks (ADR-0023 decision 6): the voxel LOD rings reach
+/// 16 times the full-data distance (a level-4 voxel is 16 blocks), and the
+/// client's rings grow with that distance up to [`lod::MAX_RING_BASE`]
+/// (12 chunks) only, so neither does this.
+#[must_use]
+pub fn ahead_radius(view_distance: i32) -> i32 {
+    let base = (lod::MAX_RING_BASE / f64::from(world::SECTION_SIZE)) as i32;
+    FOOTPRINT_COLUMNS * view_distance.clamp(0, base)
+}
+
 /// The level-4 footprints to generate ahead around `center` (a column), in
 /// footprint coordinates, nearest first (ADR-0023 decision 6): square rings
 /// of footprints out to every footprint that reaches within `radius`
@@ -1442,6 +1453,23 @@ mod tests {
             // Nearest first: rings never go back.
             let ring = |&(x, z): &(i32, i32)| (x - f(center.x)).abs().max((z - f(center.z)).abs());
             assert!(fps.windows(2).all(|w| ring(&w[0]) <= ring(&w[1])));
+        }
+    }
+
+    #[test]
+    fn the_rings_are_generated_as_far_as_the_client_reaches() {
+        // 16 columns per chunk of view distance, up to 12 chunks of it.
+        for (view, radius) in [
+            (0, 0),
+            (-3, 0),
+            (1, 16),
+            (2, 32),
+            (8, 128),
+            (12, 192),
+            (14, 192),
+            (32, 192),
+        ] {
+            assert_eq!(ahead_radius(view), radius, "view {view}");
         }
     }
 

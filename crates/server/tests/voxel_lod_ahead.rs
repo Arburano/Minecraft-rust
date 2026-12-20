@@ -231,6 +231,8 @@ fn saved_footprints(dir: &Path, d: u8) -> Vec<(i32, i32)> {
 
 /// T1-59 step 4b follow-up, through `Server::start`: a dimension nobody is
 /// in saves no rings around its spawn, while the overworld saves its own.
+/// The radius is the default one, 16 times the view distance (32 columns at
+/// view 2).
 #[test]
 fn a_server_keeps_an_empty_dimension_from_generating_rings() {
     let root = mods_root();
@@ -258,7 +260,7 @@ fn a_server_keeps_an_empty_dimension_from_generating_rings() {
     config.seed = Some(7);
     config.view_distance = 2;
     config.threads = 2;
-    config.voxel_lod_ahead = RADIUS;
+    assert_eq!(config.voxel_lod_ahead, server::VOXEL_LOD_AHEAD_AUTO);
     let server = Server::start(config).expect("server starts");
     assert_eq!(server.dimensions(), ["other", "overworld"]);
     // A dimension's index on the wire is its place in that list.

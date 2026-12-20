@@ -98,6 +98,8 @@ fn server_config(dir: &Path, mods: ModSet) -> ServerConfig {
     );
     config.seed = Some(11);
     config.view_distance = 10;
+    // No voxel LOD rings ahead: not what these tests are about, and costly.
+    config.voxel_lod_ahead = 0;
     config.threads = 2;
     config
 }

@@ -24,6 +24,8 @@ fn fifty_bots_play_without_errors() {
     );
     sc.seed = Some(7);
     sc.view_distance = 10;
+    // No voxel LOD rings ahead: not what these tests are about, and costly.
+    sc.voxel_lod_ahead = 0;
     sc.threads = 2;
     let server = Server::start(sc).expect("server");
     let log = server.tick_log();
