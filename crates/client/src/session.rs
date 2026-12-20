@@ -282,6 +282,8 @@ pub struct Session {
     tick_cost: TickCost,
     /// Far LOD height tiles (T1-28).
     far: crate::far::FarView,
+    /// Far LOD voxel sections, square by square (T1-59).
+    voxel: crate::voxel::VoxelView,
     /// The far-LOD disk cache folder of this world (T1-60), if any.
     far_cache_root: Option<PathBuf>,
     /// Zoom (T1-33): how many levels finer far tiles ahead are, and the
@@ -464,7 +466,7 @@ impl Session {
                 },
             ),
         };
-        let session = Self {
+        let mut session = Self {
             registry,
             link,
             embedded: None,
@@ -507,6 +509,7 @@ impl Session {
             cost: UpdateCost::default(),
             tick_cost: TickCost::default(),
             far: crate::far::FarView::new(radius),
+            voxel: crate::voxel::VoxelView::new(radius),
             far_cache_root: None,
             zoom_levels: 0,
             zoom_half_angle: 0.0,
@@ -515,6 +518,12 @@ impl Session {
             server_inventory: Inventory::new(),
             inventory: Inventory::new(),
         };
+        session.voxel.set_bounds(bounds);
+        let registry: &Registry = &session.registry;
+        let opaque: Vec<bool> = (0..registry.len())
+            .map(|i| u16::try_from(i).is_ok_and(|i| registry.props(BlockStateId(i)).opaque))
+            .collect();
+        session.voxel.set_opaque(opaque);
         session.request_view();
         Ok(session)
     }
@@ -542,6 +551,7 @@ impl Session {
         }
         self.loader.set_radius(radius);
         self.far.set_inner(radius);
+        self.voxel.set_inner(radius);
         self.request_view();
     }
 
@@ -823,11 +833,23 @@ impl Session {
                             self.far.stale(&tiles);
                         }
                     }
+                    RemoteEvent::LodSection(dim, section) => {
+                        if dim == self.dimension {
+                            self.voxel.receive(section);
+                        }
+                    }
+                    RemoteEvent::LodSectionsChanged(dim, sections) => {
+                        if dim == self.dimension {
+                            self.voxel.stale(&sections);
+                        }
+                    }
                     RemoteEvent::Respawn(spawn) => {
                         if spawn.dimension == self.dimension {
                             continue;
                         }
                         self.far.clear();
+                        self.voxel.clear();
+                        self.voxel.set_bounds(spawn.bounds());
                         // A travel (T4-02): everything of the old dimension
                         // goes, the new one streams in from the server.
                         corrections.clear();
@@ -1061,6 +1083,25 @@ impl Session {
                     });
                 },
             );
+            // The squares of voxel sections (T1-59), on the same rings.
+            self.voxel.update(
+                [self.body.pos.x, self.body.pos.z],
+                self.pool.as_ref(),
+                |sections| {
+                    remote.send_event(protocol::ClientEvent::LodSectionRequest {
+                        dimension: dim,
+                        sections: sections
+                            .iter()
+                            .map(|k| protocol::LodSectionKey {
+                                level: k.level,
+                                x: k.x,
+                                y: k.y,
+                                z: k.z,
+                            })
+                            .collect(),
+                    });
+                },
+            );
         }
         cost.far = t_far.elapsed();
         cost.total = t0.elapsed();
@@ -1128,6 +1169,7 @@ impl Session {
     pub fn set_far_view(&mut self, chunks: u32) {
         if !self.config.headless {
             self.far.set_distance(chunks);
+            self.voxel.set_distance(chunks);
         }
     }
 
@@ -1147,18 +1189,34 @@ impl Session {
 
     /// Block colors (RGBA8 by state id) for far-LOD meshes.
     pub fn set_lod_colors(&mut self, colors: Vec<crate::textures::LodColors>) {
-        self.far.set_colors(colors);
+        self.far.set_colors(colors.clone());
+        self.voxel.set_colors(colors);
     }
 
-    /// Far-LOD meshes and removals since the last call (the renderer's).
-    pub fn lod_updates(&mut self, f: impl FnMut(crate::far::LodChange<'_>)) {
-        self.far.take_changes(f);
+    /// Far-LOD meshes and removals since the last call (the renderer's):
+    /// height tiles and squares of voxel sections.
+    pub fn lod_updates(&mut self, mut f: impl FnMut(crate::far::LodChange<'_>)) {
+        self.far.take_changes(&mut f);
+        self.voxel.take_changes(&mut f);
     }
 
     /// Far-LOD tiles shown, needed and in flight.
     #[must_use]
     pub fn lod_counts(&self) -> (usize, usize, usize) {
         self.far.counts()
+    }
+
+    /// Squares drawn from voxel LOD sections, wanted, and section keys
+    /// asked for (T1-59).
+    #[must_use]
+    pub fn voxel_counts(&self) -> (usize, usize, usize) {
+        self.voxel.counts()
+    }
+
+    /// Squares of voxel sections meshed so far (T1-59; debug screen).
+    #[must_use]
+    pub fn voxel_meshed(&self) -> u64 {
+        self.voxel.meshed
     }
 
     /// Where the last [`Session::update`] spent its time.

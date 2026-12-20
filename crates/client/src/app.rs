@@ -1714,6 +1714,11 @@ fn debug_text(g: &Game) -> String {
             g.session.far_view() / 16.0,
             g.view.far_tiles()
         );
+        let (squares, wanted, keys) = g.session.voxel_counts();
+        out += &format!(
+            "\nvoxel LOD: {squares}/{wanted} squares from sections ({keys} keys asked, {} meshed)",
+            g.session.voxel_meshed()
+        );
         let a = g.view.far_arena();
         const VERT: f64 = std::mem::size_of::<lod::LodVertex>() as f64;
         out += &format!(

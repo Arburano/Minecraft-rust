@@ -26,13 +26,16 @@ fn far_tiles_stream_mesh_and_leave() {
         s.update().expect("update");
         s.fixed_tick(&PlayerInput::default());
         s.lod_updates(|c| match c {
-            LodChange::Mesh(k, v) => {
+            LodChange::Mesh(lod::FarKey::Tile(k), v) => {
                 assert!(!v.is_empty());
                 meshes.insert(k, v.len());
             }
-            LodChange::Remove(k) => {
+            LodChange::Remove(lod::FarKey::Tile(k)) => {
                 meshes.remove(&k);
             }
+            // Squares of voxel sections (T1-59) are not tiles.
+            LodChange::Mesh(lod::FarKey::Section(_), _)
+            | LodChange::Remove(lod::FarKey::Section(_)) => {}
         });
         let (shown, need, _) = s.lod_counts();
         needed = need;
@@ -109,8 +112,10 @@ fn an_edit_refreshes_the_tile_over_it() {
         s.update().expect("update");
         s.fixed_tick(&PlayerInput::default());
         s.lod_updates(|c| match c {
-            LodChange::Mesh(k, _) => replaced |= k == key,
-            LodChange::Remove(k) => removed |= k == key,
+            LodChange::Mesh(lod::FarKey::Tile(k), _) => replaced |= k == key,
+            LodChange::Remove(lod::FarKey::Tile(k)) => removed |= k == key,
+            LodChange::Mesh(lod::FarKey::Section(_), _)
+            | LodChange::Remove(lod::FarKey::Section(_)) => {}
         });
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -20,6 +20,7 @@ pub mod session;
 pub mod settings;
 pub mod textures;
 pub mod tints;
+pub mod voxel;
 pub mod worlds;
 
 /// The capabilities this client binary was compiled with (ADR-0018). The

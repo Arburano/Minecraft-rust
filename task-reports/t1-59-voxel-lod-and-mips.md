@@ -217,6 +217,36 @@ The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, 4 cores / 8 threads,
 
 - None. Nothing uses the squares yet: the client's `VoxelView` comes next.
 
+## Part 2, step 5c: the client's `VoxelView` (2026-12-20, in progress)
+
+Resumed eight days after the last session (the owner asked to go on); nothing had changed on the branch, CI on `4817a14` was green.
+
+### What was done
+
+- **`client::voxel::VoxelView`:** which squares the player needs (`lod::ring_squares`, recomputed when the player crosses a cell of 32 blocks), their sections asked for (at most 1,024 keys in flight, at most 128 from one square, nearest squares first; a key not answered in 10 s is asked again), complete squares meshed (one job per square on the pool's background workers, 8 at once at most; without a pool one section per update on the session's thread) and shown as a whole. A square that left the rings loses its mesh and sections; one whose level changed keeps its old mesh until the new one is made, and both changes are handed over together; a section the server says changed is asked for again.
+- **A race closed:** the server announces changes once a second. A section asked for before the announcement may arrive after it with content older than the change. Such an answer is not kept: the key is asked for again. The tiles' path (T1-43) has the same race and is not changed here (follow-up).
+- **`remote.rs`:** decodes `ChunkStream::LodSection` (zstd, palette section, remapped to this client's block ids, emitters) into `RemoteEvent::LodSection`, and `ServerEvent::LodSectionsChanged` into `RemoteEvent::LodSectionsChanged`.
+- **`session.rs`:** `voxel` next to `far`: bounds and opaque states at start, distance, inner edge and colors with the tiles', events, the request in `update`, `voxel_counts` and `voxel_meshed` (the debug screen shows them). `LodChange` carries a `lod::FarKey` (a tile or a square).
+- **Not yet:** the renderer. The view ignores squares' meshes until step 5d.
+- **Tests** (`client` unit tests, no pool: meshing on the thread): a square is shown whole once every section arrived (81 squares out to 64 chunks, 1,632 keys; the player's square with one section missing stays unshown while the other 80 are shown, then shows with its lone cube of 36 vertices); a changed section is asked again and the old mesh stays (and one more time when it was being asked for as the change came); a square that leaves the rings loses its mesh and sections (25 removals, nothing kept); a square that changes its level is redrawn without a hole (four squares: removal and new mesh handed over together, only the levels drawn kept); with a job pool workers mesh squares and a `clear` drops their work.
+
+### Numbers
+
+No performance number in this step (the frame time is measured in step 5d, before and after). Test times, the owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, Windows), debug test build: the 5 `voxel` tests 0.21 s together, the 5 `far` tests 0.20 s; the first build of the `client` test binary took 9 min 43 s. The session tests of `far_lod` (the embedded server): the first two pass in a few seconds (tiles only were counted).
+
+### What went wrong
+
+- **The tests found two mistakes in the code.** The limit of keys in flight did not count the keys being asked in the same update (1,152 were asked at once instead of 1,024). A changed section was asked for twice: its key was appended to the square's missing list, where it still was from before. Both are fixed and covered by the tests that found them.
+- `take_mask` did not clear its flag, so the far pass would have rewritten its mask every frame.
+- Four of my test expectations were wrong, not the code: the helper turned the far view on before the "off by default" check; I added 100,512 / 256 wrongly (20 squares around (100,000, 0), not 25); the test helper meshed without answering what it asked, so keys stayed in flight for good; and one count assumed no square was meshed during the asking loop.
+- A level switch looked different from what I expected: the diagonal neighbors of the player's new square stay at their level (their center is as far as before), so four squares change level, not six.
+- Two borrow conflicts (a method taking `&mut self` inside a loop over a field; draining a scratch list while calling it) were solved by gathering the jobs first and taking them out one by one.
+
+### Issues encountered
+
+- **`far_lod::a_return_visit_shows_cached_tiles` is flaky on this machine, with and without this step:** on the base commit 2 of 4 runs, with it 2 of 3, the return visit shows 0 tiles from the disk cache. The embedded server's copy of a tile reaches the client before the cache lookup on two workers does. Not caused by this step and not changed here; a follow-up for T1-60 (for a server over a network the cache should win; a test that can tell would need a delayed server).
+- With generation ahead off by default, the client asks for sections the server mostly cannot answer yet (they are asked again every 10 s, 1,024 keys at most). The rings are turned on by default with step 5d.
+
 ## Part 2, step 5b: air against "not generated yet" (2026-12-12, in progress)
 
 ### What was done
