@@ -327,3 +327,28 @@ Test times, **debug** test build, the same machine, 1 run each: `client` unit te
 - With the switch off in a world that was opened with it on, the rings already generated stay on disk (harmless); with it on in a world opened with it off, the embedded server generates nothing until the world is opened again (the squares keep their tiles meanwhile). The server is not told of the change during play.
 - **Generation ahead looks slower than ADR-0023 estimates.** The ADR says about 116,000 columns in 11–23 s of 4 threads. A **debug** build on the laptop needed about a minute for the first 4,100 columns (the squares of levels 1 and 2 around 8 chunks) with 2 threads, while the client's asks were answered as soon as the sections existed. Each ahead column is looked up on disk, generated at background priority and written back, and the pyramid runs on a low-priority thread. The release measurement is next; if the whole rings take minutes there too, the ADR's number has to be corrected and the owner told (the rings appear around a player over minutes, not seconds; a dedicated server does it once per area).
 - The client's window of 1,024 keys in flight is filled nearest squares first, but a key keeps its place until it is answered: a square that becomes nearer (the player moved, its level changed) or loses held sections (an edit) waits for answers of keys that were asked before it. Not seen in the runs so far. If it shows, nearer squares can take the places of farther keys, which are asked again later.
+
+## Part 2, step 5d, part 3: how fast the rings come (2026-12-20, in progress)
+
+### What was done
+
+- **Generation ahead was paced to an eighth of what it is now.** The server kept at most 8 ahead columns in flight, and an ahead column frees its place only after two tick boundaries: the storage's answer that the column is not on disk, then the finished generation. So the limit was a rate per 100 ms: **81 columns per second**, in a release build as in a debug one. The rings of a view of 12 (116,000 columns) would have taken 24 minutes; ADR-0023 says 11–23 s of 4 threads (it counted the pyramid's speed). With 64 in flight: **628 columns per second**: about 3 minutes for the whole rings and about 45 s for those of levels 1–3, on the owner's laptop with three threads.
+- A test keeps the rate honest: `voxel_lod_ahead::rings_are_generated_ahead_at_a_measured_rate` prints it and fails when the first sixteen footprints (4,096 columns) take more than 30 s (with 8 in flight: 48 s).
+- The scenarios `far-256` and `far-256-tiles` warm up 180 s: the rings are not all generated before that.
+- ADR-0023 got the measurement next to its estimate; its decision is unchanged. `performance-budgets.md` has a row; `lod.md` the numbers.
+
+### Numbers
+
+The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, Windows), release, 1 run each.
+
+- Generation ahead, 3 threads, nobody in the world (`rings_are_generated_ahead_at_a_measured_rate`): 8 columns in flight: 19 level-4 footprints touched in 60.0 s, **81 columns/s**; 64 in flight: 64 footprints (16,384 columns) in 26.1 s, **628 columns/s**.
+- End to end, a single-player world, 2 threads (`client` test `voxel_lod::squares_from_sections_show_in_a_single_player_world`): the nearest ring, four level-1 squares of 375,204 vertices, drawn from sections **1.98 s** after the world opened (11.92 s with 8 in flight); the ring back **0.14 s** after the switch was turned on again; the test 3.3 s in all.
+- **Not measured:** the frame time with and without the squares. That is the game with a window on the GPU, the owner's run on the laptop (the scenarios are ready); it is also what the cost label of the switch has to come from.
+
+### What went wrong
+
+- The first run of the rate test failed its own bound (sixteen footprints in 30 s): that was the finding, not a mistake of the test. The second run, with 64 columns in flight, passed in 26 s.
+
+### Issues encountered
+
+- 628 columns per second is the tick pacing again (64 per 100 ms), not what the machine can generate. More columns in flight would be faster, for longer turns of the world thread while the columns arrive (their records and a copy of their sections for the pyramid, per tick). The right number wants the frame time measured while the rings generate: the bench route's warm-up, which does not record frames. Left at 64.

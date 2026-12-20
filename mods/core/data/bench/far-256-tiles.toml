@@ -1,7 +1,7 @@
 description = "The far view at 256 chunks without the voxel far view (T1-59): the same circle as far-256 with height tiles only, to compare the two reports."
 route = "circle"
 speed = 8
-warmup = 120
+warmup = 180
 seconds = 120
 screenshots = [10, 60, 115]
 

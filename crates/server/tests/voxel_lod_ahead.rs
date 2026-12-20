@@ -302,3 +302,55 @@ fn a_server_keeps_an_empty_dimension_from_generating_rings() {
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// T1-59: how fast the rings are generated ahead, for the record. A server
+/// of the default view distance (the default radius: 192 columns) with the
+/// single-player game's three threads and nobody in it: the level-4
+/// footprints around the spawn are generated nearest first, 256 columns
+/// each, and a footprint's section groups are saved once its first column
+/// is in. Prints how many were touched after how long, and the rate in
+/// columns per second; asserts only that the first sixteen come within
+/// 30 s.
+#[test]
+fn rings_are_generated_ahead_at_a_measured_rate() {
+    let dir = temp("rate");
+    let mut config = ServerConfig::new(
+        "127.0.0.1:0".parse().expect("addr"),
+        AdmissionPolicy {
+            allow_offline: true,
+        },
+        dir.clone(),
+        world::modset::source_build(world::modset::DEFAULT_BUILD).expect("build"),
+    );
+    config.seed = Some(7);
+    config.view_distance = server::DEFAULT_VIEW_DISTANCE;
+    config.threads = 3;
+    let server = Server::start(config).expect("server starts");
+    let start = Instant::now();
+    let (mut stamps, mut first_16) = (Vec::new(), None);
+    let mut footprints = 0usize;
+    while footprints < 64 && start.elapsed() < Duration::from_secs(60) {
+        let n = saved_footprints(&dir, 0).len();
+        if n != footprints {
+            footprints = n;
+            stamps.push((start.elapsed().as_secs_f32(), n));
+            if first_16.is_none() && n >= 16 {
+                first_16 = Some(start.elapsed());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let elapsed = start.elapsed();
+    let columns =
+        footprints * usize::try_from(FOOTPRINT_COLUMNS * FOOTPRINT_COLUMNS).unwrap_or(256);
+    println!(
+        "generation ahead, default view (radius 192 columns), 3 threads, nobody in the world: {footprints} level-4 footprints touched nearest first (about {columns} columns) in {elapsed:.1?}, about {:.0} columns/s; footprints by second {stamps:?}",
+        f64::from(columns as u32) / elapsed.as_secs_f64()
+    );
+    assert!(
+        first_16.is_some_and(|t| t < Duration::from_secs(30)),
+        "16 footprints (4,096 columns) within 30 s: {stamps:?}"
+    );
+    server.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -73,8 +73,12 @@ const SPAWN_KEEP: i32 = 2;
 /// The partition key of the spawn anchor.
 const ANCHOR: &str = "";
 
-/// Ahead columns in flight at most (storage and generation together).
-const AHEAD_IN_FLIGHT: usize = 8;
+/// Ahead columns in flight at most (storage and generation together). An
+/// ahead column passes two tick boundaries before its place is free (the
+/// storage's answer, the finished generation), so this many are generated
+/// per 100 ms at most: with 8 the rings of a view of 12 (116,000 columns)
+/// took 81 columns/s on the owner's laptop, 24 minutes.
+const AHEAD_IN_FLIGHT: usize = 64;
 
 /// Columns generated ahead for the voxel LOD (T1-59).
 #[derive(Default)]

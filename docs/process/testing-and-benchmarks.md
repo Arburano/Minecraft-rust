@@ -33,7 +33,7 @@ The game can drive itself along a route and measure every frame, on the owner's 
 | `fly-far-512` | straight line, 22 blocks/s, far view 512 chunks, 180 s | far view streaming (T1-60) |
 | `sprint-line` | sprinting on the ground, Default (12 chunks), 300 s | the exit criterion read literally (T1-25) |
 | `climb-high` | up to y 300 and back, far view 256, 120 s | the view from up high (T1-47) |
-| `far-256` | circle, 8 blocks/s, far view 256 with the voxel far view, 120 s after 120 s of warm-up | squares drawn from voxel sections (T1-59) |
+| `far-256` | circle, 8 blocks/s, far view 256 with the voxel far view, 120 s after 180 s of warm-up (the rings are generated ahead at about 600 columns per second: 3 minutes for all of them) | squares drawn from voxel sections (T1-59) |
 | `far-256-tiles` | the same circle with the voxel far view off | what the squares cost: compare with `far-256` (T1-59) |
 | `weak-pc` | square, Low (8 chunks), smooth light and AO off, 180 s | the floor every machine must hold |
 | `options` | circle, Default, far view 128, 60 s | the baseline for one option at a time (T1-52) |
