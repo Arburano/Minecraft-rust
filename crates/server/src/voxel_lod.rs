@@ -963,6 +963,18 @@ fn publish(
         }
         s.bytes = s.bytes + new - old;
     }
+    // A section of a column that has just completed and holds nothing is
+    // not served, so nothing above names it: announce it too, or a client
+    // that asked before the column was complete waits for its next retry.
+    for &(l, key) in &fresh {
+        let served = s
+            .groups
+            .get(&group_of((dimension, l, key)))
+            .is_some_and(|g| g.sections.contains_key(&(l, key)));
+        if !served {
+            s.changed.entry(dimension).or_default().push((l, key));
+        }
+    }
     drop(guard);
     if let Some(store) = &keeper.store {
         for g in emptied {

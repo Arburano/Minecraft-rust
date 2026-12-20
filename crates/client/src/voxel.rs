@@ -227,15 +227,18 @@ impl VoxelView {
         self.mask_dirty = true;
     }
 
-    /// The server says these sections changed (T1-59, `LodSectionsChanged`):
-    /// the held copies go, the squares that use them ask for them again,
-    /// and keep the mesh they have until the new one is made. A section
-    /// that is asked for right now may come back older than the change: it
-    /// is asked for again when it does.
+    /// The server says these sections changed or became complete (T1-59,
+    /// `LodSectionsChanged`): the held copies go, the squares that use them
+    /// ask for them again, and keep the mesh they have until the new one is
+    /// made. A section that is asked for right now may come back older than
+    /// the change: it is asked for again at once, and once more when it does.
     pub fn stale(&mut self, keys: &[SectionKey]) {
         for k in keys {
             if self.pending.contains_key(k) {
                 self.tainted.insert(*k);
+                // Asked before it was served or changed: the next update
+                // asks again, not the next retry.
+                self.ask.push(*k);
             }
             let Some(sq) = self.squares.get_mut(&k.square()) else {
                 continue;
