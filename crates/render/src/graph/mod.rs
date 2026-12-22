@@ -143,6 +143,65 @@ fn one() -> f32 {
     1.0
 }
 
+/// An engine setting a pass may depend on (`when`, ADR-0021). The order is
+/// the bit order of `pack_frame.settings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackSetting {
+    /// Sun shadows.
+    Shadows,
+    /// Temporal and other anti-aliasing.
+    AntiAliasing,
+    /// Motion blur, depth of field, bloom.
+    Blur,
+    /// Volumetric light, god rays.
+    LightRays,
+    /// Dynamic light.
+    DynamicLight,
+}
+
+/// Which [`PackSetting`]s are on; all of them by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackSettings {
+    bits: u32,
+}
+
+impl Default for PackSettings {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl PackSettings {
+    /// Every setting on.
+    pub const ALL: Self = Self { bits: 0b1_1111 };
+
+    /// `self` with `setting` on or off.
+    #[must_use]
+    pub const fn with(self, setting: PackSetting, on: bool) -> Self {
+        let bit = 1u32 << setting as u32;
+        Self {
+            bits: if on {
+                self.bits | bit
+            } else {
+                self.bits & !bit
+            },
+        }
+    }
+
+    /// Whether `setting` is on.
+    #[must_use]
+    pub const fn on(self, setting: PackSetting) -> bool {
+        self.bits & (1u32 << setting as u32) != 0
+    }
+
+    /// The value of `pack_frame.settings`.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.bits
+    }
+}
+
 /// The `[shadow]` table.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,6 +250,10 @@ pub struct PassDecl {
     /// Geometry it draws (geometry stages only).
     #[serde(default)]
     pub buckets: Vec<String>,
+    /// The engine setting this pass needs; with it off the pass does not
+    /// run (ADR-0021). Only for in-place `deferred` and `composite` passes.
+    #[serde(default)]
+    pub when: Option<PackSetting>,
 }
 
 impl PassDecl {
@@ -383,6 +446,8 @@ pub struct ValidGraph {
     pub shadow: Option<ShadowDecl>,
     /// Whether geometry is drawn with the TAA jitter.
     pub jitter: bool,
+    /// The engine settings the graph was built for.
+    pub settings: PackSettings,
 }
 
 /// One version of a target: written by `from` (None: before the frame, i.e.
@@ -394,8 +459,80 @@ struct Version {
 }
 
 impl GraphManifest {
-    /// Checks the graph against the limits and allocates its targets.
+    /// Checks the graph against the limits and allocates its targets, with
+    /// every engine setting on.
     pub fn validate(&self, limits: &GraphLimits) -> Result<ValidGraph, GraphError> {
+        self.validate_with(limits, PackSettings::ALL)
+    }
+
+    /// [`Self::validate`] for the given engine settings: passes whose `when`
+    /// setting is off are left out (ADR-0021). The whole manifest is checked
+    /// first, so a pack's errors do not depend on the settings.
+    pub fn validate_with(
+        &self,
+        limits: &GraphLimits,
+        settings: PackSettings,
+    ) -> Result<ValidGraph, GraphError> {
+        self.check_when()?;
+        let full = self.build(limits)?;
+        let off = |p: &PassDecl| p.when.is_some_and(|s| !settings.on(s));
+        let mut graph = if self.passes.iter().any(off) {
+            let mut reduced = self.clone();
+            reduced.passes.retain(|p| !off(p));
+            reduced.build(limits)?
+        } else {
+            full
+        };
+        graph.settings = settings;
+        Ok(graph)
+    }
+
+    /// The rules that keep a skipped pass harmless (ADR-0021): it is a
+    /// `deferred` or `composite` pass that writes only targets it reads, and
+    /// a history target it writes is read by no pass of another setting
+    /// (that pass would see a stale frame).
+    fn check_when(&self) -> Result<(), GraphError> {
+        for p in &self.passes {
+            let Some(setting) = p.when else {
+                continue;
+            };
+            if !matches!(p.stage, Stage::Deferred | Stage::Composite) {
+                return Err(GraphError::new(
+                    Some(p),
+                    "only deferred and composite passes may have `when`",
+                ));
+            }
+            if let Some(w) = p.writes.iter().find(|w| !p.reads.contains(w)) {
+                return Err(GraphError::new(
+                    Some(p),
+                    format!(
+                        "a pass with `when` writes only targets it also reads, so it can be skipped: {w} is not read"
+                    ),
+                ));
+            }
+            for w in &p.writes {
+                if !self.targets.get(w).is_some_and(|t| t.history) {
+                    continue;
+                }
+                if let Some(other) = self
+                    .passes
+                    .iter()
+                    .find(|o| o.when != Some(setting) && o.reads.contains(w))
+                {
+                    return Err(GraphError::new(
+                        Some(p),
+                        format!(
+                            "history target {w} is also read by {}, which would see an old frame when this pass is skipped",
+                            other.label()
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn build(&self, limits: &GraphLimits) -> Result<ValidGraph, GraphError> {
         if self.hook_version != GRAPH_HOOK_VERSION {
             return Err(GraphError::new(
                 None,
@@ -858,6 +995,7 @@ impl GraphManifest {
             builtin_color: builtin_version.map(|v| slot_of[v]),
             shadow: self.shadow.clone(),
             jitter: self.jitter,
+            settings: PackSettings::ALL,
         })
     }
 }
@@ -1176,5 +1314,52 @@ writes = ["colortex0"]
         assert_eq!(g.slots.len(), 1);
         assert_eq!(g.builtin_color, Some(0));
         assert_eq!(g.output, Some(0));
+    }
+
+    #[test]
+    fn passes_with_a_setting_are_skipped_only_when_skipping_is_harmless() {
+        let taa = "[targets]\ncolortex0 = { format = \"rgba16f\" }\ncolortex4 = { format = \"rgba16f\", history = true }\n[[pass]]\nstage = \"composite\"\nfile = \"taa.wgsl\"\nreads = [\"colortex0\", \"colortex4\"]\nwrites = [\"colortex0\", \"colortex4\"]\nwhen = \"anti_aliasing\"\n";
+        let manifest = |body: &str| {
+            GraphManifest::from_toml(&format!("hook_version = 2\n{body}")).expect("toml")
+        };
+        let on = manifest(taa).validate(&LIMITS).expect("valid");
+        assert_eq!(on.passes.len(), 1);
+        let off = PackSettings::ALL.with(PackSetting::AntiAliasing, false);
+        assert_eq!(off.bits(), 0b1_1101);
+        let g = manifest(taa).validate_with(&LIMITS, off).expect("valid");
+        assert!(g.passes.is_empty());
+        assert_eq!(g.settings, off);
+        let refused = |body: String| {
+            manifest(&body)
+                .validate_with(&LIMITS, off)
+                .expect_err("refused")
+                .to_string()
+        };
+        // Not in place: colortex4 would be missing.
+        let e = refused(taa.replace(
+            "reads = [\"colortex0\", \"colortex4\"]",
+            "reads = [\"colortex0\"]",
+        ));
+        assert!(
+            e.contains("colortex4 is not read") && e.contains("taa.wgsl"),
+            "{e}"
+        );
+        // Another pass reads the history the skipped pass keeps.
+        let e = refused(format!(
+            "{taa}[[pass]]\nstage = \"composite\"\nfile = \"tonemap.wgsl\"\nreads = [\"colortex4\"]\nwrites = [\"colortex0\"]\n"
+        ));
+        assert!(e.contains("old frame") && e.contains("tonemap.wgsl"), "{e}");
+        // Only deferred and composite passes can be skipped.
+        let e = refused(
+            taa.replace("\"composite\"", "\"final\"")
+                .replace("writes = [\"colortex0\", \"colortex4\"]", "writes = []"),
+        );
+        assert!(e.contains("deferred and composite"), "{e}");
+        assert!(
+            GraphManifest::from_toml(
+                "hook_version = 2\n[[pass]]\nstage = \"composite\"\nfile = \"a\"\nwhen = \"rain\"\n"
+            )
+            .is_err()
+        );
     }
 }

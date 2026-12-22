@@ -743,6 +743,10 @@ impl Menu {
             Opt::Fog,
             Opt::VoxelLod,
             Opt::TranslucentWater,
+            Opt::Shadows,
+            Opt::AntiAliasing,
+            Opt::Blur,
+            Opt::LightRays,
             Opt::TextureFiltering,
             Opt::LoadBudget,
             Opt::UploadBudget,
@@ -975,6 +979,24 @@ impl Menu {
                 cost,
                 &t,
             ),
+            Opt::Shadows => check_row(ui, &mut d.shadows, t.get("settings.shadows"), cost, &t),
+            Opt::AntiAliasing => check_row(
+                ui,
+                &mut d.anti_aliasing,
+                t.get("settings.anti_aliasing"),
+                cost,
+                &t,
+            ),
+            Opt::Blur => check_row(ui, &mut d.blur, t.get("settings.blur"), cost, &t),
+            Opt::LightRays => {
+                check_row(
+                    ui,
+                    &mut d.light_rays,
+                    t.get("settings.light_rays"),
+                    cost,
+                    &t,
+                );
+            }
             Opt::LoadBudget => {
                 let v = d.load_budget_ms;
                 slider_row(
@@ -1497,6 +1519,10 @@ enum Opt {
     Fog,
     VoxelLod,
     TranslucentWater,
+    Shadows,
+    AntiAliasing,
+    Blur,
+    LightRays,
     TextureFiltering,
     LoadBudget,
     UploadBudget,
@@ -1652,6 +1678,34 @@ const ENTRIES: &[Entry] = {
             "settings.name.translucent_water",
             Some("settings.note.translucent_water"),
             Some(Cost::Low),
+        ),
+        entry(
+            Opt::Shadows,
+            Advanced,
+            "settings.name.shadows",
+            Some("settings.note.shadows"),
+            Some(Cost::High),
+        ),
+        entry(
+            Opt::AntiAliasing,
+            Advanced,
+            "settings.name.anti_aliasing",
+            Some("settings.note.anti_aliasing"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::Blur,
+            Advanced,
+            "settings.name.blur",
+            Some("settings.note.blur"),
+            Some(Cost::Medium),
+        ),
+        entry(
+            Opt::LightRays,
+            Advanced,
+            "settings.name.light_rays",
+            Some("settings.note.light_rays"),
+            Some(Cost::Medium),
         ),
         entry(
             Opt::TextureFiltering,

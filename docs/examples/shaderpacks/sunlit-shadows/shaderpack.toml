@@ -36,12 +36,13 @@ writes = ["colortex0"]
 stage = "composite"
 file = "taa.wgsl"
 reads = ["colortex0", "colortex4", "depth0"]
-writes = ["colortex4"]
+writes = ["colortex0", "colortex4"]        # in place, so it can be skipped
+when = "anti_aliasing"                     # not run with anti-aliasing off
 
 [[pass]]
 stage = "composite"
 file = "tonemap.wgsl"
-reads = ["colortex4"]
+reads = ["colortex0"]
 writes = ["colortex0"]
 
 [[option]]

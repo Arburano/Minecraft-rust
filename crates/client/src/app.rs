@@ -361,6 +361,7 @@ impl App {
         }
         if old.shader_pack != self.settings.shader_pack
             || old.shader_options != self.settings.shader_options
+            || old.pack_settings() != self.settings.pack_settings()
         {
             self.apply_shader_pack();
         }
@@ -659,6 +660,7 @@ impl App {
                         g,
                         gpu.config.format,
                         (gpu.config.width, gpu.config.height),
+                        self.settings.pack_settings(),
                     ) {
                         Ok(mut r) => {
                             // GPU time per stage in the F3 overlay, when the

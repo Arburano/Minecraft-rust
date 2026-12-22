@@ -1,5 +1,6 @@
 //! Client settings, persisted as `settings.toml` in the data directory.
 
+use render::graph::{PackSetting, PackSettings};
 use std::path::{Path, PathBuf};
 
 use render::selection::GpuPreference;
@@ -47,6 +48,14 @@ pub struct Settings {
     pub fog: bool,
     /// See-through, blended water (T1-50); off draws it solid (cheaper).
     pub translucent_water: bool,
+    /// Sun shadows of a version 2 shader pack (T1-53, ADR-0021).
+    pub shadows: bool,
+    /// A shader pack's anti-aliasing (T1-53).
+    pub anti_aliasing: bool,
+    /// A shader pack's blur effects: motion blur, depth of field, bloom (T1-53).
+    pub blur: bool,
+    /// A shader pack's light rays (T1-53).
+    pub light_rays: bool,
     /// Brightness `0..=1` (T1-48): lifts dark places; 0 = the plain light curve.
     pub brightness: f32,
     /// Borderless fullscreen (T1-48; F11 toggles it too).
@@ -145,6 +154,10 @@ impl Default for Settings {
             texture_filtering: None,
             fog: true,
             translucent_water: true,
+            shadows: true,
+            anti_aliasing: true,
+            blur: true,
+            light_rays: true,
             brightness: 0.0,
             fullscreen: false,
             gui_scale: 1.0,
@@ -233,6 +246,10 @@ impl Settings {
             texture_filtering: draft.texture_filtering,
             fog: draft.fog,
             translucent_water: draft.translucent_water,
+            shadows: draft.shadows,
+            anti_aliasing: draft.anti_aliasing,
+            blur: draft.blur,
+            light_rays: draft.light_rays,
             brightness: draft.brightness,
             fullscreen: draft.fullscreen,
             gui_scale: draft.gui_scale,
@@ -259,6 +276,17 @@ impl Settings {
             gpu: self.gpu.clone(),
             ..Settings::default()
         }
+    }
+
+    /// The engine settings a shader pack's passes follow (ADR-0021).
+    #[must_use]
+    pub fn pack_settings(&self) -> PackSettings {
+        // Dynamic light gets its switch with its settings page (T1-54).
+        PackSettings::ALL
+            .with(PackSetting::Shadows, self.shadows)
+            .with(PackSetting::AntiAliasing, self.anti_aliasing)
+            .with(PackSetting::Blur, self.blur)
+            .with(PackSetting::LightRays, self.light_rays)
     }
 
     /// The graphics preset these settings match; `None` = custom (T1-48).
@@ -305,8 +333,8 @@ pub const UPLOAD_BUDGET_MIB: (f32, f32) = (0.0, 16.0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsPreset {
     /// Everything optional off: the Low profile (8 chunks, no smooth
-    /// lighting, no occlusion), no far view, no shader pack, 1 ms of
-    /// loading per frame.
+    /// lighting, no occlusion), no far view, a shader pack's optional
+    /// effects off (the pack stays), 1 ms of loading per frame.
     WeakPc,
     /// The Low profile with a short far view.
     Low,
@@ -350,14 +378,13 @@ impl GraphicsPreset {
             Self::High => (QualityProfile::High, 256, 2.0, 4.0),
             Self::Ultra => (QualityProfile::Ultra, 512, 2.0, 4.0),
         };
-        let shader_pack = if self == Self::WeakPc {
-            None
-        } else {
-            settings.shader_pack.clone()
-        };
+        let effects = self != Self::WeakPc;
         Settings {
             quality,
-            shader_pack,
+            shadows: effects,
+            anti_aliasing: effects,
+            blur: effects,
+            light_rays: effects,
             render_distance: None,
             far_view,
             smooth_lighting: None,
@@ -450,6 +477,24 @@ mod tests {
         let weak = GraphicsPreset::WeakPc.apply(&Settings::default()).render();
         assert!(!weak.smooth_light && !weak.ambient_occlusion);
         assert!(!weak.mipmaps, "Weak PC: no texture filtering");
+        let with_pack = Settings {
+            shader_pack: Some("x".into()),
+            ..Settings::default()
+        };
+        let weak_pack = GraphicsPreset::WeakPc.apply(&with_pack);
+        assert_eq!(
+            weak_pack.shader_pack, with_pack.shader_pack,
+            "the pack stays"
+        );
+        let off = weak_pack.pack_settings();
+        assert!(!off.on(PackSetting::Shadows) && !off.on(PackSetting::AntiAliasing));
+        assert!(!off.on(PackSetting::Blur) && !off.on(PackSetting::LightRays));
+        assert_eq!(with_pack.pack_settings(), PackSettings::ALL);
+        assert_eq!(
+            with_pack.with_live(&weak_pack).pack_settings(),
+            off,
+            "apply at once"
+        );
         assert_eq!(weak.render_distance, MIN_RENDER_DISTANCE);
         assert_eq!(
             GraphicsPreset::WeakPc.apply(&Settings::default()).far_view,

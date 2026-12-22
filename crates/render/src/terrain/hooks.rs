@@ -320,6 +320,9 @@ struct PackFrame {
     shadow_info: vec4<f32>,
     // xy this frame's projection jitter in NDC, zw the previous frame's
     jitter: vec4<f32>,
+    // engine settings that are on (ADR-0021): 1 shadows, 2 anti-aliasing,
+    // 4 blur, 8 light rays, 16 dynamic light
+    settings: u32,
 }
 ";
 

@@ -14,7 +14,10 @@ use std::collections::BTreeMap;
 use glam::{Mat4, Vec3};
 
 use super::timing::{StageTime, StageTimer, writes};
-use super::{GraphError, GraphLimits, GraphManifest, ShadowDecl, Stage, ValidGraph};
+use super::{
+    GraphError, GraphLimits, GraphManifest, PackSetting, PackSettings, ShadowDecl, Stage,
+    ValidGraph,
+};
 use crate::terrain::camera::{look_to, orthographic};
 use crate::terrain::hooks::{ReadKind, compose_fullscreen, shadow_sampler_binding, validate};
 use crate::terrain::renderer::{CameraParams, DEPTH_FORMAT, SHADOW_FORMAT, TerrainRenderer};
@@ -59,6 +62,8 @@ struct PackFrameUniform {
     shadow_splits: [f32; 4],
     shadow_info: [f32; 4],
     jitter: [f32; 4],
+    /// x: `PackSettings::bits`; yzw pad the struct to 16 bytes.
+    settings: [u32; 4],
 }
 
 /// Blocks above a cascade's sphere whose casters still throw shadows into it.
@@ -224,6 +229,9 @@ pub struct GraphRenderer {
     /// History slots swapped this frame.
     flipped: bool,
     shadow: Option<ShadowMaps>,
+    /// With shadows off: whether the maps still have to be cleared to
+    /// "no occluder".
+    shadows_to_clear: bool,
     /// The last frame's jitter in NDC.
     prev_jitter: [f32; 2],
     /// GPU timestamps per stage, when enabled and supported.
@@ -254,7 +262,31 @@ impl GraphRenderer {
         (width, height): (u32, u32),
         limits: &GraphLimits,
     ) -> Result<Self, GraphError> {
-        let graph = pack.manifest.validate(limits)?;
+        Self::new_with(
+            device,
+            terrain,
+            pack,
+            output_format,
+            (width, height),
+            limits,
+            PackSettings::ALL,
+        )
+    }
+
+    /// [`Self::new`] for the given engine settings (ADR-0021): passes whose
+    /// `when` setting is off do not run, no casters are drawn with shadows
+    /// off (`shadowtex0` then holds no occluder), and the jitter is zero with
+    /// anti-aliasing off. A change of settings needs a new renderer.
+    pub fn new_with(
+        device: &wgpu::Device,
+        terrain: &mut TerrainRenderer,
+        pack: &GraphPack,
+        output_format: wgpu::TextureFormat,
+        (width, height): (u32, u32),
+        limits: &GraphLimits,
+        settings: PackSettings,
+    ) -> Result<Self, GraphError> {
+        let graph = pack.manifest.validate_with(limits, settings)?;
         let file = |p: &super::PassDecl| {
             pack.files.get(&p.file).ok_or_else(|| GraphError {
                 pass: Some(p.label()),
@@ -431,6 +463,7 @@ impl GraphRenderer {
             prev: None,
             flipped: false,
             shadow,
+            shadows_to_clear: true,
             prev_jitter: [0.0; 2],
             timer: None,
         })
@@ -539,9 +572,18 @@ impl GraphRenderer {
         let (mut splits, mut shadow_info) = ([0f32; 4], [0f32; 4]);
         if let Some(sm) = &self.shadow {
             let c = fit_cascades(cam, sun, &sm.decl);
-            terrain.prepare_shadows(device, queue, &c.view_projs, sun);
+            // Shadows off (ADR-0021): no caster culling and no drawing; the
+            // maps are cleared once to "no occluder".
+            let on = self.graph.settings.on(PackSetting::Shadows);
+            if on {
+                terrain.prepare_shadows(device, queue, &c.view_projs, sun);
+            }
+            let draw = on || std::mem::take(&mut self.shadows_to_clear);
             for (i, vp) in c.view_projs.iter().enumerate() {
                 shadow_mats[i] = vp.to_cols_array_2d();
+                if !draw {
+                    continue;
+                }
                 let timed = self.timer.as_mut().and_then(|t| t.pass(Stage::Shadow));
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadow cascade"),
@@ -557,7 +599,9 @@ impl GraphRenderer {
                     timestamp_writes: writes(timed.as_ref()),
                     ..Default::default()
                 });
-                terrain.render_shadow(&mut pass, &sm.pipeline, i);
+                if on {
+                    terrain.render_shadow(&mut pass, &sm.pipeline, i);
+                }
             }
             splits = c.splits;
             shadow_info = [
@@ -570,7 +614,7 @@ impl GraphRenderer {
         // TAA jitter: the geometry is drawn a sub-pixel off, the pack sees
         // the offset (this frame's and the last one's) in `pack_frame.jitter`.
         let (tw, th) = (self.targets.width.max(1), self.targets.height.max(1));
-        let jitter = if self.graph.jitter {
+        let jitter = if self.graph.jitter && self.graph.settings.on(PackSetting::AntiAliasing) {
             let [jx, jy] = jitter_pixels(self.frame_index);
             [2.0 * jx / tw as f32, 2.0 * jy / th as f32]
         } else {
@@ -585,6 +629,7 @@ impl GraphRenderer {
             options[i / 4][i % 4] = *v;
         }
         let frame_index = self.frame_index;
+        let settings = self.graph.settings.bits();
         let uniform = |w: u32, h: u32| PackFrameUniform {
             view_proj: cam.view_proj.to_cols_array_2d(),
             inv_view_proj: cam.view_proj.inverse().to_cols_array_2d(),
@@ -601,6 +646,7 @@ impl GraphRenderer {
             shadow_splits: splits,
             shadow_info,
             jitter: [jitter[0], jitter[1], prev_jitter[0], prev_jitter[1]],
+            settings: [settings, 0, 0, 0],
         };
         let (w, h) = (self.targets.width, self.targets.height);
         let clear_sky = wgpu::Color {

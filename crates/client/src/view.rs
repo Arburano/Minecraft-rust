@@ -225,6 +225,7 @@ impl WorldView {
         pack: &render::graph::exec::GraphPack,
         format: wgpu::TextureFormat,
         size: (u32, u32),
+        settings: render::graph::PackSettings,
     ) -> Result<render::graph::exec::GraphRenderer, render::graph::GraphError> {
         let limits = render::graph::GraphLimits {
             width: size.0,
@@ -233,13 +234,14 @@ impl WorldView {
             max_color_attachments: device.limits().max_color_attachments,
             supported: &render::graph::SUPPORTED_STAGES,
         };
-        let result = render::graph::exec::GraphRenderer::new(
+        let result = render::graph::exec::GraphRenderer::new_with(
             device,
             &mut self.terrain,
             pack,
             format,
             size,
             &limits,
+            settings,
         );
         if result.is_err() {
             self.terrain.set_cull_margin(0.0);
