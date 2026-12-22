@@ -352,3 +352,20 @@ The owner's laptop (ASUS TUF Gaming FX505DU, Ryzen 7 3750H, Windows), release, 1
 ### Issues encountered
 
 - 628 columns per second is the tick pacing again (64 per 100 ms), not what the machine can generate. More columns in flight would be faster, for longer turns of the world thread while the columns arrive (their records and a copy of their sections for the pyramid, per tick). The right number wants the frame time measured while the rings generate: the bench route's warm-up, which does not record frames. Left at 64.
+
+## 2026-12-22: CI fix and the edit-after-restart test (cloud autopilot)
+
+### What was done
+
+- CI was red on the last two commits of step 5d: `voxel_lod_sections_are_announced_and_served` still expected every announced section to hold something, although the server now also announces the empty sections of a completed column. The test accepts empty answers and requires at least one section that holds something. The unit test `a_complete_section_column_answers_its_empty_sections` now checks that both kinds are announced.
+- `voxel_lod_rings_are_generated_ahead` covers an edit after a restart: the player digs, and the level-4 section of that footprint is announced, which only the refill can cause. Negative control (1 run): with the `refill_voxel_lod` call commented out the test fails at its 120 s deadline.
+- The same test's restarted server now sets `voxel_lod_ahead = 0`. It had run with the default, which has been "on" since 2026-12-20, so "served before any column arrives" was not what it checked.
+- Run on a cloud VM (4 vCPU): fmt; clippy with `-D warnings` on the workspace (after the first fix) and on `server` (after the new test); `cargo test --release -p server` (after the first fix); the two voxel LOD join tests (after the new test).
+
+### What went wrong
+
+- A release run of the whole workspace's tests did not finish compiling in 22 minutes (thin LTO for every test binary) and was stopped; CI runs the workspace.
+
+### Issues encountered
+
+- What is left needs the laptop: the `far-256` and `far-256-tiles` runs, their screenshots, and the frame time while the rings generate.
