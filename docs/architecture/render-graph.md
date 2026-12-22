@@ -279,3 +279,20 @@ The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "L
 - GPU timestamps per stage and the over-budget notice;
 - entity boxes through a graph;
 - laptop numbers for the frame budget and the CPU recording time with the shadow pass.
+
+## Screen-space ambient occlusion (T1-63)
+
+`render::ssao::SsaoPass`: one full-screen fragment pass over the scene depth. No compute and no normal target, so it serves every terrain path.
+
+- **Input:** the depth image and the projection it was drawn with (`SsaoView`). The normal comes from the depth neighbors, taking the shorter difference on each axis.
+- **Samples:** a spiral over the hemisphere, radius 1 block, rotated per pixel: low 6, medium 10, high 16. A surface more than 2 blocks in front of the point does not count.
+- **Output:** the color target multiplied by `1 - strength * hidden share`; sky is untouched, and the effect fades out from 80 to 160 blocks.
+- **Off:** the pass is not created or run, so the image is bit-identical.
+
+Where it runs (to be wired):
+
+1. After the opaque geometry and before the deferred and translucent passes, on the graph's `depth0` and the color the built-in opaque pass drew. The built-in look applies its fog inside the terrain shader, so there the pass also darkens fogged terrain up to the fade distance; moving fog after the pass is not planned in this version.
+2. A version 2 pack with its own AO must turn the built-in one off. Proposal: the pass runs only for the built-in look and for packs that have no `gbuffer_opaque` of their own.
+3. The far view draws after the graph with its own reversed depth, so it needs its own run with that projection.
+
+Still open: the depth-aware blur, half resolution on the lower modes, the near strength and the GPU cost (not measured).

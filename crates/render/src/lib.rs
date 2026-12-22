@@ -6,6 +6,7 @@ pub mod far;
 pub mod graph;
 pub mod outline;
 pub mod selection;
+pub mod ssao;
 pub mod terrain;
 
 use serde::Serialize;
