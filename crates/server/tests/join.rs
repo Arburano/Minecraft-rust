@@ -513,7 +513,8 @@ fn voxel_lod_sections_are_announced_and_served() {
 
 /// T1-59 step 4b: with generation ahead, level-4 voxel LOD sections (each
 /// needs 16 × 16 columns) are announced although the player streams only
-/// 5 × 5 columns.
+/// 5 × 5 columns. Step 4c: after a restart the saved sections are served,
+/// and an edit in their footprint brings its columns back.
 #[test]
 fn voxel_lod_rings_are_generated_ahead() {
     let dir = temp_world("voxel-ahead");
@@ -543,11 +544,16 @@ fn voxel_lod_rings_are_generated_ahead() {
         let deadline = Instant::now() + Duration::from_secs(120);
         let left = || deadline.saturating_duration_since(Instant::now());
         let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
+        // The footprint under the player: the one an edit there touches.
+        let c = column_of(j.spawn.position);
+        let under = (c.x.div_euclid(16), c.z.div_euclid(16));
         loop {
             let e =
                 tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await??;
             if let Some(ServerEvent::LodSectionsChanged { sections, .. }) = e
-                && let Some(k) = sections.iter().find(|k| k.level == 4)
+                && let Some(k) = sections
+                    .iter()
+                    .find(|k| k.level == 4 && (k.x, k.z) == under)
             {
                 return Ok(*k);
             }
@@ -572,6 +578,7 @@ fn voxel_lod_rings_are_generated_ahead() {
     );
     config.view_distance = 2;
     config.threads = 2;
+    config.voxel_lod_ahead = 0;
     let server = Server::start(config).expect("server restarts");
     let served: anyhow::Result<()> = rt.block_on(async {
         let j = join(server.local_addr(), "after").await?;
@@ -589,6 +596,9 @@ fn voxel_lod_rings_are_generated_ahead() {
                 }
             }
         });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
         let (mut send, _recv) = j.conn.open_bi().await?;
         write_message(
             &mut send,
@@ -604,6 +614,54 @@ fn voxel_lod_rings_are_generated_ahead() {
         assert_eq!(p.key, key);
         let (raw, _) = p.decode()?;
         world::Section::decode(&raw)?;
+
+        // Dig the block under the player until the server accepts it (the
+        // player may still be waiting for its ground). The 5 × 5 streamed
+        // columns cannot complete a level-4 section, so its announcement
+        // means the edit queued the rest of the footprint.
+        let ground = protocol::BlockXyz {
+            x: j.spawn.position[0].floor() as i32,
+            y: j.spawn.position[1].floor() as i32 - 1,
+            z: j.spawn.position[2].floor() as i32,
+        };
+        let (mut seq, mut dug) = (0, false);
+        let mut dig = protocol::ClientEvent::Dig {
+            seq,
+            dimension: j.spawn.dimension,
+            pos: ground,
+        };
+        write_message(&mut send, &dig).await?;
+        loop {
+            match tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await?? {
+                Some(ServerEvent::BlockAck {
+                    seq: acked,
+                    accepted,
+                }) if acked == seq => {
+                    if accepted {
+                        dug = true;
+                        continue;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    seq += 1;
+                    dig = protocol::ClientEvent::Dig {
+                        seq,
+                        dimension: j.spawn.dimension,
+                        pos: ground,
+                    };
+                    write_message(&mut send, &dig).await?;
+                }
+                Some(ServerEvent::LodSectionsChanged { sections, .. })
+                    if sections
+                        .iter()
+                        .any(|k| k.level == 4 && (k.x, k.z) == (key.x, key.z)) =>
+                {
+                    assert!(dug, "announced before the edit");
+                    break;
+                }
+                Some(_) => {}
+                None => anyhow::bail!("events ended"),
+            }
+        }
         Ok(())
     });
     drop(server);
