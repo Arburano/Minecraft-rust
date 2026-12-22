@@ -1214,6 +1214,10 @@ mod tests {
         assert_eq!(lod.empty(top), None, "3 of 4 columns");
         lod.columns(0, vec![(ColumnPos { x: 1, z: 1 }, air())]);
         lod.flush();
+        // The completed column names its served and its empty sections.
+        let changed = lod.take_changed(0);
+        assert!(changed.contains(&(1, (0, 0, 0))), "{changed:?}");
+        assert!(changed.contains(&(1, (0, 1, 0))), "{changed:?}");
         assert!(!served(&lod.section(bottom).expect("a block")).0.all_air());
         assert_eq!(lod.section(top), None, "air is not kept as a message");
         let bytes = lod.empty(top).expect("complete and empty");

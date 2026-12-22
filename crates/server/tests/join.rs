@@ -460,7 +460,9 @@ fn voxel_lod_sections_are_announced_and_served() {
             },
         )
         .await?;
-        let mut got = 0;
+        // An announced section holds something, or its column completed and
+        // it is all air: both are answered.
+        let (mut got, mut holding) = (0, 0);
         while got < asked.len() {
             let Some(p) = tokio::time::timeout(left(), rx.recv()).await? else {
                 anyhow::bail!("streams ended");
@@ -470,9 +472,10 @@ fn voxel_lod_sections_are_announced_and_served() {
             let (raw, emitters) = p.decode()?;
             let (section, used) = world::Section::decode(&raw)?;
             assert_eq!(used, raw.len());
-            assert!(!section.all_air() || !emitters.is_empty());
+            holding += usize::from(!section.all_air() || !emitters.is_empty());
             got += 1;
         }
+        assert!(holding > 0, "every announced section is empty");
         // Step 5b: a complete section column answers a section that is all
         // air with an empty one (a client tells air from "not generated
         // yet"): the top of the world over a served level-1 section.
