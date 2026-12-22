@@ -103,7 +103,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-52](stage-1/T1-52-measurements.md) | Measurements: frame cost per graphics option; faster world-map `get_block` / `set_block` | T1-50 | agent (cloud autopilot) + laptop | needs-owner (laptop run of the option table) |
 | [T1-46](stage-1/T1-46-biome-tints.md) | Biome tints for grass and leaves: biome index per column, tint atlas, shader | T1-38 | agent (cloud autopilot) + laptop | needs-owner (laptop look check) |
 | [T1-43](stage-1/T1-43-edits-in-far-lod.md) | Edits in the far LOD: edited column surfaces in the tiles, `LodChanged`, saved surfaces | T1-28 | agent (cloud autopilot) | done |
-| [T1-53](stage-1/T1-53-shadows-switch-for-packs.md) | Shadows and anti-aliasing switches for shader packs | T1-48 | agent (cloud autopilot) | todo (ADR-0021 accepted) |
+| [T1-53](stage-1/T1-53-shadows-switch-for-packs.md) | Shadows and anti-aliasing switches for shader packs | T1-48 | agent (cloud autopilot) | needs-owner (look check) |
 | [T1-57](stage-1/T1-57-crlf-shader-composition.md) | Shader composition must not depend on the checkout's line endings (Windows: the pack fails to load) | — | agent (laptop) | done |
 | [T1-58](stage-1/T1-58-inventory-and-game-modes.md) | Inventory, items (blocks), survival and creative game modes, F4 switcher | T1-38, T1-49, T2-08 | agent (cloud) | done (owner: look and feel check) |
 | [T1-59](stage-1/T1-59-voxel-lod-and-mips.md) | Voxel LOD sections and mips: real 3D far shapes, server pyramid L1–L4 (ADR first) | T1-43 | agent (cloud autopilot) + owner decision | needs-owner (laptop: frame time and look, `far-256` against `far-256-tiles`; part 2 code done 2026-12-22) |

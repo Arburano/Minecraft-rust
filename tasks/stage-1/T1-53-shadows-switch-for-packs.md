@@ -1,6 +1,6 @@
 # T1-53. Shadows and anti-aliasing switches for shader packs
 
-- **Status:** todo (ADR-0021 accepted by the owner 2026-12-07, option A)
+- **Status:** needs-owner (look check on the laptop; code done 2026-12-22)
 - **Depends on:** — (follow-up of T1-48)
 - **Owner:** agent (cloud autopilot) + owner decision
 
@@ -10,7 +10,7 @@
 
 ## Design
 
-[`render-graph.md`, "Shadows and anti-aliasing switches (T1-53, design)"](../../docs/architecture/render-graph.md). Shadows need no contract change. Anti-aliasing does: the engine cannot tell which pack pass is TAA. [ADR-0021](../../docs/adr/0021-optional-pack-passes.md) (Proposed) adds `when = "…"` to `[[pass]]`, valid only for in-place passes, and `pack_frame.settings`.
+[`render-graph.md`, "Engine setting switches (T1-53)"](../../docs/architecture/render-graph.md). Shadows need no contract change. Anti-aliasing does: the engine cannot tell which pack pass is TAA. [ADR-0021](../../docs/adr/0021-optional-pack-passes.md) (Accepted) adds `when = "…"` to `[[pass]]`, valid only for in-place passes, and `pack_frame.settings`.
 
 ## Owner decision (2026-12-07)
 

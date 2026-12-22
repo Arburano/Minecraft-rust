@@ -89,6 +89,8 @@ The hook interface has a version (`hook_version`). A change that breaks packs ra
 - `shadowtex0` and `pack_shadow(world, normal)` in full-screen passes;
 - `jitter = true` with `pack_frame.jitter`.
 
+The player can turn optional effects off (T1-53, [ADR-0021](../adr/0021-optional-pack-passes.md)). Mark a `deferred` or `composite` pass with `when = "shadows"`, `"anti_aliasing"`, `"blur"`, `"light_rays"` or `"dynamic_light"` and it does not run with that setting off. Such a pass must write only targets it also reads, and nothing else may read a history target it writes. `pack_frame.settings` has one bit per setting that is on (1, 2, 4, 8, 16 in that order). With shadows off, `pack_shadow` returns 1 without any `when`. Shader packs change only the picture, never mechanics.
+
 Translucent passes, `setup` and colored shadows come later; a pack that declares them is refused with a message naming the pass and the built-in look stays. Examples:
 
 - [`docs/examples/shaderpacks/sunlit-deferred/`](../examples/shaderpacks/sunlit-deferred/): G-buffer, deferred sun lighting with fog from depth, tone mapping and a vignette;
