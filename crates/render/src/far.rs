@@ -185,6 +185,42 @@ struct GpuMesh {
     max: Vec3,
 }
 
+/// Appends the meshes to draw: those in the frustum, and of the tiles only
+/// the `selected` ones when there is a selection (T1-61). The selected
+/// tiles are looked up one by one, so their cost follows the selection, not
+/// the resident count.
+fn cull(
+    meshes: &HashMap<FarKey, GpuMesh>,
+    selected: Option<&[TileKey]>,
+    frustum: &Frustum,
+    visible: &mut Vec<(bool, crate::arena::Range)>,
+) {
+    let mut see = |tile: bool, m: &GpuMesh| {
+        if frustum.intersects(m.min, m.max) {
+            visible.push((tile, m.range));
+        }
+    };
+    match selected {
+        Some(selected) => {
+            for key in selected {
+                if let Some(m) = meshes.get(&FarKey::Tile(*key)) {
+                    see(true, m);
+                }
+            }
+            for (key, m) in meshes {
+                if !matches!(key, FarKey::Tile(_)) {
+                    see(false, m);
+                }
+            }
+        }
+        None => {
+            for (key, m) in meshes {
+                see(matches!(key, FarKey::Tile(_)), m);
+            }
+        }
+    }
+}
+
 /// Draws the far LOD: height tiles and squares of voxel sections.
 pub struct LodRenderer {
     /// Squares of voxel sections (T1-59).
@@ -220,6 +256,8 @@ pub struct LodRenderer {
     /// Visible meshes (whether a tile, and the range), squares first, then
     /// by block and offset.
     visible: Vec<(bool, crate::arena::Range)>,
+    /// The height tiles to draw (T1-61): `None` draws every resident one.
+    selected: Option<Vec<TileKey>>,
     /// Meshes that did not fit in a block (never expected; counted).
     pub rejected: u64,
 }
@@ -439,6 +477,7 @@ impl LodRenderer {
             arena: crate::arena::Arena::new(BLOCK_VERTICES),
             blocks: Vec::new(),
             visible: Vec::new(),
+            selected: None,
             rejected: 0,
         }
     }
@@ -664,6 +703,21 @@ impl LodRenderer {
         pass.draw(0..3, 0..1);
     }
 
+    /// The height tiles to draw, as `lod::traversal::select` chose them
+    /// (T1-61): other resident tiles stay uploaded and are not drawn, and
+    /// squares of voxel sections are drawn as before. `None` draws every
+    /// resident tile.
+    pub fn set_selected(&mut self, keys: Option<&[TileKey]>) {
+        match keys {
+            Some(keys) => {
+                let list = self.selected.get_or_insert_default();
+                list.clear();
+                list.extend_from_slice(keys);
+            }
+            None => self.selected = None,
+        }
+    }
+
     /// Camera, fog and culling for this frame: `view_proj` must reach the
     /// far view distance, with reversed depth (near plane at 1, see
     /// [`crate::terrain::camera::perspective`] with near and far swapped).
@@ -687,12 +741,12 @@ impl LodRenderer {
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
-        for (key, m) in &self.meshes {
-            if frustum.intersects(m.min, m.max) {
-                let tile = matches!(key, FarKey::Tile(_));
-                self.visible.push((tile, m.range));
-            }
-        }
+        cull(
+            &self.meshes,
+            self.selected.as_deref(),
+            &frustum,
+            &mut self.visible,
+        );
         // Squares first, then tiles; within each, every block is bound
         // once and its ranges are drawn in order.
         self.visible
@@ -864,8 +918,43 @@ pub fn terrain_depth(d: f32, near: f32, far: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{lod_view_distance, terrain_depth};
+    use std::collections::HashMap;
+
+    use glam::Vec3;
+    use lod::{FarKey, SquareKey, TileKey};
+
+    use super::{GpuMesh, cull, lod_view_distance, terrain_depth};
     use crate::terrain::camera::perspective;
+    use crate::terrain::culling::Frustum;
+
+    #[test]
+    fn a_selection_limits_the_tiles_and_leaves_the_squares() {
+        let mut arena = crate::arena::Arena::new(1024);
+        let mut meshes = HashMap::new();
+        let tile = |x| TileKey { level: 1, x, z: 0 };
+        let square = FarKey::Section(SquareKey {
+            level: 1,
+            x: 0,
+            z: 0,
+        });
+        for key in [FarKey::Tile(tile(0)), FarKey::Tile(tile(1)), square] {
+            let range = arena.alloc(6).expect("room");
+            // All in front of the camera.
+            let (min, max) = (Vec3::new(-1.0, -1.0, -20.0), Vec3::new(1.0, 1.0, -10.0));
+            meshes.insert(key, GpuMesh { range, min, max });
+        }
+        let frustum = Frustum::from_view_proj(perspective(1.2, 1.0, 100.0, 1.0));
+        let count = |selected: Option<&[TileKey]>| {
+            let mut visible = Vec::new();
+            cull(&meshes, selected, &frustum, &mut visible);
+            let tiles = visible.iter().filter(|v| v.0).count();
+            (tiles, visible.len() - tiles)
+        };
+        assert_eq!(count(None), (2, 1));
+        // A tile that is not resident is skipped.
+        assert_eq!(count(Some(&[tile(1), tile(7)])), (1, 1));
+        assert_eq!(count(Some(&[])), (0, 1));
+    }
 
     /// Depth of a point `d` blocks ahead through a projection matrix.
     fn project(m: glam::Mat4, d: f32) -> f32 {

@@ -2,15 +2,35 @@
 //! world around a camera, meshed and drawn by `LodRenderer` offscreen, saved
 //! as a PNG. For checking rings, skirts, colors and fog without a window:
 //! `far_preview <out.png> [seed] [far chunks] [x z height yaw_degrees]`.
+//! With `SELECT=1` the tiles are chosen by screen-space error instead of the
+//! rings (`lod::traversal`, T1-61), to compare the level borders.
+
+use std::collections::HashMap;
 
 use glam::Vec3;
-use lod::{LodTile, mesh_tile, ring_tiles};
+use lod::traversal::{Bounds, Detail, Nodes, Selection, select};
+use lod::{LodTile, TileKey, mesh_tile, ring_tiles};
 use render::terrain::camera::{look_to, perspective};
 use world::WorldBounds;
 use worldgen::{GenContext, WorldgenConfig};
 
 const W: u32 = 1280;
 const H: u32 = 720;
+
+/// Every sampled tile with its least and greatest height.
+struct Sampled(HashMap<TileKey, (LodTile, (f32, f32))>);
+
+impl Nodes for Sampled {
+    fn resident(&self, key: TileKey) -> bool {
+        self.0.contains_key(&key)
+    }
+    fn heights(&self, key: TileKey) -> (f32, f32) {
+        self.0.get(&key).map_or((0.0, 256.0), |t| t.1)
+    }
+    fn visible(&self, _: Bounds) -> bool {
+        true
+    }
+}
 
 fn main() {
     let mut a = std::env::args().skip(1);
@@ -34,25 +54,59 @@ fn main() {
     let ground = ctx.top(x as i32, z as i32).0 as f32;
     let eye = Vec3::new(x, ground + height, z);
     let dir = Vec3::new(-yaw.to_radians().sin(), -0.12, -yaw.to_radians().cos()).normalize();
-    let mut keys = Vec::new();
-    // The full-data area (12 chunks) is left empty: the terrain covers it.
-    ring_tiles(
-        f64::from(x),
-        f64::from(z),
-        12.0 * 16.0,
-        far_chunks * 16.0,
-        &mut keys,
-    );
-    let t = std::time::Instant::now();
-    let tiles: Vec<LodTile> = keys
-        .iter()
-        .map(|&k| {
-            LodTile::sample(k, |sx, sz| {
-                let (h, b) = ctx.top(sx, sz);
-                (h as i16, b.0)
-            })
+    let sample = |k: TileKey| {
+        LodTile::sample(k, |sx, sz| {
+            let (h, b) = ctx.top(sx, sz);
+            (h as i16, b.0)
         })
-        .collect();
+    };
+    let t = std::time::Instant::now();
+    let tiles: Vec<LodTile> = if std::env::var_os("SELECT").is_some() {
+        // 1080p and 70°, the rule's default: about today's rings.
+        let detail = Detail {
+            focal_px: 771.0,
+            node_px: 512.0,
+        };
+        let mut nodes = Sampled(HashMap::new());
+        let mut selection = Selection::default();
+        loop {
+            let radius = (far_chunks * 16.0) as f32;
+            select(eye.to_array(), detail, radius, &nodes, &mut selection);
+            if selection.request.is_empty() {
+                break;
+            }
+            for &k in &selection.request {
+                let tile = sample(k);
+                let heights = (0..lod::TILE_SAMPLES)
+                    .flat_map(|j| (0..lod::TILE_SAMPLES).map(move |i| (i, j)))
+                    .map(|(i, j)| {
+                        let (x, z) = k.origin();
+                        let step = lod::spacing(k.level);
+                        ctx.top(x + i as i32 * step, z + j as i32 * step).0 as f32
+                    })
+                    .fold((f32::MAX, f32::MIN), |(low, high), h| {
+                        (low.min(h), high.max(h))
+                    });
+                nodes.0.insert(k, (tile, heights));
+            }
+        }
+        selection
+            .draw
+            .iter()
+            .filter_map(|k| nodes.0.remove(k).map(|t| t.0))
+            .collect()
+    } else {
+        let mut keys = Vec::new();
+        // The full-data area (12 chunks) is left empty: the terrain covers it.
+        ring_tiles(
+            f64::from(x),
+            f64::from(z),
+            12.0 * 16.0,
+            far_chunks * 16.0,
+            &mut keys,
+        );
+        keys.into_iter().map(sample).collect()
+    };
     let sampled = t.elapsed();
 
     let instance =
@@ -81,7 +135,8 @@ fn main() {
         far.set_tile(&device, &queue, tile.key, &verts);
     }
     let reach = (far_chunks * 16.0) as f32;
-    let vp = perspective(70f32.to_radians(), W as f32 / H as f32, 2.0, reach + 256.0)
+    // Reversed depth, as the far pass needs: near and far swapped.
+    let vp = perspective(70f32.to_radians(), W as f32 / H as f32, reach + 256.0, 2.0)
         * look_to(eye, dir, Vec3::Y);
     let sky = [0.55, 0.72, 0.95];
     far.prepare(&queue, vp, eye, (reach * 0.6, reach), sky);

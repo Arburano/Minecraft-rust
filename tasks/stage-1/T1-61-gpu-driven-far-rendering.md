@@ -1,6 +1,6 @@
 # T1-61. GPU-driven far rendering: hierarchy traversal and indirect draws
 
-- **Status:** in-progress (design in `docs/architecture/lod.md` and the CPU selection `lod::traversal` done; client wiring, GPU passes, setting and report left)
+- **Status:** in-progress (design in `docs/architecture/lod.md` the CPU selection `lod::traversal`, the CPU-time baseline and `LodRenderer::set_selected` done; client wiring, GPU passes, setting and report left)
 - **Depends on:** T1-60 (one buffer arena); T1-59 is not required (works for tiles too)
 - **Owner:** agent (cloud autopilot) + laptop (GPU measurements → `needs-owner`)
 

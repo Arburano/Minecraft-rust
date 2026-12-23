@@ -158,13 +158,29 @@ The goal is a CPU cost of the far view that does not grow with the number of far
 - **Default "detail".** `node_px` ≈ 512 at 1080p and 70° reproduces today's rings at 12 chunks of full data (`128 · focal_px / D0`, `D0` = 192 blocks), that is, a sample spacing of about 16 px.
 - **No holes, one owner.** A split happens only when every child within the far view is resident; otherwise the parent is drawn and the missing children are requested.
 - **Requests do not depend on the view direction** (turning the camera asks for nothing); only the drawn set is frustum-culled.
-- **Reference and fallback:** `lod::traversal::select` (CPU). The GPU walk must choose the same set.
+- **Reference and fallback:** `lod::traversal::select` (CPU). The GPU walk must choose the same set. `LodRenderer::set_selected` draws only a selection (the game does not call it yet).
 
 ### Consequences
 
 - **Parents stay resident.** Today the client holds only the ring tiles; this rule also needs every ancestor of a drawn tile. In a quadtree that is at most about 1/3 more tiles and arena memory (not measured).
 - **Level borders.** Neighbors may differ by the level the rule gives, not by ring; whether the skirts (two spacings down) still close every gap has to be checked on the screenshot route.
 - **Voxel squares (T1-59)** stay the unit of ownership (256 blocks, the second mask); the same rule picks a square's level. The ready mask and the squares mask stay fragment tests.
+
+### Measured on the CPU side (T1-61)
+
+Far pass CPU time per frame (culling, sort, recording; 1,080p `detail`, camera turning), cloud VM, lavapipe, `far_cpu` example, 400 frames, 2–3 runs, p50:
+
+| Far view | Rings: resident / µs | Selection: resident / drawn / µs |
+| --- | --- | --- |
+| 256 | 205 / 117–121 | 261 / 72 / 143–176 |
+| 512 | 261 / 121–126 | 317 / 89 / 163–165 |
+| 1024 | 469 / 128–146 | 525 / 149 / 201–208 |
+
+- The selection keeps 56 more tiles resident at each distance (+12–27 %): the ancestors, and the area under the full data that the ring run leaves out.
+- The CPU selection is **not** cheaper than rings: the walk costs more than the draws it saves at these counts. It is the reference and the fallback, not an optimization.
+- The whole far pass is ≈ 0.1–0.2 ms of CPU at 1,024 chunks on this VM, so the GPU path can save at most that much per frame. The laptop numbers decide whether it is worth its complexity.
+
+`far_preview` with `SELECT=1` draws the selection: at heights 150 and 400 (seed 2026, far view 256) it shows no holes and no visible level borders next to the rings.
 
 ### GPU passes (not written yet)
 
