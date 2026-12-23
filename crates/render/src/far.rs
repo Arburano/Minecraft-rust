@@ -5,12 +5,18 @@
 //! the picture. Tiles also lie under the full-data area (T1-32): a mask of
 //! the columns whose real meshes are ready hides the LOD there, so a column
 //! switches from LOD to terrain only when the terrain can be drawn.
+//!
+//! Squares of voxel LOD sections (T1-59) are drawn in the same pass, from
+//! the same vertex arena. A square is handed over from the tiles as a
+//! whole: a second mask, of squares, hides the tiles under a square that is
+//! drawn from sections (one owner per area), and shows them again the
+//! moment the square's sections are gone.
 
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use lod::{LodVertex, TileKey};
+use lod::{FarKey, LodVertex, TileKey};
 
 use crate::terrain::culling::Frustum;
 
@@ -20,6 +26,11 @@ const FAR_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Edge of the ready-columns mask, in columns (toroidal; it must exceed the
 /// full-data area's width, at most 2 · 32 + 5).
 pub const READY_MASK: usize = 128;
+
+/// Edge of the mask of squares drawn from voxel sections (T1-59), in
+/// squares of 256 blocks (toroidal: 64 squares is 16 km, more than the
+/// rings reach).
+pub const OWNED_MASK: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -33,6 +44,8 @@ struct FarUniform {
     ready: [i32; 4],
     // x, y: this pass's near and far planes; z, w: the terrain's (T1-39)
     planes: [f32; 4],
+    // x, z: the center square of the mask of squares; w: 1 when it is in use
+    owned: [i32; 4],
 }
 
 const SHADER: &str = "
@@ -43,10 +56,13 @@ struct FarUniform {
     sky: vec4<f32>,
     ready: vec4<i32>,
     planes: vec4<f32>,
+    owned: vec4<i32>,
 }
 @group(0) @binding(0) var<uniform> u: FarUniform;
 // 1 where the column's real terrain is drawn (T1-32).
 @group(0) @binding(1) var ready_mask: texture_2d<u32>;
+// 1 where a square is drawn from voxel sections (T1-59).
+@group(0) @binding(2) var owned_mask: texture_2d<u32>;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
@@ -82,8 +98,34 @@ fn shade(in: Out) -> vec4<f32> {
     return vec4<f32>(mix(in.color, u.sky.rgb, f * f), 1.0);
 }
 
+// Whether the point lies in a square that is drawn from voxel sections:
+// the height tiles are hidden there (T1-59).
+fn under_sections(p: vec2<f32>) -> bool {
+    if u.owned.w == 0 {
+        return false;
+    }
+    let s = vec2<i32>(floor(p / 256.0));
+    let off = s - u.owned.xy;
+    // OWNED_MASK and half of it.
+    if !all(abs(off) < vec2<i32>(32)) {
+        return false;
+    }
+    let n = 64;
+    let t = ((s % n) + n) % n;
+    return textureLoad(owned_mask, t, 0).r != 0u;
+}
+
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+// Height tiles: not under a square drawn from sections.
+@fragment
+fn fs_tile(in: Out) -> @location(0) vec4<f32> {
+    if under_sections(in.world.xz) {
+        discard;
+    }
     return shade(in);
 }
 
@@ -93,6 +135,17 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_behind(in: Out) -> @location(0) vec4<f32> {
     if textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0) < 1.0 {
+        discard;
+    }
+    return shade(in);
+}
+
+@fragment
+fn fs_behind_tile(in: Out) -> @location(0) vec4<f32> {
+    if textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0) < 1.0 {
+        discard;
+    }
+    if under_sections(in.world.xz) {
         discard;
     }
     return shade(in);
@@ -121,21 +174,63 @@ fn fs_handover(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
 ";
 
 /// Vertices per arena block: 2²¹ × 16 bytes = 32 MiB per vertex buffer
-/// (T1-60). A far view of 256 chunks is ≈ 2.5 M vertices (lod.md), so one
-/// or two blocks; a single tile is far smaller than a block.
+/// (T1-60). A far view of 256 chunks is ≈ 2.5 M vertices of tiles and as
+/// many of voxel sections (lod.md), so three or four blocks; a single tile
+/// or square is far smaller than a block (a square is ≈ 0.1 M at level 1).
 const BLOCK_VERTICES: u32 = 1 << 21;
 
-struct GpuTile {
+struct GpuMesh {
     range: crate::arena::Range,
     min: Vec3,
     max: Vec3,
 }
 
-/// Draws far-LOD tiles.
+/// Appends the meshes to draw: those in the frustum, and of the tiles only
+/// the `selected` ones when there is a selection (T1-61). The selected
+/// tiles are looked up one by one, so their cost follows the selection, not
+/// the resident count.
+fn cull(
+    meshes: &HashMap<FarKey, GpuMesh>,
+    selected: Option<&[TileKey]>,
+    frustum: &Frustum,
+    visible: &mut Vec<(bool, crate::arena::Range)>,
+) {
+    let mut see = |tile: bool, m: &GpuMesh| {
+        if frustum.intersects(m.min, m.max) {
+            visible.push((tile, m.range));
+        }
+    };
+    match selected {
+        Some(selected) => {
+            for key in selected {
+                if let Some(m) = meshes.get(&FarKey::Tile(*key)) {
+                    see(true, m);
+                }
+            }
+            for (key, m) in meshes {
+                if !matches!(key, FarKey::Tile(_)) {
+                    see(false, m);
+                }
+            }
+        }
+        None => {
+            for (key, m) in meshes {
+                see(matches!(key, FarKey::Tile(_)), m);
+            }
+        }
+    }
+}
+
+/// Draws the far LOD: height tiles and squares of voxel sections.
 pub struct LodRenderer {
+    /// Squares of voxel sections (T1-59).
     pipeline: wgpu::RenderPipeline,
-    /// Draws only where a render graph's scene depth is empty (T1-31).
+    /// Height tiles, hidden under the squares drawn from sections.
+    tiles: wgpu::RenderPipeline,
+    /// The same two, drawn only where a render graph's scene depth is
+    /// empty (T1-31).
     behind: wgpu::RenderPipeline,
+    behind_tiles: wgpu::RenderPipeline,
     behind_layout: wgpu::BindGroupLayout,
     /// Writes this pass's depth into the terrain's (T1-39).
     handover: wgpu::RenderPipeline,
@@ -149,14 +244,21 @@ pub struct LodRenderer {
     mask: wgpu::Texture,
     mask_bytes: Vec<u8>,
     ready: [i32; 4],
-    tiles: HashMap<TileKey, GpuTile>,
+    /// The mask of squares drawn from voxel sections (T1-59).
+    owned: wgpu::Texture,
+    owned_bytes: Vec<u8>,
+    owned_center: [i32; 4],
+    meshes: HashMap<FarKey, GpuMesh>,
     /// Ranges of the far meshes in a few large vertex buffers (T1-60).
     arena: crate::arena::Arena,
     /// One vertex buffer per arena block.
     blocks: Vec<wgpu::Buffer>,
-    /// Visible tiles' ranges, sorted by block and offset.
-    visible: Vec<crate::arena::Range>,
-    /// Tiles that did not fit in a block (never expected; counted).
+    /// Visible meshes (whether a tile, and the range), squares first, then
+    /// by block and offset.
+    visible: Vec<(bool, crate::arena::Range)>,
+    /// The height tiles to draw (T1-61): `None` draws every resident one.
+    selected: Option<Vec<TileKey>>,
+    /// Meshes that did not fit in a block (never expected; counted).
     pub rejected: u64,
 }
 
@@ -191,6 +293,16 @@ impl LodRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -214,6 +326,21 @@ impl LodRenderer {
             view_formats: &[],
         });
         let mask_view = mask.create_view(&Default::default());
+        let owned = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("far lod sections mask"),
+            size: wgpu::Extent3d {
+                width: OWNED_MASK as u32,
+                height: OWNED_MASK as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let owned_view = owned.create_view(&Default::default());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("far lod"),
             layout: &layout,
@@ -225,6 +352,10 @@ impl LodRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&owned_view),
                 },
             ],
         });
@@ -294,7 +425,9 @@ impl LodRenderer {
             })
         };
         let pipeline = make(&pipeline_layout, "fs");
+        let tiles = make(&pipeline_layout, "fs_tile");
         let behind = make(&behind_pipeline_layout, "fs_behind");
+        let behind_tiles = make(&behind_pipeline_layout, "fs_behind_tile");
         let handover = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("far lod depth hand-over"),
             layout: Some(&behind_pipeline_layout),
@@ -324,7 +457,9 @@ impl LodRenderer {
         });
         Self {
             pipeline,
+            tiles,
             behind,
+            behind_tiles,
             handover,
             depth_bind: None,
             planes: [1.0, 2.0, 0.1, 1.0],
@@ -335,24 +470,29 @@ impl LodRenderer {
             mask,
             mask_bytes: vec![0; READY_MASK * READY_MASK],
             ready: [0; 4],
-            tiles: HashMap::new(),
+            owned,
+            owned_bytes: vec![0; OWNED_MASK * OWNED_MASK],
+            owned_center: [0; 4],
+            meshes: HashMap::new(),
             arena: crate::arena::Arena::new(BLOCK_VERTICES),
             blocks: Vec::new(),
             visible: Vec::new(),
+            selected: None,
             rejected: 0,
         }
     }
 
-    /// Uploads (or replaces) a tile's mesh into a free range of the arena,
-    /// adding a vertex buffer when the arena grows.
-    pub fn set_tile(
+    /// Uploads (or replaces) a far mesh, a tile's or a square of voxel
+    /// sections, into a free range of the arena, adding a vertex buffer
+    /// when the arena grows.
+    pub fn set_mesh(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        key: TileKey,
+        key: FarKey,
         vertices: &[LodVertex],
     ) {
-        self.remove_tile(key);
+        self.remove(key);
         if vertices.is_empty() {
             return;
         }
@@ -386,20 +526,38 @@ impl LodRenderer {
             min = min.min(p);
             max = max.max(p);
         }
-        self.tiles.insert(key, GpuTile { range, min, max });
+        self.meshes.insert(key, GpuMesh { range, min, max });
     }
 
-    /// Drops a tile.
-    pub fn remove_tile(&mut self, key: TileKey) {
-        if let Some(t) = self.tiles.remove(&key) {
+    /// A height tile's mesh.
+    pub fn set_tile(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: TileKey,
+        vertices: &[LodVertex],
+    ) {
+        self.set_mesh(device, queue, FarKey::Tile(key), vertices);
+    }
+
+    /// Drops a far mesh.
+    pub fn remove(&mut self, key: FarKey) {
+        if let Some(t) = self.meshes.remove(&key) {
             self.arena.free(t.range);
         }
     }
 
-    /// Drops every tile (far view turned off, another dimension).
+    /// Drops a height tile.
+    pub fn remove_tile(&mut self, key: TileKey) {
+        self.remove(FarKey::Tile(key));
+    }
+
+    /// Drops every far mesh (far view turned off, another dimension). The
+    /// squares' mask goes blank with them: the tiles show everywhere.
     pub fn clear(&mut self) {
-        self.tiles.clear();
+        self.meshes.clear();
         self.arena.reset();
+        self.owned_center = [0; 4];
     }
 
     /// The far meshes' vertex arena (debug screen).
@@ -408,10 +566,60 @@ impl LodRenderer {
         self.arena.stats()
     }
 
-    /// Tiles resident.
+    /// Height tiles resident.
     #[must_use]
     pub fn tile_count(&self) -> usize {
-        self.tiles.len()
+        self.count_kind(true)
+    }
+
+    /// Squares of voxel sections resident (T1-59).
+    #[must_use]
+    pub fn square_count(&self) -> usize {
+        self.count_kind(false)
+    }
+
+    fn count_kind(&self, tile: bool) -> usize {
+        self.meshes
+            .keys()
+            .filter(|k| matches!(k, FarKey::Tile(_)) == tile)
+            .count()
+    }
+
+    /// The squares drawn from voxel sections (T1-59), in squares of 256
+    /// blocks around `center` (the one the player is in; squares farther
+    /// than half the mask are ignored): the height tiles are hidden under
+    /// them. `None` shows the tiles everywhere.
+    pub fn set_owned(
+        &mut self,
+        queue: &wgpu::Queue,
+        center: Option<(i32, i32)>,
+        squares: impl IntoIterator<Item = (i32, i32)>,
+    ) {
+        let Some(center) = center else {
+            self.owned_center = [0; 4];
+            return;
+        };
+        owned_mask_bytes(center, squares, &mut self.owned_bytes);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.owned,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.owned_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(OWNED_MASK as u32),
+                rows_per_image: Some(OWNED_MASK as u32),
+            },
+            wgpu::Extent3d {
+                width: OWNED_MASK as u32,
+                height: OWNED_MASK as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.owned_center = [center.0, center.1, 0, 1];
     }
 
     /// The columns whose real terrain is drawn, around `center` (column
@@ -495,6 +703,21 @@ impl LodRenderer {
         pass.draw(0..3, 0..1);
     }
 
+    /// The height tiles to draw, as `lod::traversal::select` chose them
+    /// (T1-61): other resident tiles stay uploaded and are not drawn, and
+    /// squares of voxel sections are drawn as before. `None` draws every
+    /// resident tile.
+    pub fn set_selected(&mut self, keys: Option<&[TileKey]>) {
+        match keys {
+            Some(keys) => {
+                let list = self.selected.get_or_insert_default();
+                list.clear();
+                list.extend_from_slice(keys);
+            }
+            None => self.selected = None,
+        }
+    }
+
     /// Camera, fog and culling for this frame: `view_proj` must reach the
     /// far view distance, with reversed depth (near plane at 1, see
     /// [`crate::terrain::camera::perspective`] with near and far swapped).
@@ -513,17 +736,21 @@ impl LodRenderer {
             sky: [sky[0], sky[1], sky[2], 1.0],
             ready: self.ready,
             planes: self.planes,
+            owned: self.owned_center,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(view_proj);
         self.visible.clear();
-        for t in self.tiles.values() {
-            if frustum.intersects(t.min, t.max) {
-                self.visible.push(t.range);
-            }
-        }
-        // Each block is bound once, then its ranges are drawn in order.
-        self.visible.sort_unstable_by_key(|r| (r.block, r.offset));
+        cull(
+            &self.meshes,
+            self.selected.as_deref(),
+            &frustum,
+            &mut self.visible,
+        );
+        // Squares first, then tiles; within each, every block is bound
+        // once and its ranges are drawn in order.
+        self.visible
+            .sort_unstable_by_key(|v| (v.0, v.1.block, v.1.offset));
     }
 
     /// Records the far pass into `target` (`width`×`height`), clearing it
@@ -540,8 +767,9 @@ impl LodRenderer {
     }
 
     /// Records the far pass over a finished picture (a shader pack's render
-    /// graph, T1-31): tiles are drawn only where `scene_depth` (the same
-    /// size as `target`) is still 1.0, so everything the scene drew stays.
+    /// graph, T1-31): far meshes are drawn only where `scene_depth` (the
+    /// same size as `target`) is still 1.0, so everything the scene drew
+    /// stays.
     pub fn render_behind(
         &mut self,
         device: &wgpu::Device,
@@ -627,24 +855,45 @@ impl LodRenderer {
             }),
             ..Default::default()
         });
-        match behind {
-            Some(b) => {
-                pass.set_pipeline(&self.behind);
-                pass.set_bind_group(1, b, &[]);
-            }
-            None => pass.set_pipeline(&self.pipeline),
+        if let Some(b) = behind {
+            pass.set_bind_group(1, b, &[]);
         }
         pass.set_bind_group(0, &self.bind, &[]);
-        let mut bound = None;
-        for r in &self.visible {
-            if bound != Some(r.block) {
+        let (squares, tiles) = match behind {
+            Some(_) => (&self.behind, &self.behind_tiles),
+            None => (&self.pipeline, &self.tiles),
+        };
+        // (Whether a tile, block): the pipeline changes with the kind, the
+        // vertex buffer with the block.
+        let mut bound: Option<(bool, u32)> = None;
+        for &(tile, r) in &self.visible {
+            if bound != Some((tile, r.block)) {
                 let Some(b) = self.blocks.get(r.block as usize) else {
                     continue;
                 };
+                pass.set_pipeline(if tile { tiles } else { squares });
                 pass.set_vertex_buffer(0, b.slice(..));
-                bound = Some(r.block);
+                bound = Some((tile, r.block));
             }
             pass.draw(r.offset..r.offset + r.len, 0..1);
+        }
+    }
+}
+
+/// Fills `out` (`OWNED_MASK`² bytes, rows of squares along x) with the mask
+/// of [`LodRenderer::set_owned`]: 1 in each square, 0 elsewhere.
+fn owned_mask_bytes(
+    center: (i32, i32),
+    squares: impl IntoIterator<Item = (i32, i32)>,
+    out: &mut [u8],
+) {
+    let (n, half) = (OWNED_MASK as i32, OWNED_MASK as i32 / 2);
+    out.fill(0);
+    for (x, z) in squares {
+        // A farther square would wrap onto a nearer one.
+        if (x - center.0).abs() < half && (z - center.1).abs() < half {
+            let i = z.rem_euclid(n) as usize * OWNED_MASK + x.rem_euclid(n) as usize;
+            out[i] = 1;
         }
     }
 }
@@ -669,8 +918,43 @@ pub fn terrain_depth(d: f32, near: f32, far: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{lod_view_distance, terrain_depth};
+    use std::collections::HashMap;
+
+    use glam::Vec3;
+    use lod::{FarKey, SquareKey, TileKey};
+
+    use super::{GpuMesh, cull, lod_view_distance, terrain_depth};
     use crate::terrain::camera::perspective;
+    use crate::terrain::culling::Frustum;
+
+    #[test]
+    fn a_selection_limits_the_tiles_and_leaves_the_squares() {
+        let mut arena = crate::arena::Arena::new(1024);
+        let mut meshes = HashMap::new();
+        let tile = |x| TileKey { level: 1, x, z: 0 };
+        let square = FarKey::Section(SquareKey {
+            level: 1,
+            x: 0,
+            z: 0,
+        });
+        for key in [FarKey::Tile(tile(0)), FarKey::Tile(tile(1)), square] {
+            let range = arena.alloc(6).expect("room");
+            // All in front of the camera.
+            let (min, max) = (Vec3::new(-1.0, -1.0, -20.0), Vec3::new(1.0, 1.0, -10.0));
+            meshes.insert(key, GpuMesh { range, min, max });
+        }
+        let frustum = Frustum::from_view_proj(perspective(1.2, 1.0, 100.0, 1.0));
+        let count = |selected: Option<&[TileKey]>| {
+            let mut visible = Vec::new();
+            cull(&meshes, selected, &frustum, &mut visible);
+            let tiles = visible.iter().filter(|v| v.0).count();
+            (tiles, visible.len() - tiles)
+        };
+        assert_eq!(count(None), (2, 1));
+        // A tile that is not resident is skipped.
+        assert_eq!(count(Some(&[tile(1), tile(7)])), (1, 1));
+        assert_eq!(count(Some(&[])), (0, 1));
+    }
 
     /// Depth of a point `d` blocks ahead through a projection matrix.
     fn project(m: glam::Mat4, d: f32) -> f32 {
@@ -710,9 +994,33 @@ mod tests {
     }
 
     #[test]
-    fn the_shader_uses_the_mask_size() {
-        let n = super::READY_MASK;
-        assert!(super::SHADER.contains(&format!("let n = {n};")));
-        assert!(super::SHADER.contains(&format!("vec2<i32>({})", n / 2)));
+    fn the_shader_uses_the_mask_sizes() {
+        let shader = super::SHADER;
+        for n in [super::READY_MASK, super::OWNED_MASK] {
+            assert!(shader.contains(&format!("let n = {n};")));
+            assert!(shader.contains(&format!("vec2<i32>({})", n / 2)));
+        }
+        // Squares of 256 blocks, as in lod::SQUARE_BLOCKS.
+        assert!(shader.contains(&format!("floor(p / {}.0)", lod::SQUARE_BLOCKS)));
+    }
+
+    /// The mask of squares (T1-59): rows of squares along x, counted from
+    /// the corner of the world, as the shader looks them up.
+    #[test]
+    fn the_squares_mask_is_toroidal_around_the_player() {
+        let n = super::OWNED_MASK;
+        let mut out = vec![u8::MAX; n * n];
+        super::owned_mask_bytes((0, 0), [(1, 2), (-1, -1), (40, 0)], &mut out);
+        assert_eq!(out[2 * n + 1], 1);
+        assert_eq!(out[(n - 1) * n + (n - 1)], 1);
+        // Farther than half the mask: left out, not wrapped onto (−24, 0).
+        assert_eq!(out[40], 0);
+        assert_eq!(out.iter().filter(|&&b| b == 1).count(), 2);
+        assert!(out.iter().all(|&b| b <= 1));
+
+        super::owned_mask_bytes((-3, 5), [(-3, 5), (5, -3)], &mut out);
+        assert_eq!(out[5 * n + (n - 3)], 1);
+        assert_eq!(out[(n - 3) * n + 5], 1);
+        assert_eq!(out.iter().filter(|&&b| b == 1).count(), 2);
     }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use auth::Identity;
 use client::packs::{self, ShaderPack};
 use client::settings::{
-    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, Settings, UPLOAD_BUDGET_MIB,
+    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, ScreenAo, Settings, UPLOAD_BUDGET_MIB,
     default_threads,
 };
 use client::worlds::{self, WorldInfo};
@@ -740,8 +740,14 @@ impl Menu {
         for opt in [
             Opt::SmoothLighting,
             Opt::AmbientOcclusion,
+            Opt::ScreenAo,
             Opt::Fog,
+            Opt::VoxelLod,
             Opt::TranslucentWater,
+            Opt::Shadows,
+            Opt::AntiAliasing,
+            Opt::Blur,
+            Opt::LightRays,
             Opt::TextureFiltering,
             Opt::LoadBudget,
             Opt::UploadBudget,
@@ -957,7 +963,34 @@ impl Menu {
                     d.ambient_occlusion = Some(on);
                 }
             }
+            Opt::ScreenAo => {
+                ui.horizontal(|ui| {
+                    ui.label(t.get("settings.ssao"));
+                    let name = |v: ScreenAo| {
+                        t.get(match v {
+                            ScreenAo::Off => "settings.ssao_off",
+                            ScreenAo::Low => "settings.ssao_low",
+                            ScreenAo::Medium => "settings.ssao_medium",
+                            ScreenAo::High => "settings.ssao_high",
+                        })
+                    };
+                    egui::ComboBox::from_id_salt("ssao")
+                        .selected_text(name(d.ssao))
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                ScreenAo::Off,
+                                ScreenAo::Low,
+                                ScreenAo::Medium,
+                                ScreenAo::High,
+                            ] {
+                                ui.selectable_value(&mut d.ssao, v, name(v));
+                            }
+                        });
+                    cost_badge(ui, cost, &t);
+                });
+            }
             Opt::Fog => check_row(ui, &mut d.fog, t.get("settings.fog"), cost, &t),
+            Opt::VoxelLod => check_row(ui, &mut d.voxel_lod, t.get("settings.voxel_lod"), cost, &t),
             Opt::TextureFiltering => {
                 let mut on = d.render().mipmaps;
                 let before = on;
@@ -973,6 +1006,24 @@ impl Menu {
                 cost,
                 &t,
             ),
+            Opt::Shadows => check_row(ui, &mut d.shadows, t.get("settings.shadows"), cost, &t),
+            Opt::AntiAliasing => check_row(
+                ui,
+                &mut d.anti_aliasing,
+                t.get("settings.anti_aliasing"),
+                cost,
+                &t,
+            ),
+            Opt::Blur => check_row(ui, &mut d.blur, t.get("settings.blur"), cost, &t),
+            Opt::LightRays => {
+                check_row(
+                    ui,
+                    &mut d.light_rays,
+                    t.get("settings.light_rays"),
+                    cost,
+                    &t,
+                );
+            }
             Opt::LoadBudget => {
                 let v = d.load_budget_ms;
                 slider_row(
@@ -1492,8 +1543,14 @@ enum Opt {
     ShowFps,
     SmoothLighting,
     AmbientOcclusion,
+    ScreenAo,
     Fog,
+    VoxelLod,
     TranslucentWater,
+    Shadows,
+    AntiAliasing,
+    Blur,
+    LightRays,
     TextureFiltering,
     LoadBudget,
     UploadBudget,
@@ -1627,6 +1684,14 @@ const ENTRIES: &[Entry] = {
             // it costs as much when smooth lighting is off (lavapipe, VM).
             Some(Cost::Medium),
         ),
+        // A judgment until the laptop measures it (T1-63).
+        entry(
+            Opt::ScreenAo,
+            Advanced,
+            "settings.name.ssao",
+            Some("settings.note.ssao"),
+            Some(Cost::Medium),
+        ),
         entry(
             Opt::Fog,
             Advanced,
@@ -1634,12 +1699,49 @@ const ENTRIES: &[Entry] = {
             Some("settings.note.fog"),
             Some(Cost::Free),
         ),
+        // T1-59: about twice the far pass's vertices near the player, and
+        // the server generates the rings ahead.
+        entry(
+            Opt::VoxelLod,
+            Advanced,
+            "settings.name.voxel_lod",
+            Some("settings.note.voxel_lod"),
+            Some(Cost::Medium),
+        ),
         entry(
             Opt::TranslucentWater,
             Advanced,
             "settings.name.translucent_water",
             Some("settings.note.translucent_water"),
             Some(Cost::Low),
+        ),
+        entry(
+            Opt::Shadows,
+            Advanced,
+            "settings.name.shadows",
+            Some("settings.note.shadows"),
+            Some(Cost::High),
+        ),
+        entry(
+            Opt::AntiAliasing,
+            Advanced,
+            "settings.name.anti_aliasing",
+            Some("settings.note.anti_aliasing"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::Blur,
+            Advanced,
+            "settings.name.blur",
+            Some("settings.note.blur"),
+            Some(Cost::Medium),
+        ),
+        entry(
+            Opt::LightRays,
+            Advanced,
+            "settings.name.light_rays",
+            Some("settings.note.light_rays"),
+            Some(Cost::Medium),
         ),
         entry(
             Opt::TextureFiltering,

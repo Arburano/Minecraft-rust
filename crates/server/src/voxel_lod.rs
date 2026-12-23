@@ -12,7 +12,16 @@
 //! and the emitter list (ADR-0023 decision 3: every voxel whose blocks hold
 //! a light emitter, with the strongest emission, so far torches glow
 //! although the mip rule drops the torch itself). Every player is served
-//! the same bytes.
+//! the same bytes. A complete all-air section is not kept (there are
+//! many): it is answered as an empty section once every column of its
+//! section column arrived ([`VoxelLodService::empty`]), so a client can
+//! tell air from "not generated yet".
+//!
+//! Enclosed air, the air of a section column that is not reached from the
+//! sky within that column, is filled before a section is encoded
+//! ([`lod::enclosed`], ADR-0024): the walls of caves are 87–91 % of the
+//! vertices of the far view, and nobody can see them from outside. The
+//! pyramid keeps that air; only the sections served are filled.
 //!
 //! Served sections are kept in *groups*, one per level-4 section: the
 //! level-4 section and the level 1–3 sections inside its volume. A group is
@@ -27,6 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
+use lod::enclosed::EnclosedAir;
 use lod::pyramid::{Pyramid, SectionKey};
 use lod::voxel::{ClassTable, MAX_VOXEL_LEVEL, MipRule, VoxelClass};
 use protocol::{ChunkStream, LodEmitter, LodSectionKey, LodSectionPayload, Message};
@@ -105,6 +115,10 @@ struct Shared {
     /// Complete sections whose contents changed, per dimension, for
     /// `LodSectionsChanged`.
     changed: HashMap<u8, Vec<(u8, SectionKey)>>,
+    /// Section columns (level, x, z) per dimension whose columns all
+    /// arrived: every section of them is known, also an all-air one, which
+    /// is not kept as a message ([`VoxelLodService::empty`]).
+    complete: HashMap<u8, HashSet<(u8, i32, i32)>>,
 }
 
 impl Shared {
@@ -348,6 +362,9 @@ impl VoxelLodService {
         let emission: Vec<u8> = (0..registry.len())
             .map(|i| u16::try_from(i).map_or(0, |i| registry.props(BlockStateId(i)).light_emission))
             .collect();
+        let opaque: Vec<bool> = (0..registry.len())
+            .map(|i| u16::try_from(i).is_ok_and(|i| registry.props(BlockStateId(i)).opaque))
+            .collect();
         let pyramids: HashMap<u8, Dimension> = dimensions
             .iter()
             .map(|&d| {
@@ -356,6 +373,8 @@ impl VoxelLodService {
                     Dimension {
                         pyramid: Pyramid::new(MipRule::PROPOSED, table.clone()),
                         emitters: Emitters::default(),
+                        filler: EnclosedAir::new(),
+                        filled: HashMap::new(),
                     },
                 )
             })
@@ -374,7 +393,7 @@ impl VoxelLodService {
                     limit,
                     written: Instant::now(),
                 };
-                run(&rx, &mut keeper, pyramids, &emission);
+                run(&rx, &mut keeper, pyramids, &emission, &opaque);
             });
         Arc::new(Self {
             feed,
@@ -427,6 +446,29 @@ impl VoxelLodService {
         s.groups.get(&g)?.sections.get(&lk).cloned()
     }
 
+    /// The `ChunkStream::LodSection` message of a section that is complete,
+    /// all air and has no emitter: an empty section. `None` while a column
+    /// under it has not arrived, so a client can tell air from "not
+    /// generated yet" and hands a square over from tiles to sections only
+    /// as a whole (ADR-0023 decision 6). [`Self::section`] answers
+    /// everything else. Kept per section column, not per section, and not
+    /// saved: after a restart a column is known complete again once its
+    /// columns arrived again.
+    #[must_use]
+    pub fn empty(&self, key: VoxelKey) -> Option<Arc<[u8]>> {
+        let (dimension, level, (x, _, z)) = key;
+        let known = lock(&self.shared)
+            .complete
+            .get(&dimension)
+            .is_some_and(|c| c.contains(&(level, x, z)));
+        if !known {
+            return None;
+        }
+        let mut buf = Vec::new();
+        Section::new().encode(&mut buf);
+        message(dimension, level, key.2, &buf, &[])
+    }
+
     /// Sections of `dimension` that started being served, changed, or
     /// stopped being served since the last call: level and position.
     pub fn take_changed(&self, dimension: u8) -> Vec<(u8, SectionKey)> {
@@ -461,6 +503,17 @@ impl VoxelLodService {
 /// Columns per side of a level-4 footprint (one level-4 section column:
 /// 256 × 256 blocks).
 pub const FOOTPRINT_COLUMNS: i32 = 1 << MAX_VOXEL_LEVEL;
+
+/// The radius to generate ahead around a server whose view distance is
+/// `view_distance` chunks (ADR-0023 decision 6): the voxel LOD rings reach
+/// 16 times the full-data distance (a level-4 voxel is 16 blocks), and the
+/// client's rings grow with that distance up to [`lod::MAX_RING_BASE`]
+/// (12 chunks) only, so neither does this.
+#[must_use]
+pub fn ahead_radius(view_distance: i32) -> i32 {
+    let base = (lod::MAX_RING_BASE / f64::from(world::SECTION_SIZE)) as i32;
+    FOOTPRINT_COLUMNS * view_distance.clamp(0, base)
+}
 
 /// The level-4 footprints to generate ahead around `center` (a column), in
 /// footprint coordinates, nearest first (ADR-0023 decision 6): square rings
@@ -509,6 +562,12 @@ pub fn footprint_columns((fx, fz): (i32, i32), center: ColumnPos) -> Vec<ColumnP
 struct Dimension {
     pyramid: Pyramid,
     emitters: Emitters,
+    /// Finds the air of a section column that nobody can see (ADR-0024).
+    filler: EnclosedAir,
+    /// Per section column (level, x, z): the sections served with their
+    /// enclosed air filled, bit `y`. A section that was filled and is not
+    /// any more is served again too.
+    filled: HashMap<(u8, i32, i32), u64>,
 }
 
 /// A block that emits light: x, z in its column, y from the world bottom,
@@ -735,6 +794,7 @@ fn run(
     keeper: &mut Keeper<'_>,
     mut dims: HashMap<u8, Dimension>,
     emission: &[u8],
+    opaque: &[bool],
 ) {
     loop {
         let first = match rx.recv_timeout(WRITE_EVERY) {
@@ -762,7 +822,7 @@ fn run(
             dim.pyramid
                 .insert_columns(cols.iter().map(|(pos, s)| (*pos, s.as_slice())));
             let lit = dim.emitters.update(&cols, emission);
-            publish(d, dim, lit, keeper);
+            publish(d, dim, lit, keeper, opaque);
         }
         if !flushes.is_empty() || keeper.written.elapsed() >= WRITE_EVERY {
             keeper.save();
@@ -775,43 +835,94 @@ fn run(
 }
 
 /// Re-encodes the sections that changed (blocks or emitters) and those a
-/// batch made complete.
-fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, keeper: &Keeper<'_>) {
-    let p = &mut dim.pyramid;
+/// batch made complete, with their enclosed air filled (ADR-0024). The
+/// fill is that of a whole section column, so a changed section brings
+/// every section of its column whose fill changed along; the pyramid
+/// itself keeps the air.
+fn publish(
+    dimension: u8,
+    dim: &mut Dimension,
+    lit: Vec<(u8, SectionKey)>,
+    keeper: &Keeper<'_>,
+    opaque: &[bool],
+) {
+    let Dimension {
+        pyramid: p,
+        emitters,
+        filler,
+        filled,
+    } = dim;
     let mut keys = p.take_changed();
     // Sections that were built before their last column arrived become
     // complete without changing: publish those too.
-    keys.extend(p.newly_complete());
+    let fresh = p.newly_complete();
+    keys.extend(fresh.iter().copied());
     keys.extend(lit);
     let mut seen = HashSet::with_capacity(keys.len());
-    // Level and position, and the new message (`None`: no longer served).
-    let mut out: Vec<(LevelKey, Option<Arc<[u8]>>)> = Vec::with_capacity(keys.len());
-    let mut buf = Vec::new();
+    // Section columns with something to encode: (level, x, z) → the y's.
+    let mut columns: HashMap<(u8, i32, i32), u64> = HashMap::new();
     for (level, key) in keys {
         if !seen.insert((level, key)) || !p.complete(level, key) {
             continue;
         }
-        let emitters = dim.emitters.of(level, key);
-        let section = p.section(level, key);
-        let bytes = if section.is_none() && emitters.is_empty() {
-            None
-        } else {
-            buf.clear();
-            match section {
-                Some(s) => s.encode(&mut buf),
-                None => Section::new().encode(&mut buf),
-            }
-            message(dimension, level, key, &buf, emitters)
-        };
-        out.push(((level, key), bytes));
+        *columns.entry((level, key.0, key.2)).or_default() |= 1 << key.1;
     }
-    if out.is_empty() {
+    if columns.is_empty() {
         return;
+    }
+    let top = p.height_sections();
+    // Level and position, and the new message (`None`: no longer served).
+    let mut out: Vec<(LevelKey, Option<Arc<[u8]>>)> = Vec::new();
+    let (mut buf, mut column) = (Vec::new(), Vec::<Option<&Section>>::new());
+    for (&(level, x, z), changed) in columns.iter_mut() {
+        // As the pyramid's: y up to the top world section, in this level's
+        // sections.
+        let n = ((top - 1) >> level) + 1;
+        column.clear();
+        for y in 0..n {
+            column.push(p.section(level, (x, y, z)));
+        }
+        let now = filler.scan(&column);
+        let was = if now == 0 {
+            filled.remove(&(level, x, z)).unwrap_or(0)
+        } else {
+            filled.insert((level, x, z), now).unwrap_or(0)
+        };
+        let ys = *changed | was | now;
+        let state = (now != 0)
+            .then(|| fill_state(p, level, (x, z), n, opaque))
+            .flatten();
+        for y in 0..n {
+            if ys >> y & 1 == 0 {
+                continue;
+            }
+            let key = (x, y, z);
+            let (held, lights) = (p.section(level, key).cloned(), emitters.of(level, key));
+            let state = state.filter(|_| now >> y & 1 == 1);
+            let mut section = held.clone().unwrap_or_else(Section::new);
+            if held.is_none() && lights.is_empty() && state.is_none() {
+                out.push(((level, key), None));
+                continue;
+            }
+            if let Some(state) = state {
+                filler.fill(y as usize, &mut section, state);
+            }
+            buf.clear();
+            section.encode(&mut buf);
+            out.push(((level, key), message(dimension, level, key, &buf, lights)));
+        }
     }
     keeper.load(&out, dimension);
     let mut emptied = Vec::new();
     let mut guard = lock(keeper.shared);
     let s = &mut *guard;
+    if !fresh.is_empty() {
+        // One entry per section column (`fresh` lists each of its y).
+        s.complete
+            .entry(dimension)
+            .or_default()
+            .extend(fresh.iter().map(|&(l, (x, _, z))| (l, x, z)));
+    }
     for (k, bytes) in out {
         let g = group_of((dimension, k.0, k.1));
         let group = s.groups.entry(g).or_default();
@@ -852,12 +963,47 @@ fn publish(dimension: u8, dim: &mut Dimension, lit: Vec<(u8, SectionKey)>, keepe
         }
         s.bytes = s.bytes + new - old;
     }
+    // A section of a column that has just completed and holds nothing is
+    // not served, so nothing above names it: announce it too, or a client
+    // that asked before the column was complete waits for its next retry.
+    for &(l, key) in &fresh {
+        let served = s
+            .groups
+            .get(&group_of((dimension, l, key)))
+            .is_some_and(|g| g.sections.contains_key(&(l, key)));
+        if !served {
+            s.changed.entry(dimension).or_default().push((l, key));
+        }
+    }
     drop(guard);
     if let Some(store) = &keeper.store {
         for g in emptied {
             let _ = std::fs::remove_file(store.path(g));
         }
     }
+}
+
+/// What enclosed air is filled with (ADR-0024): the opaque state of the
+/// column's lowest section that holds one, so caves close in rock; `None`
+/// when the column has no opaque block, and then the air stays.
+fn fill_state(
+    p: &Pyramid,
+    level: u8,
+    (x, z): (i32, i32),
+    sections: i32,
+    opaque: &[bool],
+) -> Option<BlockStateId> {
+    let is_opaque = |b: BlockStateId| opaque.get(usize::from(b.0)).copied().unwrap_or(false);
+    for y in 0..sections {
+        if let Some(s) = p.section(level, (x, y, z))
+            && s.may_contain(is_opaque)
+        {
+            return (0..world::SECTION_VOLUME)
+                .map(|i| s.get(i))
+                .find(|b| is_opaque(*b));
+        }
+    }
+    None
 }
 
 /// The `ChunkStream::LodSection` message of one section.
@@ -890,12 +1036,17 @@ mod tests {
             .expect("registry")
     }
 
-    /// A flat column: stone below y 40 (sections counted from the bottom).
-    fn column(registry: &Registry) -> Vec<Section> {
-        let stone = (1..u16::try_from(registry.len()).unwrap_or(1))
+    /// The first opaque state of the registry (the tests' "stone").
+    fn stone(registry: &Registry) -> BlockStateId {
+        (1..u16::try_from(registry.len()).unwrap_or(1))
             .map(BlockStateId)
             .find(|&s| registry.props(s).opaque)
-            .expect("an opaque block");
+            .expect("an opaque block")
+    }
+
+    /// A flat column: stone below y 40 (sections counted from the bottom).
+    fn column(registry: &Registry) -> Vec<Section> {
+        let stone = stone(registry);
         let g = Box::new([stone; SECTION_VOLUME]);
         let full = Section::from_blocks(&g);
         let mut half = Box::new([BlockStateId::AIR; SECTION_VOLUME]);
@@ -915,6 +1066,92 @@ mod tests {
         };
         let (raw, emitters) = p.decode().expect("payload");
         (Section::decode(&raw).expect("section").0, emitters)
+    }
+
+    /// A column with a layer of air closed on every side inside the column
+    /// (blocks y 8..24), stone below and a roof above it up to y 32;
+    /// `shaft` cuts a way up through the roof (x and z 4..6).
+    fn cavity(registry: &Registry, shaft: bool) -> Vec<Section> {
+        let stone = stone(registry);
+        let mut blocks = Box::new([BlockStateId::AIR; 2 * SECTION_VOLUME]);
+        blocks.fill(stone);
+        for y in 8..24 {
+            blocks[y * 256..][..256].fill(BlockStateId::AIR);
+        }
+        if shaft {
+            for y in 24..32 {
+                for z in 4..6 {
+                    blocks[(y * 16 + z) * 16 + 4..][..2].fill(BlockStateId::AIR);
+                }
+            }
+        }
+        let (lower, upper) = (
+            blocks[..SECTION_VOLUME].try_into().expect("16³"),
+            blocks[SECTION_VOLUME..].try_into().expect("16³"),
+        );
+        vec![
+            Section::from_blocks(lower),
+            Section::from_blocks(upper),
+            Section::new(),
+            Section::new(),
+        ]
+    }
+
+    #[test]
+    fn enclosed_air_is_served_filled_and_follows_edits() {
+        let reg = registry();
+        let lod = VoxelLodService::start(&reg, &[0], &VoxelLodStorage::memory());
+        let closed = cavity(&reg, false);
+        let at = |cols: &[Section]| -> Vec<(ColumnPos, Vec<Section>)> {
+            (0..2)
+                .flat_map(|x| (0..2).map(move |z| (ColumnPos { x, z }, cols.to_vec())))
+                .collect()
+        };
+        lod.columns(0, at(&closed));
+        lod.flush();
+        // Level 1, section y 0 (blocks 0..32): the air's middle voxel
+        // (blocks y 10..12).
+        let key = (0, 1, (0, 0, 0));
+        let middle = (5 * 16 + 3) * 16 + 3;
+        let stone = stone(&reg);
+        assert_eq!(
+            served(&lod.section(key).expect("served")).0.get(middle),
+            stone,
+            "the enclosed air is served filled"
+        );
+        // The pyramid keeps the air: the same columns, built the same way.
+        let mut p = Pyramid::new(MipRule::PROPOSED, class_table(&reg));
+        p.insert_columns(at(&closed).iter().map(|(pos, s)| (*pos, s.as_slice())));
+        assert_eq!(
+            p.section(1, (0, 0, 0)).expect("built").get(middle),
+            BlockStateId::AIR
+        );
+        assert!(
+            served(&lod.empty((0, 1, (0, 1, 0))).expect("complete"))
+                .0
+                .all_air(),
+            "the sky over the roof"
+        );
+        // A way up through the roof, in one of the four columns: the air
+        // of the whole section column is open now, and served as air.
+        let mut opened = at(&closed);
+        opened[3].1 = cavity(&reg, true);
+        lod.columns(0, opened);
+        lod.flush();
+        assert_eq!(
+            served(&lod.section(key).expect("served")).0.get(middle),
+            BlockStateId::AIR,
+            "open air is served as air"
+        );
+        assert!(lod.take_changed(0).contains(&(1, (0, 0, 0))));
+        // Closed again: filled again.
+        lod.columns(0, at(&closed));
+        lod.flush();
+        assert_eq!(
+            served(&lod.section(key).expect("served")).0.get(middle),
+            stone,
+            "filled again"
+        );
     }
 
     #[test]
@@ -949,6 +1186,67 @@ mod tests {
         assert!(lod.take_changed(0).is_empty());
         let (n, bytes) = lod.stats();
         assert!(n >= 2 && bytes > 0);
+    }
+
+    #[test]
+    fn a_complete_section_column_answers_its_empty_sections() {
+        let reg = registry();
+        let lod = VoxelLodService::start(&reg, &[0, 1], &VoxelLodStorage::memory());
+        let mut s = Section::new();
+        // Two blocks of one level-1 voxel (one block alone goes: the mip
+        // rule needs two of eight).
+        s.set(0, stone(&reg));
+        s.set(1, stone(&reg));
+        let rocky = vec![s, Section::new(), Section::new(), Section::new()];
+        let air = || vec![Section::new(); 4];
+        // Level 1: y 0 holds blocks 0..32 (the stone), y 1 blocks 32..64.
+        let (bottom, top) = ((0, 1, (0, 0, 0)), (0, 1, (0, 1, 0)));
+        lod.columns(
+            0,
+            vec![
+                (ColumnPos { x: 0, z: 0 }, rocky),
+                (ColumnPos { x: 1, z: 0 }, air()),
+                (ColumnPos { x: 0, z: 1 }, air()),
+            ],
+        );
+        lod.flush();
+        assert_eq!(lod.empty(bottom), None, "3 of 4 columns");
+        assert_eq!(lod.empty(top), None, "3 of 4 columns");
+        lod.columns(0, vec![(ColumnPos { x: 1, z: 1 }, air())]);
+        lod.flush();
+        // The completed column names its served and its empty sections.
+        let changed = lod.take_changed(0);
+        assert!(changed.contains(&(1, (0, 0, 0))), "{changed:?}");
+        assert!(changed.contains(&(1, (0, 1, 0))), "{changed:?}");
+        assert!(!served(&lod.section(bottom).expect("a block")).0.all_air());
+        assert_eq!(lod.section(top), None, "air is not kept as a message");
+        let bytes = lod.empty(top).expect("complete and empty");
+        let Ok(ChunkStream::LodSection(p)) = ChunkStream::decode(&bytes) else {
+            panic!("not a LodSection message");
+        };
+        assert_eq!(p.dimension, 0);
+        assert_eq!(
+            (p.key.level, p.key.x, p.key.y, p.key.z),
+            (1, 0, 1, 0),
+            "the section asked for"
+        );
+        let (s, emitters) = served(&bytes);
+        assert!(s.all_air());
+        assert!(emitters.is_empty());
+        // Not complete: another column, another level, another dimension.
+        for key in [(0, 1, (1, 1, 0)), (0, 2, (0, 0, 0)), (1, 1, (0, 1, 0))] {
+            assert_eq!(lod.empty(key), None, "{key:?}");
+        }
+        // The stone dug away: its section is answered empty too.
+        lod.columns(0, vec![(ColumnPos { x: 0, z: 0 }, air())]);
+        lod.flush();
+        assert_eq!(lod.section(bottom), None);
+        assert!(
+            served(&lod.empty(bottom).expect("still complete"))
+                .0
+                .all_air()
+        );
+        assert!(lod.take_changed(0).contains(&(1, (0, 0, 0))));
     }
 
     #[test]
@@ -1062,10 +1360,15 @@ mod tests {
             assert_eq!(again.section(*k).as_deref(), Some(&w[..]), "{k:?}");
         }
         assert_eq!(again.section((0, 4, (5, 0, 5))), None);
+        // Emptiness is not saved: after a restart a section column is known
+        // complete again once its columns arrived.
+        let sky = (0, 2, (4, 1, 0));
+        assert_eq!(again.empty(sky), None, "no column arrived yet");
         // A footprint cleared by edits loses its file.
         again.columns(0, footprint(1, 0, &cols));
         again.columns(0, footprint(1, 0, &vec![Section::new(); 4]));
         again.flush();
+        assert!(again.empty(sky).is_some(), "complete again");
         assert_eq!(again.section((0, 4, (1, 0, 0))), None);
         assert!(again.take_changed(0).contains(&(4, (1, 0, 0))));
         assert!(!dir.join("lod_voxels/dim0/1.0.0.vox").exists());
@@ -1166,6 +1469,23 @@ mod tests {
             // Nearest first: rings never go back.
             let ring = |&(x, z): &(i32, i32)| (x - f(center.x)).abs().max((z - f(center.z)).abs());
             assert!(fps.windows(2).all(|w| ring(&w[0]) <= ring(&w[1])));
+        }
+    }
+
+    #[test]
+    fn the_rings_are_generated_as_far_as_the_client_reaches() {
+        // 16 columns per chunk of view distance, up to 12 chunks of it.
+        for (view, radius) in [
+            (0, 0),
+            (-3, 0),
+            (1, 16),
+            (2, 32),
+            (8, 128),
+            (12, 192),
+            (14, 192),
+            (32, 192),
+        ] {
+            assert_eq!(ahead_radius(view), radius, "view {view}");
         }
     }
 

@@ -33,6 +33,8 @@ fn start(tag: &str, view: i32) -> (Server, PathBuf) {
     );
     config.seed = Some(7);
     config.view_distance = view;
+    // No voxel LOD rings ahead: not what these tests are about, and costly.
+    config.voxel_lod_ahead = 0;
     config.threads = 2;
     (Server::start(config).expect("server"), dir)
 }

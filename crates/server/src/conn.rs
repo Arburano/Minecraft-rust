@@ -300,7 +300,17 @@ async fn read_client_events(
     lod: Arc<crate::lod::LodService>,
     voxel_lod: Arc<crate::voxel_lod::VoxelLodService>,
 ) {
-    let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // LOD streams (tiles and voxel sections) in flight per connection. A
+    // send takes a slot and waits for a free one instead of being dropped:
+    // a dropped one would come only when the client asks again (10 s
+    // later), and a client asking for a thousand section keys at once
+    // (T1-59) would wait out that delay key after key. Voxel sections
+    // leave `lod::TILES_RESERVED` of the slots to the tiles, so tiles keep
+    // flowing behind a burst of sections.
+    let slots = Arc::new(tokio::sync::Semaphore::new(crate::lod::MAX_IN_FLIGHT));
+    let section_slots = Arc::new(tokio::sync::Semaphore::new(
+        crate::lod::MAX_IN_FLIGHT - crate::lod::TILES_RESERVED,
+    ));
     let Ok((_, mut recv)) = conn.accept_bi().await else {
         return;
     };
@@ -345,20 +355,17 @@ async fn read_client_events(
                         None
                     }
                     ClientEvent::LodRequest { dimension, tiles } => {
-                        use std::sync::atomic::Ordering;
                         for tile in tiles {
-                            // Over the cap: dropped; the client asks again.
-                            if in_flight.load(Ordering::Relaxed) >= crate::lod::MAX_IN_FLIGHT {
-                                break;
-                            }
-                            in_flight.fetch_add(1, Ordering::Relaxed);
                             let rx = lod.request(dimension, tile);
-                            let (conn, in_flight) = (conn.clone(), Arc::clone(&in_flight));
+                            let (conn, slots) = (conn.clone(), Arc::clone(&slots));
                             tokio::spawn(async move {
+                                // Held until the send is done.
+                                let Ok(_slot) = slots.acquire_owned().await else {
+                                    return;
+                                };
                                 if let Ok(Some(bytes)) = rx.await {
                                     send_column(&conn, &bytes, crate::lod::LOD_PRIORITY).await;
                                 }
-                                in_flight.fetch_sub(1, Ordering::Relaxed);
                             });
                         }
                         None
@@ -367,34 +374,46 @@ async fn read_client_events(
                         dimension,
                         sections,
                     } => {
-                        use std::sync::atomic::Ordering;
                         // Sections dropped from memory are read from disk:
                         // off the async workers.
-                        let (vl, conn, in_flight) =
-                            (Arc::clone(&voxel_lod), conn.clone(), Arc::clone(&in_flight));
+                        let (vl, conn, slots, section_slots) = (
+                            Arc::clone(&voxel_lod),
+                            conn.clone(),
+                            Arc::clone(&slots),
+                            Arc::clone(&section_slots),
+                        );
                         tokio::spawn(async move {
                             let found = tokio::task::spawn_blocking(move || {
                                 sections
                                     .into_iter()
                                     .filter_map(|k| {
-                                        vl.section((dimension, k.level, (k.x, k.y, k.z)))
+                                        let key = (dimension, k.level, (k.x, k.y, k.z));
+                                        // Complete and all air: answered
+                                        // empty. Columns not all in: not yet.
+                                        vl.section(key).or_else(|| vl.empty(key))
                                     })
                                     .collect::<Vec<_>>()
                             })
                             .await
                             .unwrap_or_default();
-                            // Sections not held yet get no answer (a later
-                            // `LodSectionsChanged` names them); over the
-                            // cap the rest are dropped and asked again.
+                            // Sections whose columns are not all in yet get
+                            // no answer (a later `LodSectionsChanged` names
+                            // them, or the client asks again). The others
+                            // wait for a slot each: always in this order
+                            // (a section slot, then any), so none waits
+                            // forever.
                             for bytes in found {
-                                if in_flight.load(Ordering::Relaxed) >= crate::lod::MAX_IN_FLIGHT {
-                                    break;
-                                }
-                                in_flight.fetch_add(1, Ordering::Relaxed);
-                                let (conn, in_flight) = (conn.clone(), Arc::clone(&in_flight));
+                                let (conn, slots, section_slots) =
+                                    (conn.clone(), Arc::clone(&slots), Arc::clone(&section_slots));
                                 tokio::spawn(async move {
+                                    // Both slots are held until the send is done.
+                                    let (Ok(_sections), Ok(_slot)) = (
+                                        section_slots.acquire_owned().await,
+                                        slots.acquire_owned().await,
+                                    ) else {
+                                        return;
+                                    };
                                     send_column(&conn, &bytes, crate::lod::LOD_PRIORITY).await;
-                                    in_flight.fetch_sub(1, Ordering::Relaxed);
                                 });
                             }
                         });

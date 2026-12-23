@@ -28,8 +28,11 @@ use worldgen::GenContext;
 const CACHE_TILES: usize = 4096;
 /// The largest tile coordinate served (keeps `x · 2048` far inside `i32`).
 const MAX_TILE_COORD: i32 = 1 << 18;
-/// Tiles one connection may have in flight.
+/// LOD streams (tiles and voxel sections) one connection may have in flight.
 pub const MAX_IN_FLIGHT: usize = 64;
+/// Slots of those that voxel sections (T1-59) never take, so the tiles
+/// keep flowing behind a burst of section answers.
+pub const TILES_RESERVED: usize = 16;
 /// QUIC priority of LOD streams: after every column (columns use minus
 /// their distance in columns).
 pub const LOD_PRIORITY: i32 = -10_000;

@@ -257,6 +257,8 @@ pub struct WorldCounts {
     pub columns: u32,
     /// Far-LOD tiles on the GPU.
     pub far_tiles: u32,
+    /// Squares of voxel LOD sections on the GPU (T1-59).
+    pub far_squares: u32,
 }
 
 impl Bench {
@@ -615,7 +617,7 @@ impl Bench {
         self.frame_gpu.iter().flatten().copied().collect()
     }
 
-    /// The loaded columns and far tiles at the last measured frame and
+    /// The loaded columns and far meshes at the last measured frame and
     /// their peaks (empty before the first measured frame).
     fn counts_line(&self) -> String {
         let Some(last) = self.frame_counts.last() else {
@@ -623,11 +625,13 @@ impl Bench {
         };
         let peak = |f: fn(&WorldCounts) -> u32| self.frame_counts.iter().map(f).max().unwrap_or(0);
         format!(
-            "loaded columns {} at the end (peak {}), far tiles on the GPU {} at the end (peak {})\nGPU frame time p50 / p95 / longest: {}\n",
+            "loaded columns {} at the end (peak {}), far tiles on the GPU {} at the end (peak {}), far squares from voxel sections {} at the end (peak {})\nGPU frame time p50 / p95 / longest: {}\n",
             last.columns,
             peak(|c| c.columns),
             last.far_tiles,
             peak(|c| c.far_tiles),
+            last.far_squares,
+            peak(|c| c.far_squares),
             scenario::gpu_line(&self.gpu_frames()),
         )
     }
@@ -635,7 +639,7 @@ impl Bench {
     /// One row per measured frame: its time into the run, its length and
     /// the world's counts.
     fn frames_csv(&self) -> String {
-        let mut csv = String::from("frame,time_s,ms,columns,far_tiles,gpu_ms\n");
+        let mut csv = String::from("frame,time_s,ms,columns,far_tiles,far_squares,gpu_ms\n");
         let mut t = 0.0f64;
         for (i, ((f, c), g)) in self
             .frames
@@ -646,7 +650,11 @@ impl Bench {
         {
             t += f64::from(*f) / 1000.0;
             let gpu = g.map(|g| format!("{g:.3}")).unwrap_or_default();
-            let _ = writeln!(csv, "{i},{t:.3},{f:.3},{},{},{gpu}", c.columns, c.far_tiles);
+            let _ = writeln!(
+                csv,
+                "{i},{t:.3},{f:.3},{},{},{},{gpu}",
+                c.columns, c.far_tiles, c.far_squares
+            );
         }
         csv
     }
@@ -1005,12 +1013,14 @@ mod tests {
         b.world_counts(WorldCounts {
             columns: 100,
             far_tiles: 7,
+            far_squares: 2,
         });
         b.gpu_time(Some(4.0));
         assert!(!b.frame(ms(16), &cost, since));
         b.world_counts(WorldCounts {
             columns: 120,
             far_tiles: 5,
+            far_squares: 3,
         });
         assert!(!b.frame(ms(17), &cost, since));
         b.stop();
@@ -1019,13 +1029,16 @@ mod tests {
             .expect("the run's folder is written");
         let csv = std::fs::read_to_string(dir.join("frames.csv")).expect("frames.csv");
         let lines: Vec<&str> = csv.lines().collect();
-        assert_eq!(lines[0], "frame,time_s,ms,columns,far_tiles,gpu_ms");
-        assert_eq!(lines[1], "0,0.016,16.000,100,7,4.000");
-        assert_eq!(lines[2], "1,0.033,17.000,120,5,", "no new GPU reading");
+        assert_eq!(
+            lines[0],
+            "frame,time_s,ms,columns,far_tiles,far_squares,gpu_ms"
+        );
+        assert_eq!(lines[1], "0,0.016,16.000,100,7,2,4.000");
+        assert_eq!(lines[2], "1,0.033,17.000,120,5,3,", "no new GPU reading");
         let summary = std::fs::read_to_string(dir.join("summary.txt")).expect("summary.txt");
         assert!(summary.contains("stopped with Esc"), "{summary}");
         assert!(
-            summary.contains("loaded columns 120 at the end (peak 120), far tiles on the GPU 5 at the end (peak 7)"),
+            summary.contains("loaded columns 120 at the end (peak 120), far tiles on the GPU 5 at the end (peak 7), far squares from voxel sections 3 at the end (peak 3)"),
             "{summary}"
         );
         assert!(

@@ -403,7 +403,8 @@ fn a_world_keeps_its_generator() {
 
 /// T1-59 step 3b: the server announces complete voxel LOD sections with
 /// `LodSectionsChanged`, and a `LodSectionRequest` for them comes back as
-/// `ChunkStream::LodSection` streams that decode to palette sections.
+/// `ChunkStream::LodSection` streams that decode to palette sections. Step
+/// 5b: a complete all-air section is answered with an empty one.
 #[test]
 fn voxel_lod_sections_are_announced_and_served() {
     let (server, dir) = start("voxel-lod", 4);
@@ -459,7 +460,9 @@ fn voxel_lod_sections_are_announced_and_served() {
             },
         )
         .await?;
-        let mut got = 0;
+        // An announced section holds something, or its column completed and
+        // it is all air: both are answered.
+        let (mut got, mut holding) = (0, 0);
         while got < asked.len() {
             let Some(p) = tokio::time::timeout(left(), rx.recv()).await? else {
                 anyhow::bail!("streams ended");
@@ -469,9 +472,38 @@ fn voxel_lod_sections_are_announced_and_served() {
             let (raw, emitters) = p.decode()?;
             let (section, used) = world::Section::decode(&raw)?;
             assert_eq!(used, raw.len());
-            assert!(!section.all_air() || !emitters.is_empty());
+            holding += usize::from(!section.all_air() || !emitters.is_empty());
             got += 1;
         }
+        assert!(holding > 0, "every announced section is empty");
+        // Step 5b: a complete section column answers a section that is all
+        // air with an empty one (a client tells air from "not generated
+        // yet"): the top of the world over a served level-1 section.
+        let Some(base) = announced.iter().find(|k| k.level == 1).copied() else {
+            anyhow::bail!("no level-1 section announced");
+        };
+        let sky = protocol::LodSectionKey {
+            y: (world::DEFAULT_WORLD_HEIGHT / 16 - 1) >> 1,
+            ..base
+        };
+        // The server reads every request of a client from its one events
+        // stream, like the game's client.
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: vec![sky],
+            },
+        )
+        .await?;
+        let Some(p) = tokio::time::timeout(left(), rx.recv()).await? else {
+            anyhow::bail!("streams ended");
+        };
+        assert_eq!(p.key, sky);
+        let (raw, emitters) = p.decode()?;
+        let (section, used) = world::Section::decode(&raw)?;
+        assert_eq!(used, raw.len());
+        assert!(section.all_air() && emitters.is_empty());
         Ok(())
     });
     drop(server);
@@ -481,7 +513,8 @@ fn voxel_lod_sections_are_announced_and_served() {
 
 /// T1-59 step 4b: with generation ahead, level-4 voxel LOD sections (each
 /// needs 16 × 16 columns) are announced although the player streams only
-/// 5 × 5 columns.
+/// 5 × 5 columns. Step 4c: after a restart the saved sections are served,
+/// and an edit in their footprint brings its columns back.
 #[test]
 fn voxel_lod_rings_are_generated_ahead() {
     let dir = temp_world("voxel-ahead");
@@ -511,11 +544,16 @@ fn voxel_lod_rings_are_generated_ahead() {
         let deadline = Instant::now() + Duration::from_secs(120);
         let left = || deadline.saturating_duration_since(Instant::now());
         let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
+        // The footprint under the player: the one an edit there touches.
+        let c = column_of(j.spawn.position);
+        let under = (c.x.div_euclid(16), c.z.div_euclid(16));
         loop {
             let e =
                 tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await??;
             if let Some(ServerEvent::LodSectionsChanged { sections, .. }) = e
-                && let Some(k) = sections.iter().find(|k| k.level == 4)
+                && let Some(k) = sections
+                    .iter()
+                    .find(|k| k.level == 4 && (k.x, k.z) == under)
             {
                 return Ok(*k);
             }
@@ -540,6 +578,7 @@ fn voxel_lod_rings_are_generated_ahead() {
     );
     config.view_distance = 2;
     config.threads = 2;
+    config.voxel_lod_ahead = 0;
     let server = Server::start(config).expect("server restarts");
     let served: anyhow::Result<()> = rt.block_on(async {
         let j = join(server.local_addr(), "after").await?;
@@ -557,6 +596,9 @@ fn voxel_lod_rings_are_generated_ahead() {
                 }
             }
         });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
         let (mut send, _recv) = j.conn.open_bi().await?;
         write_message(
             &mut send,
@@ -572,6 +614,54 @@ fn voxel_lod_rings_are_generated_ahead() {
         assert_eq!(p.key, key);
         let (raw, _) = p.decode()?;
         world::Section::decode(&raw)?;
+
+        // Dig the block under the player until the server accepts it (the
+        // player may still be waiting for its ground). The 5 × 5 streamed
+        // columns cannot complete a level-4 section, so its announcement
+        // means the edit queued the rest of the footprint.
+        let ground = protocol::BlockXyz {
+            x: j.spawn.position[0].floor() as i32,
+            y: j.spawn.position[1].floor() as i32 - 1,
+            z: j.spawn.position[2].floor() as i32,
+        };
+        let (mut seq, mut dug) = (0, false);
+        let mut dig = protocol::ClientEvent::Dig {
+            seq,
+            dimension: j.spawn.dimension,
+            pos: ground,
+        };
+        write_message(&mut send, &dig).await?;
+        loop {
+            match tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await?? {
+                Some(ServerEvent::BlockAck {
+                    seq: acked,
+                    accepted,
+                }) if acked == seq => {
+                    if accepted {
+                        dug = true;
+                        continue;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    seq += 1;
+                    dig = protocol::ClientEvent::Dig {
+                        seq,
+                        dimension: j.spawn.dimension,
+                        pos: ground,
+                    };
+                    write_message(&mut send, &dig).await?;
+                }
+                Some(ServerEvent::LodSectionsChanged { sections, .. })
+                    if sections
+                        .iter()
+                        .any(|k| k.level == 4 && (k.x, k.z) == (key.x, key.z)) =>
+                {
+                    assert!(dug, "announced before the edit");
+                    break;
+                }
+                Some(_) => {}
+                None => anyhow::bail!("events ended"),
+            }
+        }
         Ok(())
     });
     drop(server);

@@ -8,6 +8,7 @@ use client::session::Session;
 use client::textures::BlockTextures;
 use glam::{IVec3, Vec3};
 use render::entities::{BoxCamera, BoxInstance, BoxRenderer, player_boxes};
+use render::ssao::{self, SsaoPass, SsaoQuality, SsaoView};
 use render::terrain::camera::{look_to, perspective};
 use render::terrain::culling::{Frustum, cave_visible};
 use render::terrain::profiles::RenderSettings;
@@ -22,6 +23,9 @@ const QUAD_CAPACITY: u32 = 12 << 20;
 
 /// Sky color (linear RGB), also the fog color and the clear color.
 pub const SKY: [f32; 3] = [0.55, 0.72, 0.95];
+/// How strongly screen-space ambient occlusion darkens (T1-63); the near
+/// terrain already has vertex AO, so well below full.
+const SSAO_STRENGTH: f32 = 0.7;
 
 /// GPU state of the world being played.
 pub struct WorldView {
@@ -47,6 +51,9 @@ pub struct WorldView {
     upload_errors: u32,
     /// The camera of the last `prepare` (render graphs need it).
     last_camera: Option<CameraParams>,
+    /// The projection ambient occlusion reads the depth with (T1-63).
+    ssao_view: Option<SsaoView>,
+    ssao: Option<(SsaoQuality, wgpu::TextureFormat, SsaoPass)>,
 }
 
 /// The most a shader pack's render targets may take (T1-22).
@@ -130,6 +137,8 @@ impl WorldView {
             mesh_columns: HashMap::new(),
             upload_errors: 0,
             last_camera: None,
+            ssao_view: None,
+            ssao: None,
         }
     }
 
@@ -225,6 +234,7 @@ impl WorldView {
         pack: &render::graph::exec::GraphPack,
         format: wgpu::TextureFormat,
         size: (u32, u32),
+        settings: render::graph::PackSettings,
     ) -> Result<render::graph::exec::GraphRenderer, render::graph::GraphError> {
         let limits = render::graph::GraphLimits {
             width: size.0,
@@ -233,13 +243,14 @@ impl WorldView {
             max_color_attachments: device.limits().max_color_attachments,
             supported: &render::graph::SUPPORTED_STAGES,
         };
-        let result = render::graph::exec::GraphRenderer::new(
+        let result = render::graph::exec::GraphRenderer::new_with(
             device,
             &mut self.terrain,
             pack,
             format,
             size,
             &limits,
+            settings,
         );
         if result.is_err() {
             self.terrain.set_cull_margin(0.0);
@@ -267,6 +278,8 @@ impl WorldView {
         let Some(camera) = self.last_camera else {
             return;
         };
+        let ssao = self.ssao.as_ref().map(|(q, ..)| *q).zip(self.ssao_view);
+        graph.set_ssao(device, queue, ssao);
         graph.render(
             device,
             queue,
@@ -289,19 +302,30 @@ impl WorldView {
         }
     }
 
-    /// Applies the session's far-LOD meshes and removals (T1-28).
+    /// Applies the session's far-LOD meshes and removals (T1-28): height
+    /// tiles and squares of voxel sections, then the mask of the squares
+    /// drawn from sections, which hides the tiles under them (T1-59).
     pub fn sync_far(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, session: &mut Session) {
         let far = &mut self.far;
         session.lod_updates(|c| match c {
-            client::far::LodChange::Mesh(k, v) => far.set_tile(device, queue, k, v),
-            client::far::LodChange::Remove(k) => far.remove_tile(k),
+            client::far::LodChange::Mesh(k, v) => far.set_mesh(device, queue, k, v),
+            client::far::LodChange::Remove(k) => far.remove(k),
         });
+        if let Some(center) = session.voxel_mask() {
+            far.set_owned(queue, center, session.voxel_owned());
+        }
     }
 
     /// Far-LOD tiles on the GPU.
     #[must_use]
     pub fn far_tiles(&self) -> usize {
         self.far.tile_count()
+    }
+
+    /// Squares of voxel LOD sections on the GPU (T1-59).
+    #[must_use]
+    pub fn far_squares(&self) -> usize {
+        self.far.square_count()
     }
 
     /// The far meshes' vertex arena (T1-60, debug screen).
@@ -426,6 +450,15 @@ impl WorldView {
             sky: SKY,
         };
         self.last_camera = Some(camera);
+        self.ssao_view = Some(SsaoView {
+            fov_y: fov_degrees.to_radians(),
+            aspect,
+            near: 0.1,
+            far: terrain_far,
+            strength: SSAO_STRENGTH,
+            // Fogged surfaces must not darken.
+            fade_end: fog.0.min(ssao::FADE_END),
+        });
         let mut cost = PrepareCost::default();
         self.terrain.set_smooth_light(settings.smooth_light);
         self.terrain
@@ -512,13 +545,82 @@ impl WorldView {
         self.prepare_cost
     }
 
-    /// Records the terrain into a pass with the renderer's depth format.
+    /// Records the world: [`Self::render_opaque`], then [`Self::render_over`].
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.render_opaque(pass);
+        self.render_over(pass);
+    }
+
+    /// The opaque terrain and boxes.
+    pub fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.terrain.render(pass);
         self.boxes.render(pass);
-        // Blended water over everything opaque, back to front (T1-41).
+    }
+
+    /// What goes over them: blended water back to front (T1-41) and the
+    /// targeted block's outline.
+    pub fn render_over(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.terrain.render_translucent(pass);
         self.outline.render(pass);
+    }
+
+    /// Screen-space ambient occlusion (T1-63) from the next frame on
+    /// (`None`: off), for targets of `format`. Call after [`Self::prepare`].
+    pub fn set_ssao(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        quality: Option<SsaoQuality>,
+    ) {
+        let Some(quality) = quality else {
+            self.ssao = None;
+            return;
+        };
+        if self
+            .ssao
+            .as_ref()
+            .is_none_or(|(q, f, _)| (*q, *f) != (quality, format))
+        {
+            let mut pass = SsaoPass::new(device, format, quality);
+            pass.enable_timing(device, queue);
+            self.ssao = Some((quality, format, pass));
+        }
+        if let (Some((_, _, pass)), Some(view)) = (&self.ssao, &self.ssao_view) {
+            pass.set_view(queue, view);
+        }
+    }
+
+    /// Whether [`Self::render_ssao`] draws anything.
+    #[must_use]
+    pub fn ssao_on(&self) -> bool {
+        self.ssao.is_some()
+    }
+
+    /// Call after submitting a frame: starts the ambient occlusion's GPU
+    /// time readback.
+    pub fn after_submit(&mut self) {
+        if let Some((_, _, pass)) = &mut self.ssao {
+            pass.after_submit();
+        }
+    }
+
+    /// GPU milliseconds of the ambient occlusion in the built-in look.
+    pub fn ssao_ms(&mut self) -> Option<f32> {
+        self.ssao.as_mut().and_then(|(_, _, pass)| pass.gpu_ms())
+    }
+
+    /// Darkens `target` by the occlusion found in the opaque `depth`.
+    pub fn render_ssao(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+    ) {
+        if let Some((_, _, pass)) = &mut self.ssao {
+            pass.render(device, encoder, depth, target);
+        }
     }
 
     /// Batches or light sections that did not fit (shown in the debug overlay).

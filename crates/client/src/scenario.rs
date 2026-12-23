@@ -97,10 +97,15 @@ pub struct ScenarioSettings {
     pub render_distance: Option<u32>,
     /// Far view in chunks: 0 (off) to 1024, in steps of 32.
     pub far_view: Option<u32>,
+    /// The voxel far view (T1-59): squares drawn from voxel sections over
+    /// the height tiles.
+    pub voxel_lod: Option<bool>,
     /// Smooth lighting.
     pub smooth_lighting: Option<bool>,
     /// Ambient occlusion.
     pub ambient_occlusion: Option<bool>,
+    /// Screen-space ambient occlusion (T1-63): off, low, medium, high.
+    pub ssao: Option<crate::settings::ScreenAo>,
     /// Fog.
     pub fog: Option<bool>,
     /// Wait for the display's refresh.
@@ -122,11 +127,17 @@ impl ScenarioSettings {
         if let Some(v) = self.far_view {
             settings.far_view = v;
         }
+        if let Some(v) = self.voxel_lod {
+            settings.voxel_lod = v;
+        }
         if let Some(v) = self.smooth_lighting {
             settings.smooth_lighting = Some(v);
         }
         if let Some(v) = self.ambient_occlusion {
             settings.ambient_occlusion = Some(v);
+        }
+        if let Some(v) = self.ssao {
+            settings.ssao = v;
         }
         if let Some(v) = self.fog {
             settings.fog = v;
@@ -756,6 +767,8 @@ mod tests {
         let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
         for n in [
             "climb-high",
+            "far-256",
+            "far-256-tiles",
             "fly-default",
             "fly-far-512",
             "options",
@@ -764,6 +777,25 @@ mod tests {
         ] {
             assert!(names.contains(&n), "{n} missing from {names:?}");
         }
+    }
+
+    #[test]
+    fn a_scenario_switches_the_voxel_far_view() {
+        let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mods/core/data");
+        let (found, errors) = load(&[core]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let get = |name: &str| found.iter().find(|s| s.name == name).expect(name);
+        // The same run twice, once from sections and once from tiles only.
+        let (on, off) = (get("far-256"), get("far-256-tiles"));
+        assert_eq!(on.route, off.route);
+        assert_eq!(on.speed, off.speed);
+        assert_eq!(on.settings.far_view, off.settings.far_view);
+        assert_eq!(on.settings.far_view, Some(256));
+        let mut settings = Settings::default();
+        off.settings.apply(&mut settings);
+        assert!(!settings.voxel_lod);
+        on.settings.apply(&mut settings);
+        assert!(settings.voxel_lod);
     }
 
     #[test]

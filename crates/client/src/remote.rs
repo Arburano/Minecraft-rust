@@ -102,6 +102,12 @@ pub enum RemoteEvent {
     Lod(u8, lod::LodTile),
     /// Edits changed these far-LOD tiles of a dimension (T1-43).
     LodChanged(u8, Vec<lod::TileKey>),
+    /// A voxel LOD section of a dimension (T1-59), states in this client's
+    /// block IDs.
+    LodSection(u8, Arc<lod::LodSection>),
+    /// Edits changed these voxel LOD sections of a dimension (T1-59): the
+    /// client asks for the ones it holds again.
+    LodSectionsChanged(u8, Vec<lod::SectionKey>),
     /// The server's answer to one of our edits.
     EditAck {
         /// Our sequence number.
@@ -483,6 +489,44 @@ fn decode_lod(
         .then_some(RemoteEvent::Lod(p.dimension, tile))
 }
 
+/// A voxel LOD section in this client's block IDs (T1-59; unknown states
+/// become the registry's `missing` block). One that does not decode is
+/// dropped: the client asks for it again.
+fn decode_section(
+    p: &protocol::LodSectionPayload,
+    registry: &Registry,
+    remap: &Option<Vec<BlockStateId>>,
+) -> Option<RemoteEvent> {
+    let (raw, emitters) = p.decode().ok()?;
+    let (mut section, used) = world::Section::decode(&raw).ok()?;
+    if used != raw.len() {
+        return None;
+    }
+    if let Some(t) = remap.as_ref() {
+        section.remap(t, registry.missing());
+    }
+    let key = lod::SectionKey {
+        level: p.key.level,
+        x: p.key.x,
+        y: p.key.y,
+        z: p.key.z,
+    };
+    Some(RemoteEvent::LodSection(
+        p.dimension,
+        Arc::new(lod::LodSection {
+            key,
+            section,
+            emitters: emitters
+                .iter()
+                .map(|e| lod::Emitter {
+                    voxel: e.voxel,
+                    light: e.light,
+                })
+                .collect(),
+        }),
+    ))
+}
+
 async fn receive_columns(
     conn: Connection,
     events: Sender<RemoteEvent>,
@@ -502,9 +546,9 @@ async fn receive_columns(
                 let payload = match ChunkStream::decode(&bytes).ok()? {
                     ChunkStream::Column(p) => p,
                     ChunkStream::Lod(p) => return decode_lod(&p, &registry, &remap),
-                    // Voxel LOD sections (T1-59): the server does not send
-                    // them yet; the client part comes in a later step.
-                    ChunkStream::LodSection(_) => return None,
+                    ChunkStream::LodSection(p) => {
+                        return decode_section(&p, &registry, &remap);
+                    }
                 };
                 if focus.is_some_and(|f| !f.wants(payload.pos.into())) {
                     // Not needed now: kept compressed, decoded when needed.
@@ -584,8 +628,22 @@ async fn receive_events(
                             None => continue,
                         }
                     }
-                    // Voxel LOD sections (T1-59): not drawn yet (step 5).
-                    ServerEvent::Chat { .. } | ServerEvent::LodSectionsChanged { .. } => continue,
+                    ServerEvent::LodSectionsChanged {
+                        dimension,
+                        sections,
+                    } => RemoteEvent::LodSectionsChanged(
+                        dimension,
+                        sections
+                            .iter()
+                            .map(|k| lod::SectionKey {
+                                level: k.level,
+                                x: k.x,
+                                y: k.y,
+                                z: k.z,
+                            })
+                            .collect(),
+                    ),
+                    ServerEvent::Chat { .. } => continue,
                 };
                 if events.send(out).is_err() {
                     return;

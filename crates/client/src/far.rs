@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use engine_core::jobs::{CancelToken, JobPool, Priority};
 
-use lod::{LodTile, LodVertex, TileKey, ViewCone, mesh_tile, refine_in_view, ring_tiles};
+use lod::{FarKey, LodTile, LodVertex, TileKey, ViewCone, mesh_tile, refine_in_view, ring_tiles};
 
 /// Tiles asked for and not yet received, at most.
 const MAX_PENDING: usize = 48;
@@ -31,12 +31,12 @@ const MAX_MESHING: usize = 16;
 /// replacing it arrive.
 const RETIRE_MAX: Duration = Duration::from_secs(3);
 
-/// What the renderer must do with a tile.
+/// What the renderer must do with a far-LOD mesh.
 pub enum LodChange<'a> {
-    /// Upload (or replace) the tile's mesh.
-    Mesh(TileKey, &'a [LodVertex]),
-    /// Drop the tile.
-    Remove(TileKey),
+    /// Upload (or replace) the mesh.
+    Mesh(FarKey, &'a [LodVertex]),
+    /// Drop the mesh.
+    Remove(FarKey),
 }
 
 /// The far-LOD state of a session.
@@ -85,6 +85,9 @@ pub struct FarView {
     cached_rx: Receiver<(u64, TileKey, Option<LodTile>)>,
     /// Tiles shown from the disk cache so far (statistics).
     pub cache_hits: u64,
+    /// Tiles looked up in the disk cache so far (statistics): whether or
+    /// not the server's copy was faster.
+    pub cache_lookups: u64,
     /// Tiles meshed so far (statistics).
     pub meshed: u64,
 }
@@ -120,6 +123,7 @@ impl FarView {
             cached_tx,
             cached_rx,
             cache_hits: 0,
+            cache_lookups: 0,
             meshed: 0,
         }
     }
@@ -368,6 +372,7 @@ impl FarView {
                 *k,
             );
             self.cache_loads += 1;
+            self.cache_lookups += 1;
             pool.submit(Priority::Background, CancelToken::new(), move |_| {
                 let _ = tx.send((generation, key, cache.load(key)));
             });
@@ -417,6 +422,7 @@ impl FarView {
     /// Hands the renderer the meshes and removals since the last call.
     pub fn take_changes(&mut self, mut f: impl FnMut(LodChange<'_>)) {
         for (k, mesh) in self.changes.drain(..) {
+            let k = FarKey::Tile(k);
             match &mesh {
                 Some(v) => f(LodChange::Mesh(k, v)),
                 None => f(LodChange::Remove(k)),
@@ -432,7 +438,7 @@ impl FarView {
 }
 
 /// A block state's far colors (mid gray for unknown states).
-fn color_of(colors: &[crate::textures::LodColors], state: u16) -> [u32; 2] {
+pub(crate) fn color_of(colors: &[crate::textures::LodColors], state: u16) -> [u32; 2] {
     colors
         .get(usize::from(state))
         .copied()
@@ -471,13 +477,17 @@ mod tests {
         assert_eq!(asked.len(), before + 1);
         let mut meshes = 0;
         far.take_changes(|c| {
-            meshes += usize::from(matches!(c, LodChange::Mesh(k, v) if k == key && !v.is_empty()))
+            meshes += usize::from(
+                matches!(c, LodChange::Mesh(FarKey::Tile(k), v) if k == key && !v.is_empty()),
+            )
         });
         assert_eq!(meshes, 1);
         // Far away, the tile is no longer needed: removed.
         far.update([100_000.0, 0.0], None, None, |_| {});
         let mut removed = false;
-        far.take_changes(|c| removed |= matches!(c, LodChange::Remove(k) if k == key));
+        far.take_changes(|c| {
+            removed |= matches!(c, LodChange::Remove(FarKey::Tile(k)) if k == key)
+        });
         assert!(removed);
         // A tile nobody needs is ignored.
         far.receive(LodTile::sample(key, |_, _| (64, 1)));
@@ -506,7 +516,8 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "meshed in time");
             far.update([0.0, 0.0], None, Some(&pool), |_| {});
             far.take_changes(|c| {
-                got |= matches!(c, LodChange::Mesh(k, v) if k == key && !v.is_empty());
+                got |=
+                    matches!(c, LodChange::Mesh(FarKey::Tile(k), v) if k == key && !v.is_empty());
             });
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -521,7 +532,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         far.update([0.0, 0.0], None, Some(&pool), |_| {});
         let mut shown_other = false;
-        far.take_changes(|c| shown_other |= matches!(c, LodChange::Mesh(k, _) if k == other));
+        far.take_changes(|c| {
+            shown_other |= matches!(c, LodChange::Mesh(FarKey::Tile(k), _) if k == other)
+        });
         assert!(!shown_other, "work from before the clear is dropped");
     }
 
@@ -540,7 +553,9 @@ mod tests {
                 assert!(start.elapsed() < Duration::from_secs(10), "shown in time");
                 far.update([0.0, 0.0], None, Some(&pool), |_| {});
                 let mut got = false;
-                far.take_changes(|c| got |= matches!(c, LodChange::Mesh(k, _) if k == key));
+                far.take_changes(|c| {
+                    got |= matches!(c, LodChange::Mesh(FarKey::Tile(k), _) if k == key)
+                });
                 if got {
                     return;
                 }
@@ -606,7 +621,9 @@ mod tests {
         far.update([0.0, 0.0], None, None, |t| asked.extend_from_slice(t));
         assert_eq!(asked.len(), 1, "asked once");
         let mut replaced = false;
-        far.take_changes(|c| replaced |= matches!(c, LodChange::Mesh(k, _) if k == key));
+        far.take_changes(|c| {
+            replaced |= matches!(c, LodChange::Mesh(FarKey::Tile(k), _) if k == key)
+        });
         assert!(replaced);
     }
 

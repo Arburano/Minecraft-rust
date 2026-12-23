@@ -33,10 +33,12 @@ The game can drive itself along a route and measure every frame, on the owner's 
 | `fly-far-512` | straight line, 22 blocks/s, far view 512 chunks, 180 s | far view streaming (T1-60) |
 | `sprint-line` | sprinting on the ground, Default (12 chunks), 300 s | the exit criterion read literally (T1-25) |
 | `climb-high` | up to y 300 and back, far view 256, 120 s | the view from up high (T1-47) |
+| `far-256` | circle, 8 blocks/s, far view 256 with the voxel far view, 120 s after 180 s of warm-up (the rings are generated ahead at about 600 columns per second: 3 minutes for all of them) | squares drawn from voxel sections (T1-59) |
+| `far-256-tiles` | the same circle with the voxel far view off | what the squares cost: compare with `far-256` (T1-59) |
 | `weak-pc` | square, Low (8 chunks), smooth light and AO off, 180 s | the floor every machine must hold |
 | `options` | circle, Default, far view 128, 60 s | the baseline for one option at a time (T1-52) |
 
-Fields: `description`, `seed` (12345), `route` (`fly`, `line`, `circle`, `climb`, `walk`), `speed` (blocks/s, flying routes), `height` (blocks above the ground), `warmup` (s), `seconds`, `screenshots` (seconds into the measurement), `spike_screenshot_ms` (a screenshot after every frame slower than this, at most 8; 0 = none), and `[settings]`: `quality`, `render_distance`, `far_view`, `smooth_lighting`, `ambient_occlusion`, `fog`, `vsync`, `max_fps`. Values are checked when the file is read; a bad one names its field. Settings set by a scenario are never saved.
+Fields: `description`, `seed` (12345), `route` (`fly`, `line`, `circle`, `climb`, `walk`), `speed` (blocks/s, flying routes), `height` (blocks above the ground), `warmup` (s), `seconds`, `screenshots` (seconds into the measurement), `spike_screenshot_ms` (a screenshot after every frame slower than this, at most 8; 0 = none), and `[settings]`: `quality`, `render_distance`, `far_view`, `voxel_lod`, `smooth_lighting`, `ambient_occlusion`, `fog`, `vsync`, `max_fps`. Values are checked when the file is read; a bad one names its field. Settings set by a scenario are never saved.
 
 ```text
 client --list-scenarios
@@ -48,7 +50,7 @@ From the game: **Test mode** in the main menu (shown when the build has scenario
 The run creates a fresh world, warms up, measures, writes `<data>/bench/<YYYYMMDD-HHMMSSZ>-<scenario>/` and exits (from the command line) or returns to the menu:
 - `report.md`: the numbers against their targets (average and 1 % low FPS, p50/p95/p99, longest frame, frames over 33 ms, GPU frame time, memory), the route with its set and measured speed, the GPU, the settings, the chart, the screenshots and the spike causes;
 - `chart.svg`: frame time over the run, the slowest frame of each pixel column drawn so no spike hides, spikes in red (written as text, no dependency);
-- `frames.csv` (`frame,time_s,ms,columns,far_tiles,gpu_ms`: the frame's length, the columns in the client's world map, the far-LOD tiles on the GPU at that frame, and a whole frame's GPU time), `spikes.csv` (T1-25's phases per slow frame), `summary.txt` (with the columns and far tiles at the end and their peaks, and GPU p50 / p95 / longest);
+- `frames.csv` (`frame,time_s,ms,columns,far_tiles,far_squares,gpu_ms`: the frame's length, the columns in the client's world map, the far-LOD tiles and the squares of voxel sections on the GPU at that frame, and a whole frame's GPU time), `spikes.csv` (T1-25's phases per slow frame), `summary.txt` (with the columns, the far tiles and the far squares at the end and their peaks, and GPU p50 / p95 / longest);
 - **GPU time** (`render::graph::timing::FrameTimer`): two timestamps around every pass of the frame (built-in renderer or pack graph, plus the HUD), read back without blocking. A frame is timed only while no earlier readback is pending, and the value arrives a frame or more late, so `gpu_ms` is empty on many rows and belongs to a recent frame rather than exactly that row. Without timestamp queries the column stays empty and the report says "not measured";
 - `shot-<s>s.png` and `spike-<n>.png`. The frame interval that contains a screenshot's readback is not measured (it stalls the GPU); the summary counts those frames.
 

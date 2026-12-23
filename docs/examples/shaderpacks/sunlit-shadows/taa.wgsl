@@ -1,5 +1,5 @@
-// Temporal anti-aliasing: the jittered frames blend into colortex4 (a
-// history target). The last result is found by reprojecting this pixel's
+// Temporal anti-aliasing: the jittered frames blend into colortex0 and are
+// kept in colortex4 (a history target). The last result is found by reprojecting this pixel's
 // world position with the previous frame's matrix, and clamped to the
 // colors around the pixel now, so moving things do not leave trails.
 // pack_option(4) is the weight of the history.
@@ -28,6 +28,8 @@ fn pack_fullscreen(uv: vec2<f32>) -> PackTargets {
         weight = 0.0;
     }
     let history = clamp(textureSample(colortex4, pack_sampler, prev_uv).rgb, lo, hi);
-    t.colortex4 = vec4<f32>(mix(current, history, weight), 1.0);
+    let resolved = vec4<f32>(mix(current, history, weight), 1.0);
+    t.colortex0 = resolved;
+    t.colortex4 = resolved;
     return t;
 }

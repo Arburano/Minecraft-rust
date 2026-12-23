@@ -34,6 +34,8 @@ fn start_build(tag: &str, mods: world::ModSet) -> (Server, PathBuf) {
     );
     config.seed = Some(7);
     config.view_distance = 10;
+    // No voxel LOD rings ahead: not what these tests are about, and costly.
+    config.voxel_lod_ahead = 0;
     config.threads = 2;
     (Server::start(config).expect("server"), dir)
 }

@@ -340,6 +340,7 @@ impl App {
         }
         if let Some(game) = &mut self.game {
             game.session.set_far_view(self.settings.far_view);
+            game.session.set_voxel_lod(self.settings.voxel_lod);
             game.session
                 .set_render_distance(self.settings.render().render_distance as i32);
             game.session
@@ -360,6 +361,7 @@ impl App {
         }
         if old.shader_pack != self.settings.shader_pack
             || old.shader_options != self.settings.shader_options
+            || old.pack_settings() != self.settings.pack_settings()
         {
             self.apply_shader_pack();
         }
@@ -485,6 +487,7 @@ impl App {
         let mut config = SessionConfig::new(self.play_mods.clone());
         config.radius = self.settings.render().render_distance as i32;
         config.threads = self.settings.threads();
+        config.voxel_lod = self.settings.voxel_lod;
         config.autosave = Duration::from_secs(u64::from(self.settings.autosave_seconds.max(5)));
         if let Some(name) = &self.settings.offline_name {
             config.player_name = name.clone();
@@ -657,6 +660,7 @@ impl App {
                         g,
                         gpu.config.format,
                         (gpu.config.width, gpu.config.height),
+                        self.settings.pack_settings(),
                     ) {
                         Ok(mut r) => {
                             // GPU time per stage in the F3 overlay, when the
@@ -716,7 +720,8 @@ impl App {
         let mut saved = None;
         if let Some(b) = self.bench.take() {
             let profile = format!(
-                "{:?} ({} chunks), far view {}, smooth lighting {}, ambient occlusion {}",
+                "{:?} ({} chunks), far view {}, smooth lighting {}, ambient occlusion {}, \
+                 screen-space AO {:?}",
                 self.settings.quality,
                 self.settings.render().render_distance,
                 match self.settings.far_view {
@@ -725,6 +730,7 @@ impl App {
                 },
                 self.settings.render().smooth_light,
                 self.settings.render().ambient_occlusion,
+                self.settings.ssao,
             );
             let gpu = format!(
                 "{}, {}",
@@ -1059,7 +1065,13 @@ impl App {
         let mut menu_action = MenuAction::None;
         let mut pause_action = PauseAction::None;
         let stages_line = match &mut self.game {
-            Some(g) if g.debug => g.graph.as_mut().map(|r| stage_times_line(r.stage_times())),
+            Some(g) if g.debug => Some(match &mut g.graph {
+                Some(r) => {
+                    let ssao = r.ssao_ms();
+                    stage_times_line(r.stage_times(), ssao)
+                }
+                None => stage_times_line(&[], g.view.ssao_ms()),
+            }),
             _ => None,
         }
         .unwrap_or_default();
@@ -1308,6 +1320,12 @@ impl App {
                 aspect,
                 alpha,
             );
+            game.view.set_ssao(
+                &gpu.device,
+                &gpu.queue,
+                gpu.config.format,
+                self.settings.ssao.quality(),
+            );
             self.cost.prepare = prepare_start.elapsed();
             self.cost.prepare_detail = game.view.last_prepare_cost();
         }
@@ -1362,6 +1380,9 @@ impl App {
             if far_drawn && let Some(game) = &self.game {
                 game.view.write_far_depth(&mut encoder, &gpu.depth);
             }
+            // Ambient occlusion reads the opaque depth, so it ends the
+            // world pass in two (T1-63).
+            let ssao = self.game.as_ref().is_some_and(|g| g.view.ssao_on());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1385,7 +1406,7 @@ impl App {
                         } else {
                             wgpu::LoadOp::Clear(1.0)
                         },
-                        store: if has_post {
+                        store: if has_post || ssao {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -1395,8 +1416,41 @@ impl App {
                 }),
                 ..Default::default()
             });
-            if let Some(game) = &self.game {
-                game.view.render(&mut pass);
+            if let Some(game) = &mut self.game {
+                if ssao {
+                    game.view.render_opaque(&mut pass);
+                    drop(pass);
+                    game.view
+                        .render_ssao(&gpu.device, &mut encoder, &gpu.depth, world_target);
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("world over"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: world_target,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &gpu.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: if has_post {
+                                    wgpu::StoreOp::Store
+                                } else {
+                                    wgpu::StoreOp::Discard
+                                },
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    game.view.render_over(&mut pass);
+                } else {
+                    game.view.render(&mut pass);
+                }
             }
         }
         let post = self.game.as_ref().and_then(|g| g.post.as_ref());
@@ -1469,8 +1523,11 @@ impl App {
         gpu.queue
             .submit(extra.into_iter().chain([encoder.finish()]));
         self.cost.submit = submit_start.elapsed();
-        if let Some(g) = self.game.as_mut().and_then(|g| g.graph.as_mut()) {
-            g.after_submit();
+        if let Some(g) = &mut self.game {
+            if let Some(graph) = &mut g.graph {
+                graph.after_submit();
+            }
+            g.view.after_submit();
         }
         if frame_timed && let Some(t) = &mut self.frame_timer {
             t.after_submit();
@@ -1492,6 +1549,7 @@ impl App {
                 b.world_counts(crate::bench::WorldCounts {
                     columns: u32::try_from(g.session.map().len()).unwrap_or(u32::MAX),
                     far_tiles: u32::try_from(g.view.far_tiles()).unwrap_or(u32::MAX),
+                    far_squares: u32::try_from(g.view.far_squares()).unwrap_or(u32::MAX),
                 });
                 b.gpu_time(self.frame_timer.as_mut().and_then(|t| t.take_ms()));
                 b.frame(dt, &prev_cost, g.playing_since)
@@ -1713,6 +1771,11 @@ fn debug_text(g: &Game) -> String {
             "\nfar view {:.0} chunks: {shown}/{needed} tiles ({pending} asked, {} on GPU)",
             g.session.far_view() / 16.0,
             g.view.far_tiles()
+        );
+        let (squares, wanted, keys) = g.session.voxel_counts();
+        out += &format!(
+            "\nvoxel LOD: {squares}/{wanted} squares from sections ({keys} keys asked, {} meshed)",
+            g.session.voxel_meshed()
         );
         let a = g.view.far_arena();
         const VERT: f64 = std::mem::size_of::<lod::LodVertex>() as f64;
@@ -2350,21 +2413,41 @@ fn load_strings(menu: &mut Menu, mods: &world::ModSet, lang: &str) -> Option<Str
     }
 }
 
-/// The F3 line with the render graph's GPU time per stage (T1-41), e.g.
-/// `GPU ms: shadow 1.20 · gbuffer_opaque 3.40`; empty without timestamps.
-fn stage_times_line(times: &[render::graph::timing::StageTime]) -> String {
-    if times.is_empty() {
-        return String::new();
-    }
+/// The F3 line with the render graph's GPU time per stage (T1-41) and the
+/// screen-space ambient occlusion's (T1-63), e.g.
+/// `GPU ms: shadow 1.20 · gbuffer_opaque 3.40 · ssao 0.80`; empty without
+/// timestamps.
+fn stage_times_line(times: &[render::graph::timing::StageTime], ssao: Option<f32>) -> String {
     let parts: Vec<String> = times
         .iter()
         .map(|t| format!("{} {:.2}", t.stage.name(), t.ms))
+        .chain(ssao.map(|ms| format!("ssao {ms:.2}")))
         .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
     format!("\nGPU ms: {}", parts.join(" · "))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_gpu_line_lists_the_stages_and_the_occlusion() {
+        use super::stage_times_line;
+        use render::graph::Stage;
+        use render::graph::timing::StageTime;
+        let times = [StageTime {
+            stage: Stage::Shadow,
+            ms: 1.2,
+        }];
+        assert_eq!(stage_times_line(&[], None), "");
+        assert_eq!(stage_times_line(&[], Some(0.8)), "\nGPU ms: ssao 0.80");
+        assert_eq!(
+            stage_times_line(&times, Some(0.8)),
+            "\nGPU ms: shadow 1.20 · ssao 0.80"
+        );
+    }
+
     use super::{
         FrameTarget, copy_frame, ease_zoom, present_mode, save_frame, vsync_cap, zoom_lod,
         zoomed_fov,

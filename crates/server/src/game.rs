@@ -73,8 +73,12 @@ const SPAWN_KEEP: i32 = 2;
 /// The partition key of the spawn anchor.
 const ANCHOR: &str = "";
 
-/// Ahead columns in flight at most (storage and generation together).
-const AHEAD_IN_FLIGHT: usize = 8;
+/// Ahead columns in flight at most (storage and generation together). An
+/// ahead column passes two tick boundaries before its place is free (the
+/// storage's answer, the finished generation), so this many are generated
+/// per 100 ms at most: with 8 the rings of a view of 12 (116,000 columns)
+/// took 81 columns/s on the owner's laptop, 24 minutes.
+const AHEAD_IN_FLIGHT: usize = 64;
 
 /// Columns generated ahead for the voxel LOD (T1-59).
 #[derive(Default)]
@@ -536,11 +540,24 @@ impl World {
     /// Players get rings of their own as they reach new footprints
     /// (nearest the newest centre first).
     pub fn set_voxel_lod_ahead(&mut self, radius: i32) {
+        self.set_voxel_lod_ahead_around_players(radius);
+        self.centre_ahead(spawn_column());
+    }
+
+    /// [`World::set_voxel_lod_ahead`] without the rings around the spawn:
+    /// only the players in this world get rings, so an empty dimension
+    /// generates nothing. For the dimensions players reach by travel or by
+    /// returning: they arrive where they were or above the same x and z,
+    /// never at the spawn. Rings around every spawn would be a second
+    /// generated area the size of the overworld's (ADR-0023 decision 6:
+    /// about 116,000 columns at 16 · view distance) that nobody sees, on a
+    /// job pool whose threads have the same OS priority as play in the
+    /// other worlds.
+    pub fn set_voxel_lod_ahead_around_players(&mut self, radius: i32) {
         self.ahead = Ahead {
             radius: radius.max(0),
             ..Ahead::default()
         };
-        self.centre_ahead(spawn_column());
     }
 
     /// Puts the rings around `center` in front of the footprints still to

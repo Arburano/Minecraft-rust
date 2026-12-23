@@ -56,6 +56,10 @@ pub struct SessionConfig {
     /// No light, meshes or loader: columns near the player go straight into
     /// the map, the rest are dropped on arrival (headless bots, T2-05).
     pub headless: bool,
+    /// The voxel far view (T1-59): squares drawn from voxel sections over
+    /// the height tiles. The embedded server generates the rings ahead only
+    /// when it is on; a headless session never asks for them.
+    pub voxel_lod: bool,
     /// Network runtime shared with other sessions (bots); `None`: a private one.
     pub runtime: Option<tokio::runtime::Handle>,
     /// The player's name in single-player (offline identity; its ID names
@@ -79,6 +83,7 @@ impl SessionConfig {
             autosave: Duration::from_secs(30),
             light_sections_per_frame: 2,
             headless: false,
+            voxel_lod: true,
             runtime: None,
             player_name: "Player".into(),
             far_cache: None,
@@ -282,6 +287,8 @@ pub struct Session {
     tick_cost: TickCost,
     /// Far LOD height tiles (T1-28).
     far: crate::far::FarView,
+    /// Far LOD voxel sections, square by square (T1-59).
+    voxel: crate::voxel::VoxelView,
     /// The far-LOD disk cache folder of this world (T1-60), if any.
     far_cache_root: Option<PathBuf>,
     /// Zoom (T1-33): how many levels finer far tiles ahead are, and the
@@ -464,7 +471,7 @@ impl Session {
                 },
             ),
         };
-        let session = Self {
+        let mut session = Self {
             registry,
             link,
             embedded: None,
@@ -507,6 +514,7 @@ impl Session {
             cost: UpdateCost::default(),
             tick_cost: TickCost::default(),
             far: crate::far::FarView::new(radius),
+            voxel: crate::voxel::VoxelView::new(radius),
             far_cache_root: None,
             zoom_levels: 0,
             zoom_half_angle: 0.0,
@@ -515,6 +523,12 @@ impl Session {
             server_inventory: Inventory::new(),
             inventory: Inventory::new(),
         };
+        session.voxel.set_bounds(bounds);
+        let registry: &Registry = &session.registry;
+        let opaque: Vec<bool> = (0..registry.len())
+            .map(|i| u16::try_from(i).is_ok_and(|i| registry.props(BlockStateId(i)).opaque))
+            .collect();
+        session.voxel.set_opaque(opaque);
         session.request_view();
         Ok(session)
     }
@@ -542,6 +556,7 @@ impl Session {
         }
         self.loader.set_radius(radius);
         self.far.set_inner(radius);
+        self.voxel.set_inner(radius);
         self.request_view();
     }
 
@@ -823,11 +838,23 @@ impl Session {
                             self.far.stale(&tiles);
                         }
                     }
+                    RemoteEvent::LodSection(dim, section) => {
+                        if dim == self.dimension {
+                            self.voxel.receive(section);
+                        }
+                    }
+                    RemoteEvent::LodSectionsChanged(dim, sections) => {
+                        if dim == self.dimension {
+                            self.voxel.stale(&sections);
+                        }
+                    }
                     RemoteEvent::Respawn(spawn) => {
                         if spawn.dimension == self.dimension {
                             continue;
                         }
                         self.far.clear();
+                        self.voxel.clear();
+                        self.voxel.set_bounds(spawn.bounds());
                         // A travel (T4-02): everything of the old dimension
                         // goes, the new one streams in from the server.
                         corrections.clear();
@@ -1061,6 +1088,25 @@ impl Session {
                     });
                 },
             );
+            // The squares of voxel sections (T1-59), on the same rings.
+            self.voxel.update(
+                [self.body.pos.x, self.body.pos.z],
+                self.pool.as_ref(),
+                |sections| {
+                    remote.send_event(protocol::ClientEvent::LodSectionRequest {
+                        dimension: dim,
+                        sections: sections
+                            .iter()
+                            .map(|k| protocol::LodSectionKey {
+                                level: k.level,
+                                x: k.x,
+                                y: k.y,
+                                z: k.z,
+                            })
+                            .collect(),
+                    });
+                },
+            );
         }
         cost.far = t_far.elapsed();
         cost.total = t0.elapsed();
@@ -1123,11 +1169,32 @@ impl Session {
         self.far.cache_hits
     }
 
+    /// Far-LOD tiles looked up in the disk cache so far, shown from it or
+    /// not (the server's copy may have been faster).
+    #[must_use]
+    pub fn far_cache_lookups(&self) -> u64 {
+        self.far.cache_lookups
+    }
+
     /// The far view distance in chunks (T1-28; 0 turns it off). Headless
-    /// sessions never show it.
+    /// sessions never show it. Without the voxel far view (T1-59) its
+    /// squares are not asked for: the tiles are shown everywhere.
     pub fn set_far_view(&mut self, chunks: u32) {
         if !self.config.headless {
             self.far.set_distance(chunks);
+            let squares = if self.config.voxel_lod { chunks } else { 0 };
+            self.voxel.set_distance(squares);
+        }
+    }
+
+    /// The voxel far view (T1-59) on or off, at once. The embedded server
+    /// learns it when the world is opened again: without it the rings are
+    /// not generated ahead, and a square without sections keeps its tiles.
+    pub fn set_voxel_lod(&mut self, on: bool) {
+        if !self.config.headless && self.config.voxel_lod != on {
+            self.config.voxel_lod = on;
+            let chunks = (self.far_view() / 16.0) as u32;
+            self.voxel.set_distance(if on { chunks } else { 0 });
         }
     }
 
@@ -1147,18 +1214,47 @@ impl Session {
 
     /// Block colors (RGBA8 by state id) for far-LOD meshes.
     pub fn set_lod_colors(&mut self, colors: Vec<crate::textures::LodColors>) {
-        self.far.set_colors(colors);
+        self.far.set_colors(colors.clone());
+        self.voxel.set_colors(colors);
     }
 
-    /// Far-LOD meshes and removals since the last call (the renderer's).
-    pub fn lod_updates(&mut self, f: impl FnMut(crate::far::LodChange<'_>)) {
-        self.far.take_changes(f);
+    /// Far-LOD meshes and removals since the last call (the renderer's):
+    /// height tiles and squares of voxel sections.
+    pub fn lod_updates(&mut self, mut f: impl FnMut(crate::far::LodChange<'_>)) {
+        self.far.take_changes(&mut f);
+        self.voxel.take_changes(&mut f);
     }
 
     /// Far-LOD tiles shown, needed and in flight.
     #[must_use]
     pub fn lod_counts(&self) -> (usize, usize, usize) {
         self.far.counts()
+    }
+
+    /// Squares drawn from voxel LOD sections, wanted, and section keys
+    /// asked for (T1-59).
+    #[must_use]
+    pub fn voxel_counts(&self) -> (usize, usize, usize) {
+        self.voxel.counts()
+    }
+
+    /// Squares of voxel sections meshed so far (T1-59; debug screen).
+    #[must_use]
+    pub fn voxel_meshed(&self) -> u64 {
+        self.voxel.meshed
+    }
+
+    /// The far pass must write its mask of squares again (T1-59): then
+    /// `Some`, with the square the player is in (the mask's center; `None`
+    /// before the first update, the tiles are shown everywhere).
+    pub fn voxel_mask(&mut self) -> Option<Option<(i32, i32)>> {
+        self.voxel.take_mask()
+    }
+
+    /// The squares drawn from voxel sections (T1-59): the far pass hides
+    /// the height tiles under them.
+    pub fn voxel_owned(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.voxel.owned()
     }
 
     /// Where the last [`Session::update`] spent its time.

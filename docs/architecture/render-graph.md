@@ -177,23 +177,20 @@ Not supported. A possible later adapter (open question 17) would read the public
 - entity boxes drawn through a graph (they are not drawn while a version 2 pack is active);
 - laptop numbers for the frame budget.
 
-## Shadows and anti-aliasing switches (T1-53, design)
+## Engine setting switches (T1-53)
 
-The Advanced graphics page has "Shadows" and "Anti-aliasing". With a version 2 pack they should cut the pack's cost instead of dropping the pack (the Weak PC preset does that today).
+The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "Light rays". They apply to version 2 packs ([ADR-0021](../adr/0021-optional-pack-passes.md)); the built-in look has none of these effects. "Dynamic light" gets its switch with T1-54; until then it is always on.
 
-- **Shadows off. No contract change:**
-  - the engine skips the `shadow` stage (the pack's shadow pass, or its own caster drawing) and `TerrainRenderer::prepare_shadows`, so there is no caster culling on the CPU and no cascades on the GPU;
-  - `shadowtex0` stays bound with its declared size and layers, cleared once to the "no occluder" depth, so `pack_shadow` returns 1 (lit) and a pack that samples the map itself also sees light everywhere;
-  - `shadow_info` is unchanged, so pack math does not divide by a new zero;
-  - the memory stays allocated; shrinking it is a later step.
-- **Anti-aliasing off:**
-  - the jitter becomes zero, which needs no contract change;
-  - the pack's TAA pass keeps running, because the engine cannot tell which pass it is;
-  - [ADR-0021](../adr/0021-optional-pack-passes.md) (accepted 2026-12-07) adds `when = "<setting>"` on a `[[pass]]` (`shadows`, `anti_aliasing`, `blur`, `light_rays`, `dynamic_light`). Such a pass is skipped while the setting is off, and it must be in-place (it writes only targets it reads), so skipping it is always valid. It also adds `pack_frame.settings`.
-- **Weak PC:** both off, with the pack kept.
-- **Test:** golden images of `sunlit-shadows` on software Vulkan:
-  - with shadows off, the image equals a frame whose `shadowtex0` holds no casters (no shadowed pixels);
-  - with anti-aliasing off, consecutive frames of a still camera are equal.
+- **`when = "<setting>"` on a `[[pass]]`** (`shadows`, `anti_aliasing`, `blur`, `light_rays`, `dynamic_light`): with the setting off the pass is left out of the graph (`GraphManifest::validate_with`), so it costs nothing and its targets may not be allocated. Refused at load, with a message naming the pass, whatever the settings:
+  - `when` on a pass that is not `deferred` or `composite`;
+  - a pass with `when` that writes a target it does not read;
+  - a pass with `when` that writes a history target which a pass of another setting (or without `when`) reads: with the writer skipped, that reader would see an old frame.
+- **`pack_frame.settings: u32`:** one bit per setting that is on, in the order above (1, 2, 4, 8, 16), so a pack can change its own code paths.
+- **Shadows off:** no caster culling (`prepare_shadows`) and no casters drawn. `shadowtex0` stays bound with its declared size, cleared once to "no occluder", so `pack_shadow` returns 1 and a pack that samples the map itself also sees light everywhere. `shadow_info` is unchanged. The memory stays allocated; shrinking it is a later step.
+- **Anti-aliasing off:** the jitter is zero, and the pack's passes with `when = "anti_aliasing"` are skipped. A pack that does not mark its TAA pass still runs it, without jitter.
+- **A change of settings** builds a new `GraphRenderer` (`new_with`); history targets start again.
+- **Weak PC:** all four off, with the pack kept.
+- **Tests** (software Vulkan, `sunlit-shadows`): with shadows off no casters are drawn and the image equals the pack without the shadow lookup; with anti-aliasing off the frames of a still camera are equal; both have golden images.
 
 ## Implementation (T1-22 part 2a: shadows and TAA jitter)
 
@@ -222,15 +219,16 @@ The Advanced graphics page has "Shadows" and "Anti-aliasing". With a version 2 p
   - `shadow` (four cascade matrices);
   - `shadow_splits` (where each cascade ends);
   - `shadow_info` (count, map size, texel size of the first cascade);
-  - `jitter`.
+  - `jitter`;
+  - `settings` (T1-53).
 
 **TAA jitter:** with `jitter = true`, the geometry passes draw with a Halton (2, 3) offset of under half a pixel, repeating every 8 frames. `pack_frame.jitter.xy` holds this frame's offset in NDC and `.zw` the last frame's. `view_proj` and `prev_view_proj` stay unjittered, for reprojection. A TAA pass is the pack's own: it is a composite pass that reads a `history` target.
 
 **Example:** `docs/examples/shaderpacks/sunlit-shadows`:
 
 - the sunlit-deferred pack with `pack_shadow` in its lighting;
-- a TAA composite (reprojection with the previous matrix, a clamp to the 3×3 neighborhood, history weight as an option);
-- tone mapping from the TAA result.
+- a TAA composite (reprojection with the previous matrix, a clamp to the 3×3 neighborhood, history weight as an option), in place on `colortex0` and marked `when = "anti_aliasing"`;
+- tone mapping from `colortex0`.
 
 **Tests** (software Vulkan, reference scene, 320×180):
 
@@ -281,3 +279,25 @@ The Advanced graphics page has "Shadows" and "Anti-aliasing". With a version 2 p
 - GPU timestamps per stage and the over-budget notice;
 - entity boxes through a graph;
 - laptop numbers for the frame budget and the CPU recording time with the shadow pass.
+
+## Screen-space ambient occlusion (T1-63)
+
+`render::ssao::SsaoPass`: two full-screen fragment passes over the scene depth. No compute and no normal target, so it serves every terrain path.
+
+- **Input:** the depth image and the projection it was drawn with (`SsaoView`). The normal comes from the depth neighbors, taking the shorter difference on each axis.
+- **Samples:** a spiral over the hemisphere, radius 1 block, rotated per pixel: low 6, medium 10, high 16. A surface more than 2 blocks in front of the point does not count.
+- **Output:** the color target multiplied by `1 - strength * hidden share` (strength 0.7 in the game); sky is untouched, and the effect fades out from half of the fade distance to it. The fade distance is 160 blocks, or where the fog starts if that is nearer.
+- **Off:** the pass is not created or run, so the image is bit-identical.
+- **Blur:** the factors go to an `R8Unorm` target first: half the size on low and medium, full size on high (`SsaoQuality::downscale`). The second pass averages the 4×4 factors around each pixel, leaving out those whose depth differs from the pixel's (another surface), and multiplies the color target by the mean. The target is made again only when the depth size changes, not per frame.
+- **Timing:** with timestamp queries the two passes are measured as one span; F3 shows it as `ssao` on the `GPU ms` line, in the built-in look too.
+
+Where it runs:
+
+1. **Built-in look:** the world pass ends after the opaque terrain and boxes, the occlusion runs, and a second pass draws the translucent water and the outline on top (`client` app). With the far view on, the far LOD has already written its depth in the terrain's depth space (T1-39), so the one run covers both.
+2. **Render graph:** `GraphRenderer::set_ssao`. It runs after the built-in opaque pass and before the translucent layer and the pack's passes.
+3. **A version 2 pack with a `gbuffer_opaque` pass of its own** gets none: its targets are not lit color, and it owns its look. A pack that keeps the built-in opaque pass and draws AO in a later pass has no way to say so yet (it would need a manifest flag, a contract change).
+4. A pack's graph with the far view on draws the LOD after the graph, so the LOD gets no occlusion there.
+
+Tests: `render` `tests/ssao.rs` (synthetic depth) and golden images per quality in `tests/reference_scene.rs`, which also checks that strength 0 gives the image without the pass.
+
+The GPU cost has not been measured on real hardware.

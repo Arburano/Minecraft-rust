@@ -61,6 +61,13 @@ mod imp {
         sc.threads = config.threads.max(1);
         sc.region_threads = 2;
         sc.bounds = config.bounds;
+        // The voxel LOD rings ahead only for a client that draws them
+        // (T1-59): their generation is the costly part.
+        sc.voxel_lod_ahead = if config.voxel_lod {
+            server::VOXEL_LOD_AHEAD_AUTO
+        } else {
+            0
+        };
         sc.lan_announce = false;
         sc.server_name = info.name.clone();
         // T1-58: the world's mode for new players; the owner may switch.
