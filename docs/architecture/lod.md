@@ -147,6 +147,34 @@ Height tiles come from the generator, so a building, a crater or a lake drained 
 - **Persistence.** Edited surfaces are saved next to the world (`lod_surfaces.bin` per dimension: column position + 256 heights + 256 states, zstd) when the world saves, and loaded at start, so a restarted server serves edited tiles without loading the columns. A column loaded from storage refreshes its surface when it is next edited.
 - **Not in this step:** the voxel rings (L1–L3 sections) stay a later step; a thin structure narrower than a sample spacing can fall between sample points (as a narrow generator feature does); block light far away; memory beyond ≈ 1 KiB per edited column (100,000 edited columns ≈ 100 MiB: a later step can drop surfaces equal to the generator's).
 
+## GPU-driven far rendering (T1-61, design)
+
+The goal is a CPU cost of the far view that does not grow with the number of far nodes. Today the CPU culls every far mesh and records one draw per visible mesh (`render::far::LodRenderer`).
+
+### Selection rule
+
+- **Hierarchy.** Height tiles already form a quadtree: a level-*n* tile covers the four level-*n − 1* tiles at `(2x + i, 2z + j)`. Roots are the level-5 tiles (2,048 blocks) within the far view.
+- **Split** a tile while its side looks bigger than `node_px` pixels at the nearest point of its box: `side · focal_px > node_px · max(distance, 1)`, with `focal_px = height / (2 · tan(fov_y / 2))`. No division and no projected corners, so the CPU and the shader use the same expression.
+- **Default "detail".** `node_px` ≈ 512 at 1080p and 70° reproduces today's rings at 12 chunks of full data (`128 · focal_px / D0`, `D0` = 192 blocks), that is, a sample spacing of about 16 px.
+- **No holes, one owner.** A split happens only when every child within the far view is resident; otherwise the parent is drawn and the missing children are requested.
+- **Requests do not depend on the view direction** (turning the camera asks for nothing); only the drawn set is frustum-culled.
+- **Reference and fallback:** `lod::traversal::select` (CPU). The GPU walk must choose the same set.
+
+### Consequences
+
+- **Parents stay resident.** Today the client holds only the ring tiles; this rule also needs every ancestor of a drawn tile. In a quadtree that is at most about 1/3 more tiles and arena memory (not measured).
+- **Level borders.** Neighbors may differ by the level the rule gives, not by ring; whether the skirts (two spacings down) still close every gap has to be checked on the screenshot route.
+- **Voxel squares (T1-59)** stay the unit of ownership (256 blocks, the second mask); the same rule picks a square's level. The ready mask and the squares mask stay fragment tests.
+
+### GPU passes (not written yet)
+
+1. **prep:** reset the queue and draw counters.
+2. **traversal:** one dispatch per level (at most 5), from the roots down, with the rule above and the frustum test.
+3. **cmdgen:** one `DrawIndirectArgs` per visible node, in a list per arena block.
+4. **draw:** far meshes are not indexed, so this is `multi_draw_indirect` (not the indexed form named in the task file), one call per arena block; with `_count` where `MULTI_DRAW_INDIRECT_COUNT` exists, else a fixed length padded with empty draws.
+
+Data: a node buffer (box, level, arena block and range, children, residency) written only for nodes that arrive or leave. Without compute or indirect draws (path C, GL ES): the CPU selection and today's draws; a setting forces that path, and F3 shows which one runs.
+
 ## Budget
 
 LOD up to 64 chunks ≈ 4 MB of meshes (×5 margin = 20 MB) and ≈ 400 units (estimate, analysis §13.4). We do not keep full data beyond 12–16 chunks: light for 64 chunks alone would take 1.52 GiB.

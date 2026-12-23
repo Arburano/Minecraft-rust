@@ -5,12 +5,14 @@
 //! rule of the 3D voxel levels (T1-59, ADR-0023), [`pyramid`] keeps them
 //! current as columns arrive and blocks change, [`sections`] meshes the
 //! sections the client receives, and [`enclosed`] finds the air of a
-//! section column that nobody can see from outside (ADR-0024).
+//! section column that nobody can see from outside (ADR-0024). [`traversal`]
+//! chooses tiles by screen-space error (T1-61; not used by the client yet).
 
 pub mod enclosed;
 pub mod pyramid;
 pub mod sections;
 pub mod tiles;
+pub mod traversal;
 pub mod voxel;
 
 pub use enclosed::EnclosedAir;
