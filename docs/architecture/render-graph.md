@@ -286,13 +286,16 @@ The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "L
 
 - **Input:** the depth image and the projection it was drawn with (`SsaoView`). The normal comes from the depth neighbors, taking the shorter difference on each axis.
 - **Samples:** a spiral over the hemisphere, radius 1 block, rotated per pixel: low 6, medium 10, high 16. A surface more than 2 blocks in front of the point does not count.
-- **Output:** the color target multiplied by `1 - strength * hidden share`; sky is untouched, and the effect fades out from 80 to 160 blocks.
+- **Output:** the color target multiplied by `1 - strength * hidden share` (strength 0.7 in the game); sky is untouched, and the effect fades out from half of the fade distance to it. The fade distance is 160 blocks, or where the fog starts if that is nearer.
 - **Off:** the pass is not created or run, so the image is bit-identical.
 
-Where it runs (to be wired):
+Where it runs:
 
-1. After the opaque geometry and before the deferred and translucent passes, on the graph's `depth0` and the color the built-in opaque pass drew. The built-in look applies its fog inside the terrain shader, so there the pass also darkens fogged terrain up to the fade distance; moving fog after the pass is not planned in this version.
-2. A version 2 pack with its own AO must turn the built-in one off. Proposal: the pass runs only for the built-in look and for packs that have no `gbuffer_opaque` of their own.
-3. The far view draws after the graph with its own reversed depth, so it needs its own run with that projection.
+1. **Built-in look:** the world pass ends after the opaque terrain and boxes, the occlusion runs, and a second pass draws the translucent water and the outline on top (`client` app). With the far view on, the far LOD has already written its depth in the terrain's depth space (T1-39), so the one run covers both.
+2. **Render graph:** `GraphRenderer::set_ssao`. It runs after the built-in opaque pass and before the translucent layer and the pack's passes.
+3. **A version 2 pack with a `gbuffer_opaque` pass of its own** gets none: its targets are not lit color, and it owns its look. A pack that keeps the built-in opaque pass and draws AO in a later pass has no way to say so yet (it would need a manifest flag, a contract change).
+4. A pack's graph with the far view on draws the LOD after the graph, so the LOD gets no occlusion there.
 
-Still open: the depth-aware blur, half resolution on the lower modes, the near strength and the GPU cost (not measured).
+Tests: `render` `tests/ssao.rs` (synthetic depth) and golden images per quality in `tests/reference_scene.rs`, which also checks that strength 0 gives the image without the pass.
+
+Still open: the depth-aware blur, half resolution on the lower modes, F3 timing and the GPU cost (not measured).

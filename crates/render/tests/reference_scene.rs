@@ -35,6 +35,7 @@ use render::graph::exec::{FrameParams, GraphPack, GraphRenderer};
 use render::graph::{
     BUILTIN_DEFAULT, GraphLimits, GraphManifest, PackSetting, PackSettings, SUPPORTED_STAGES, Stage,
 };
+use render::ssao::{SsaoQuality, SsaoView};
 use render::terrain::camera::{look_to, perspective};
 use render::terrain::post::PostPass;
 use render::terrain::renderer::{
@@ -1864,4 +1865,63 @@ fn a_whole_frame_is_timed_on_the_gpu() {
     println!("{name}: frame GPU ms {got:?}");
     assert!(!got.is_empty(), "at least one frame was measured");
     assert!(got.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
+}
+
+/// T1-63: screen-space ambient occlusion over the built-in opaque pass. At
+/// strength 0 the split frame (opaque, occlusion, water) is the image without
+/// it; each quality has golden images and darkens some of the scene.
+#[test]
+fn screen_space_occlusion_has_golden_images_per_quality() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let pack = inline_pack(BUILTIN_DEFAULT, &[]);
+    let mut terrain = renderer(&device, &queue, TerrainPath::PullingIndexed, &scene);
+    let mut graph = GraphRenderer::new(
+        &device,
+        &mut terrain,
+        &pack,
+        FORMAT,
+        (WIDTH, HEIGHT),
+        &GRAPH_LIMITS,
+    )
+    .expect("built-in graph");
+    let view = |strength| SsaoView {
+        fov_y: 70f32.to_radians(),
+        aspect: WIDTH as f32 / HEIGHT as f32,
+        near: 0.05,
+        far: 256.0,
+        strength,
+        fade_end: render::ssao::FADE_END,
+    };
+    let mut failures = Vec::new();
+    for (name, eye, dir) in cameras() {
+        let shot = |graph: &mut GraphRenderer, terrain: &mut TerrainRenderer| {
+            shoot_graph(&device, &queue, terrain, graph, &t, (eye, dir), [0.0; 32])
+        };
+        graph.set_ssao(&device, &queue, None);
+        let off = shot(&mut graph, &mut terrain);
+        graph.set_ssao(&device, &queue, Some((SsaoQuality::Low, view(0.0))));
+        assert!(
+            shot(&mut graph, &mut terrain) == off,
+            "{name}: strength 0 changes the image"
+        );
+        if !["material_stand", "chunk_border"].contains(&name) {
+            continue;
+        }
+        for (quality, label) in [
+            (SsaoQuality::Low, "low"),
+            (SsaoQuality::Medium, "medium"),
+            (SsaoQuality::High, "high"),
+        ] {
+            graph.set_ssao(&device, &queue, Some((quality, view(0.7))));
+            let on = shot(&mut graph, &mut terrain);
+            assert!(on != off, "{name} {label}: nothing darkened");
+            let golden = format!("ssao-{label}-{name}");
+            record(check(&golden, &golden, &on), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
