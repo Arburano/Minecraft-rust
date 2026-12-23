@@ -1,6 +1,6 @@
 # T1-63. Screen-space ambient occlusion (SSAO)
 
-- **Status:** in-progress (pass, both render paths, setting and golden images done; blur, half resolution and F3 timing left; report `task-reports/t1-63-ssao.md`)
+- **Status:** needs-owner (code, tests and docs done; the owner: look check of the setting and its strength, and GPU ms per mode on the laptop; report `task-reports/t1-63-ssao.md`)
 - **Depends on:** — (works with today's far view; better after T1-59)
 - **Owner:** agent (cloud autopilot); look and GPU cost on the laptop → `needs-owner`
 
