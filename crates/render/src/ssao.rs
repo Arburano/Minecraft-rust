@@ -1,10 +1,15 @@
-//! Screen-space ambient occlusion (T1-63): one full-screen fragment pass that
-//! reads the scene depth and darkens the color target where nearby geometry
-//! hides the sky: creases, valleys, the feet of walls. No compute and no
-//! normal target, so it runs on every terrain path.
+//! Screen-space ambient occlusion (T1-63): darkens the color target where
+//! nearby geometry hides the sky: creases, valleys, the feet of walls. Two
+//! full-screen fragment passes, no compute and no normal target, so it runs
+//! on every terrain path:
 //!
-//! The pass multiplies the target by its factor (`out = dst * factor`), so
-//! "off" is simply not running it: the image is then bit-identical.
+//! 1. the occlusion factor from the scene depth, into an `R8Unorm` target of
+//!    half the size on the lower qualities;
+//! 2. a depth-aware blur of that target, which removes the sampling noise
+//!    without bleeding over depth edges, multiplied into the color
+//!    (`out = dst * factor`).
+//!
+//! "Off" is simply not running it: the image is then bit-identical.
 
 use glam::Vec4;
 
@@ -12,11 +17,11 @@ use glam::Vec4;
 /// not created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SsaoQuality {
-    /// 6 samples.
+    /// 6 samples at half resolution.
     Low,
-    /// 10 samples.
+    /// 10 samples at half resolution.
     Medium,
-    /// 16 samples.
+    /// 16 samples at full resolution.
     High,
 }
 
@@ -28,6 +33,15 @@ impl SsaoQuality {
             Self::Low => 6,
             Self::Medium => 10,
             Self::High => 16,
+        }
+    }
+
+    /// Target pixels per occlusion pixel along each axis.
+    #[must_use]
+    pub const fn downscale(self) -> u32 {
+        match self {
+            Self::Low | Self::Medium => 2,
+            Self::High => 1,
         }
     }
 }
@@ -55,11 +69,11 @@ pub struct SsaoView {
 pub const FADE_END: f32 = 160.0;
 
 impl SsaoView {
-    fn uniform(&self) -> [Vec4; 2] {
+    fn uniform(&self, downscale: u32) -> [Vec4; 2] {
         let tan_y = (self.fov_y * 0.5).tan();
         [
             Vec4::new(tan_y * self.aspect, tan_y, self.near, self.far),
-            Vec4::new(self.strength, self.fade_end.max(1.0), 0.0, 0.0),
+            Vec4::new(self.strength, self.fade_end.max(1.0), downscale as f32, 0.0),
         ]
     }
 }
@@ -68,11 +82,13 @@ const SHADER: &str = "
 struct Ssao {
     // tan(fov_x / 2), tan(fov_y / 2), near, far
     proj: vec4<f32>,
-    // strength, fade end
+    // strength, fade end, target pixels per occlusion pixel
     params: vec4<f32>,
 }
 @group(0) @binding(0) var scene_depth: texture_depth_2d;
 @group(0) @binding(1) var<uniform> ssao: Ssao;
+// The occlusion factors, read by the blur only.
+@group(0) @binding(2) var occlusion: texture_2d<f32>;
 
 // Blocks around a point that can hide it.
 const RADIUS: f32 = 1.0;
@@ -109,7 +125,7 @@ fn nearer(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_ssao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(scene_depth));
-    let p = vec2<i32>(pos.xy);
+    let p = min(vec2<i32>(pos.xy) * i32(ssao.params.z), size - 1);
     if textureLoad(scene_depth, p, 0) >= 1.0 {
         return vec4<f32>(1.0);
     }
@@ -160,95 +176,214 @@ fn fs_ssao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let ao = 1.0 - ssao.params.x * fade * hidden / f32(SAMPLES);
     return vec4<f32>(vec3<f32>(clamp(ao, 0.0, 1.0)), 1.0);
 }
+
+// The mean of the 4x4 occlusion pixels around a target pixel, without those
+// whose depth is another surface's.
+@fragment
+fn fs_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(scene_depth));
+    let p = vec2<i32>(pos.xy);
+    let z = textureLoad(scene_depth, p, 0);
+    if z >= 1.0 {
+        return vec4<f32>(1.0);
+    }
+    let d = distance_of(z);
+    if d >= ssao.params.y {
+        return vec4<f32>(1.0);
+    }
+    let scale = i32(ssao.params.z);
+    let last = vec2<i32>(textureDimensions(occlusion)) - 1;
+    let base = vec2<i32>(floor(pos.xy / f32(scale) - 1.5));
+    var sum = 0.0;
+    var total = 0.0;
+    for (var y = 0; y < 4; y += 1) {
+        for (var x = 0; x < 4; x += 1) {
+            let q = clamp(base + vec2<i32>(x, y), vec2<i32>(0), last);
+            // The depth that occlusion pixel was computed at.
+            let there = distance_of(textureLoad(scene_depth, min(q * scale, size - 1), 0));
+            let w = clamp(1.0 - abs(there - d) / (0.1 + 0.04 * d), 0.0, 1.0);
+            sum += w * textureLoad(occlusion, q, 0).r;
+            total += w;
+        }
+    }
+    var ao = textureLoad(occlusion, min(p / scale, last), 0).r;
+    if total > 0.001 {
+        ao = sum / total;
+    }
+    return vec4<f32>(vec3<f32>(ao), 1.0);
+}
 ";
 
 fn shader(quality: SsaoQuality) -> String {
     format!("const SAMPLES: u32 = {}u;\n{SHADER}", quality.samples())
 }
 
-/// The ambient occlusion pass for one output format and quality.
+/// The format of the occlusion factors between the two passes.
+const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// The ambient occlusion passes for one output format and quality.
 pub struct SsaoPass {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+    quality: SsaoQuality,
+    occlude: wgpu::RenderPipeline,
+    occlude_layout: wgpu::BindGroupLayout,
+    blur: wgpu::RenderPipeline,
+    blur_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
+    /// The occlusion target and the depth size it was made for; made again
+    /// only when that size changes.
+    occlusion: Option<((u32, u32), wgpu::TextureView)>,
+}
+
+fn depth_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn params_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 1,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    entry: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ssao"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_ssao"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn full_screen(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    pipeline: &wgpu::RenderPipeline,
+    bind: &wgpu::BindGroup,
+    target: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 impl SsaoPass {
-    /// Builds the pass drawing onto targets of `format`.
+    /// Builds the passes drawing onto targets of `format`.
     #[must_use]
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, quality: SsaoQuality) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let occlude_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ssao"),
+            entries: &[depth_entry(), params_entry()],
+        });
+        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ssao blur"),
             entries: &[
+                depth_entry(),
+                params_entry(),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 0,
+                    binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
             ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ssao"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ssao"),
             source: wgpu::ShaderSource::Wgsl(shader(quality).into()),
         });
         // out = src * 0 + dst * src: the target times the factor.
-        let multiply = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::Src,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ssao"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_ssao"),
-                compilation_options: Default::default(),
-                buffers: &[],
+        let multiply = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::Src,
+                operation: wgpu::BlendOperation::Add,
             },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_ssao"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState {
-                        color: multiply,
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let occlude = pipeline(
+            device,
+            &module,
+            &occlude_layout,
+            "fs_ssao",
+            OCCLUSION_FORMAT,
+            None,
+        );
+        let blur = pipeline(
+            device,
+            &module,
+            &blur_layout,
+            "fs_blur",
+            format,
+            Some(multiply),
+        );
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ssao params"),
             size: 32,
@@ -256,55 +391,94 @@ impl SsaoPass {
             mapped_at_creation: false,
         });
         Self {
-            pipeline,
-            layout,
+            quality,
+            occlude,
+            occlude_layout,
+            blur,
+            blur_layout,
             params,
+            occlusion: None,
         }
     }
 
     /// The projection of the depth passed to [`Self::render`].
     pub fn set_view(&self, queue: &wgpu::Queue, view: &SsaoView) {
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&view.uniform()));
+        let uniform = view.uniform(self.quality.downscale());
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&uniform));
     }
 
     /// Darkens `target` by the occlusion found in `depth` (same size).
     pub fn render(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ssao"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(depth),
+        let size = (depth.texture().width(), depth.texture().height());
+        if self.occlusion.as_ref().is_none_or(|(s, _)| *s != size) {
+            let scale = self.quality.downscale();
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ssao occlusion"),
+                size: wgpu::Extent3d {
+                    width: size.0.div_ceil(scale),
+                    height: size.1.div_ceil(scale),
+                    depth_or_array_layers: 1,
                 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: OCCLUSION_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            self.occlusion = Some((size, texture.create_view(&Default::default())));
+        }
+        let Some((_, occlusion)) = &self.occlusion else {
+            return;
+        };
+        let depth_binding = wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(depth),
+        };
+        let params_binding = wgpu::BindGroupEntry {
+            binding: 1,
+            resource: self.params.as_entire_binding(),
+        };
+        let occlude = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao"),
+            layout: &self.occlude_layout,
+            entries: &[depth_binding.clone(), params_binding.clone()],
+        });
+        let blur = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao blur"),
+            layout: &self.blur_layout,
+            entries: &[
+                depth_binding,
+                params_binding,
                 wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.params.as_entire_binding(),
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(occlusion),
                 },
             ],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("ssao"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
+        full_screen(
+            encoder,
+            "ssao",
+            &self.occlude,
+            &occlude,
+            occlusion,
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        );
+        full_screen(
+            encoder,
+            "ssao blur",
+            &self.blur,
+            &blur,
+            target,
+            wgpu::LoadOp::Load,
+        );
     }
 }
 

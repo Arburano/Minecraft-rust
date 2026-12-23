@@ -112,7 +112,7 @@ fn occlusion(
         multiview_mask: None,
         cache: None,
     });
-    let pass = SsaoPass::new(device, format, quality);
+    let mut pass = SsaoPass::new(device, format, quality);
     pass.set_view(
         queue,
         &SsaoView {
@@ -212,6 +212,19 @@ fn the_foot_of_a_wall_darkens_and_open_surfaces_do_not() {
         assert!(floor > 250.0, "{quality:?}: the open floor is darkened");
         assert!(wall > 250.0, "{quality:?}: the open wall is darkened");
         assert!(sky > 254.0, "{quality:?}: the sky is darkened");
+    }
+    // The blur removes the per-pixel sampling noise: along the crease (a
+    // row of one surface at one depth) neighbors are nearly alike.
+    for quality in [SsaoQuality::Low, SsaoQuality::Medium, SsaoQuality::High] {
+        let image = occlusion(&device, &queue, quality, 1.0);
+        let row = &image[((foot + 2) * SIZE) as usize..((foot + 3) * SIZE) as usize];
+        let step = row
+            .windows(2)
+            .map(|w| f32::from(w[0].abs_diff(w[1])))
+            .sum::<f32>()
+            / (SIZE - 1) as f32;
+        println!("{quality:?}: mean step along the crease {step:.1}");
+        assert!(step < 4.0, "{quality:?}: the crease is noisy");
     }
     let off = occlusion(&device, &queue, SsaoQuality::High, 0.0);
     assert!(off.iter().all(|&v| v == 255), "strength 0 changes pixels");

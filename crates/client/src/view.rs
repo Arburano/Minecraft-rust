@@ -597,13 +597,13 @@ impl WorldView {
 
     /// Darkens `target` by the occlusion found in the opaque `depth`.
     pub fn render_ssao(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
-        if let Some((_, _, pass)) = &self.ssao {
+        if let Some((_, _, pass)) = &mut self.ssao {
             pass.render(device, encoder, depth, target);
         }
     }

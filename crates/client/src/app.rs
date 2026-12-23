@@ -1410,7 +1410,7 @@ impl App {
                 }),
                 ..Default::default()
             });
-            if let Some(game) = &self.game {
+            if let Some(game) = &mut self.game {
                 if ssao {
                     game.view.render_opaque(&mut pass);
                     drop(pass);

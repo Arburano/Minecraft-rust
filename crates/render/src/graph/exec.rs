@@ -759,7 +759,7 @@ impl GraphRenderer {
                     None => terrain.render_translucent(pass),
                 }
             };
-            match &self.ssao {
+            match &mut self.ssao {
                 None => translucent(&mut pass),
                 // Occlusion reads the opaque depth, so the pass ends here
                 // and the translucent layer goes on top of the result.

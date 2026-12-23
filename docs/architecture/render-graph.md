@@ -282,12 +282,13 @@ The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "L
 
 ## Screen-space ambient occlusion (T1-63)
 
-`render::ssao::SsaoPass`: one full-screen fragment pass over the scene depth. No compute and no normal target, so it serves every terrain path.
+`render::ssao::SsaoPass`: two full-screen fragment passes over the scene depth. No compute and no normal target, so it serves every terrain path.
 
 - **Input:** the depth image and the projection it was drawn with (`SsaoView`). The normal comes from the depth neighbors, taking the shorter difference on each axis.
 - **Samples:** a spiral over the hemisphere, radius 1 block, rotated per pixel: low 6, medium 10, high 16. A surface more than 2 blocks in front of the point does not count.
 - **Output:** the color target multiplied by `1 - strength * hidden share` (strength 0.7 in the game); sky is untouched, and the effect fades out from half of the fade distance to it. The fade distance is 160 blocks, or where the fog starts if that is nearer.
 - **Off:** the pass is not created or run, so the image is bit-identical.
+- **Blur:** the factors go to an `R8Unorm` target first: half the size on low and medium, full size on high (`SsaoQuality::downscale`). The second pass averages the 4×4 factors around each pixel, leaving out those whose depth differs from the pixel's (another surface), and multiplies the color target by the mean. The target is made again only when the depth size changes, not per frame.
 
 Where it runs:
 
