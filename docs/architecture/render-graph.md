@@ -289,6 +289,7 @@ The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "L
 - **Output:** the color target multiplied by `1 - strength * hidden share` (strength 0.7 in the game); sky is untouched, and the effect fades out from half of the fade distance to it. The fade distance is 160 blocks, or where the fog starts if that is nearer.
 - **Off:** the pass is not created or run, so the image is bit-identical.
 - **Blur:** the factors go to an `R8Unorm` target first: half the size on low and medium, full size on high (`SsaoQuality::downscale`). The second pass averages the 4×4 factors around each pixel, leaving out those whose depth differs from the pixel's (another surface), and multiplies the color target by the mean. The target is made again only when the depth size changes, not per frame.
+- **Timing:** with timestamp queries the two passes are measured as one span; F3 shows it as `ssao` on the `GPU ms` line, in the built-in look too.
 
 Where it runs:
 
@@ -299,4 +300,4 @@ Where it runs:
 
 Tests: `render` `tests/ssao.rs` (synthetic depth) and golden images per quality in `tests/reference_scene.rs`, which also checks that strength 0 gives the image without the pass.
 
-Still open: the depth-aware blur, half resolution on the lower modes, F3 timing and the GPU cost (not measured).
+The GPU cost has not been measured on real hardware.

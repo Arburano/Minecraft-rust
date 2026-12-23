@@ -190,6 +190,52 @@ fn mean(image: &[u8], rows: std::ops::Range<u32>) -> f32 {
     image[a..b].iter().map(|&v| f32::from(v)).sum::<f32>() / (b - a) as f32
 }
 
+/// With timestamp queries the passes report a GPU time after a submit.
+#[test]
+fn the_passes_report_their_gpu_time() {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let Ok(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+    else {
+        assert!(
+            std::env::var_os("REQUIRE_GPU").is_none(),
+            "REQUIRE_GPU is set but no GPU adapter was found"
+        );
+        return;
+    };
+    if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        eprintln!("skipped: no timestamp queries");
+        return;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    }))
+    .expect("device");
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let depth = texture(
+        &device,
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    )
+    .create_view(&Default::default());
+    let color = texture(&device, format, wgpu::TextureUsages::RENDER_ATTACHMENT)
+        .create_view(&Default::default());
+    let mut pass = SsaoPass::new(&device, format, SsaoQuality::Low);
+    assert!(pass.enable_timing(&device, &queue));
+    assert_eq!(pass.gpu_ms(), None, "nothing was drawn yet");
+    let mut encoder = device.create_command_encoder(&Default::default());
+    pass.render(&device, &mut encoder, &depth, &color);
+    queue.submit([encoder.finish()]);
+    pass.after_submit();
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let ms = pass.gpu_ms().expect("a measured frame");
+    assert!(ms.is_finite() && ms >= 0.0);
+}
+
 #[test]
 fn the_foot_of_a_wall_darkens_and_open_surfaces_do_not() {
     let Some((device, queue)) = device() else {

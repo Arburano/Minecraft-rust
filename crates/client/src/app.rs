@@ -1065,7 +1065,13 @@ impl App {
         let mut menu_action = MenuAction::None;
         let mut pause_action = PauseAction::None;
         let stages_line = match &mut self.game {
-            Some(g) if g.debug => g.graph.as_mut().map(|r| stage_times_line(r.stage_times())),
+            Some(g) if g.debug => Some(match &mut g.graph {
+                Some(r) => {
+                    let ssao = r.ssao_ms();
+                    stage_times_line(r.stage_times(), ssao)
+                }
+                None => stage_times_line(&[], g.view.ssao_ms()),
+            }),
             _ => None,
         }
         .unwrap_or_default();
@@ -1517,8 +1523,11 @@ impl App {
         gpu.queue
             .submit(extra.into_iter().chain([encoder.finish()]));
         self.cost.submit = submit_start.elapsed();
-        if let Some(g) = self.game.as_mut().and_then(|g| g.graph.as_mut()) {
-            g.after_submit();
+        if let Some(g) = &mut self.game {
+            if let Some(graph) = &mut g.graph {
+                graph.after_submit();
+            }
+            g.view.after_submit();
         }
         if frame_timed && let Some(t) = &mut self.frame_timer {
             t.after_submit();
@@ -2404,21 +2413,41 @@ fn load_strings(menu: &mut Menu, mods: &world::ModSet, lang: &str) -> Option<Str
     }
 }
 
-/// The F3 line with the render graph's GPU time per stage (T1-41), e.g.
-/// `GPU ms: shadow 1.20 · gbuffer_opaque 3.40`; empty without timestamps.
-fn stage_times_line(times: &[render::graph::timing::StageTime]) -> String {
-    if times.is_empty() {
-        return String::new();
-    }
+/// The F3 line with the render graph's GPU time per stage (T1-41) and the
+/// screen-space ambient occlusion's (T1-63), e.g.
+/// `GPU ms: shadow 1.20 · gbuffer_opaque 3.40 · ssao 0.80`; empty without
+/// timestamps.
+fn stage_times_line(times: &[render::graph::timing::StageTime], ssao: Option<f32>) -> String {
     let parts: Vec<String> = times
         .iter()
         .map(|t| format!("{} {:.2}", t.stage.name(), t.ms))
+        .chain(ssao.map(|ms| format!("ssao {ms:.2}")))
         .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
     format!("\nGPU ms: {}", parts.join(" · "))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_gpu_line_lists_the_stages_and_the_occlusion() {
+        use super::stage_times_line;
+        use render::graph::Stage;
+        use render::graph::timing::StageTime;
+        let times = [StageTime {
+            stage: Stage::Shadow,
+            ms: 1.2,
+        }];
+        assert_eq!(stage_times_line(&[], None), "");
+        assert_eq!(stage_times_line(&[], Some(0.8)), "\nGPU ms: ssao 0.80");
+        assert_eq!(
+            stage_times_line(&times, Some(0.8)),
+            "\nGPU ms: shadow 1.20 · ssao 0.80"
+        );
+    }
+
     use super::{
         FrameTarget, copy_frame, ease_zoom, present_mode, save_frame, vsync_cap, zoom_lod,
         zoomed_fov,

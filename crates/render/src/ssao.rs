@@ -13,6 +13,9 @@
 
 use glam::Vec4;
 
+use crate::graph::Stage;
+use crate::graph::timing::StageTimer;
+
 /// How many samples the pass takes per pixel. "Off" has no value: the pass is
 /// not created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,6 +235,8 @@ pub struct SsaoPass {
     /// The occlusion target and the depth size it was made for; made again
     /// only when that size changes.
     occlusion: Option<((u32, u32), wgpu::TextureView)>,
+    /// GPU timestamps around both passes, when enabled and supported.
+    timer: Option<StageTimer>,
 }
 
 fn depth_entry() -> wgpu::BindGroupLayoutEntry {
@@ -307,6 +312,7 @@ fn full_screen(
     bind: &wgpu::BindGroup,
     target: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
+    timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
@@ -319,6 +325,7 @@ fn full_screen(
                 store: wgpu::StoreOp::Store,
             },
         })],
+        timestamp_writes: timestamps,
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
@@ -398,7 +405,31 @@ impl SsaoPass {
             blur_layout,
             params,
             occlusion: None,
+            timer: None,
         }
+    }
+
+    /// Measures the GPU time of the passes when the device was created with
+    /// `wgpu::Features::TIMESTAMP_QUERY`; otherwise returns `false`. After
+    /// each frame's submission call [`Self::after_submit`].
+    pub fn enable_timing(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if self.timer.is_none() {
+            self.timer = StageTimer::new(device, queue);
+        }
+        self.timer.is_some()
+    }
+
+    /// Starts reading back this frame's timestamps; call after submitting
+    /// the encoder passed to [`Self::render`].
+    pub fn after_submit(&mut self) {
+        if let Some(t) = &mut self.timer {
+            t.after_submit();
+        }
+    }
+
+    /// GPU milliseconds of both passes in the last measured frame.
+    pub fn gpu_ms(&mut self) -> Option<f32> {
+        self.timer.as_mut()?.last().first().map(|t| t.ms)
     }
 
     /// The projection of the depth passed to [`Self::render`].
@@ -463,6 +494,11 @@ impl SsaoPass {
                 },
             ],
         });
+        let timed = self.timer.as_mut().and_then(|t| {
+            t.begin_frame();
+            // The timer's stage only groups query pairs; there is one here.
+            t.pass(Stage::Deferred)
+        });
         full_screen(
             encoder,
             "ssao",
@@ -470,6 +506,7 @@ impl SsaoPass {
             &occlude,
             occlusion,
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+            timed.as_ref().map(|t| t.begin_writes()),
         );
         full_screen(
             encoder,
@@ -478,7 +515,11 @@ impl SsaoPass {
             &blur,
             target,
             wgpu::LoadOp::Load,
+            timed.as_ref().map(|t| t.end_writes()),
         );
+        if let Some(t) = &mut self.timer {
+            t.end_frame(encoder);
+        }
     }
 }
 

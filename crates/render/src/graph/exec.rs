@@ -492,6 +492,15 @@ impl GraphRenderer {
         if let Some(t) = &mut self.timer {
             t.after_submit();
         }
+        if let Some((_, _, p)) = &mut self.ssao {
+            p.after_submit();
+        }
+    }
+
+    /// GPU milliseconds of the screen-space ambient occlusion in the last
+    /// measured frame (not part of [`Self::stage_times`]).
+    pub fn ssao_ms(&mut self) -> Option<f32> {
+        self.ssao.as_mut().and_then(|(_, _, p)| p.gpu_ms())
     }
 
     /// GPU milliseconds per stage of the last measured frame (empty without
@@ -574,7 +583,9 @@ impl GraphRenderer {
                 (Some(slot), Some(_)) => self.graph.slots[slot].format.wgpu(),
                 _ => self.output_format,
             };
-            self.ssao = Some((quality, view, SsaoPass::new(device, format, quality)));
+            let mut pass = SsaoPass::new(device, format, quality);
+            pass.enable_timing(device, queue);
+            self.ssao = Some((quality, view, pass));
         }
         if let Some((_, v, pass)) = &mut self.ssao {
             *v = view;

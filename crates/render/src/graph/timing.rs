@@ -50,6 +50,26 @@ pub fn stage_times(raw: &[u64], stages: &[Stage], period_ns: f32) -> Vec<StageTi
 /// One measured pass: the query set and its first query index.
 pub(crate) struct TimedPass(wgpu::QuerySet, u32);
 
+impl TimedPass {
+    /// The writes of the first of two passes measured as one.
+    pub(crate) fn begin_writes(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.0,
+            beginning_of_pass_write_index: Some(self.1),
+            end_of_pass_write_index: None,
+        }
+    }
+
+    /// The writes of the second of them.
+    pub(crate) fn end_writes(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.0,
+            beginning_of_pass_write_index: None,
+            end_of_pass_write_index: Some(self.1 + 1),
+        }
+    }
+}
+
 /// The timestamp writes of a measured pass.
 pub(crate) fn writes(t: Option<&TimedPass>) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
     t.map(|TimedPass(q, i)| wgpu::RenderPassTimestampWrites {

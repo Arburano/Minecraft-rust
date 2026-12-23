@@ -582,7 +582,9 @@ impl WorldView {
             .as_ref()
             .is_none_or(|(q, f, _)| (*q, *f) != (quality, format))
         {
-            self.ssao = Some((quality, format, SsaoPass::new(device, format, quality)));
+            let mut pass = SsaoPass::new(device, format, quality);
+            pass.enable_timing(device, queue);
+            self.ssao = Some((quality, format, pass));
         }
         if let (Some((_, _, pass)), Some(view)) = (&self.ssao, &self.ssao_view) {
             pass.set_view(queue, view);
@@ -593,6 +595,19 @@ impl WorldView {
     #[must_use]
     pub fn ssao_on(&self) -> bool {
         self.ssao.is_some()
+    }
+
+    /// Call after submitting a frame: starts the ambient occlusion's GPU
+    /// time readback.
+    pub fn after_submit(&mut self) {
+        if let Some((_, _, pass)) = &mut self.ssao {
+            pass.after_submit();
+        }
+    }
+
+    /// GPU milliseconds of the ambient occlusion in the built-in look.
+    pub fn ssao_ms(&mut self) -> Option<f32> {
+        self.ssao.as_mut().and_then(|(_, _, pass)| pass.gpu_ms())
     }
 
     /// Darkens `target` by the occlusion found in the opaque `depth`.
