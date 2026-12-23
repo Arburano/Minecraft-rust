@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use auth::Identity;
 use client::packs::{self, ShaderPack};
 use client::settings::{
-    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, Settings, UPLOAD_BUDGET_MIB,
+    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, ScreenAo, Settings, UPLOAD_BUDGET_MIB,
     default_threads,
 };
 use client::worlds::{self, WorldInfo};
@@ -740,6 +740,7 @@ impl Menu {
         for opt in [
             Opt::SmoothLighting,
             Opt::AmbientOcclusion,
+            Opt::ScreenAo,
             Opt::Fog,
             Opt::VoxelLod,
             Opt::TranslucentWater,
@@ -961,6 +962,32 @@ impl Menu {
                 if on != before {
                     d.ambient_occlusion = Some(on);
                 }
+            }
+            Opt::ScreenAo => {
+                ui.horizontal(|ui| {
+                    ui.label(t.get("settings.ssao"));
+                    let name = |v: ScreenAo| {
+                        t.get(match v {
+                            ScreenAo::Off => "settings.ssao_off",
+                            ScreenAo::Low => "settings.ssao_low",
+                            ScreenAo::Medium => "settings.ssao_medium",
+                            ScreenAo::High => "settings.ssao_high",
+                        })
+                    };
+                    egui::ComboBox::from_id_salt("ssao")
+                        .selected_text(name(d.ssao))
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                ScreenAo::Off,
+                                ScreenAo::Low,
+                                ScreenAo::Medium,
+                                ScreenAo::High,
+                            ] {
+                                ui.selectable_value(&mut d.ssao, v, name(v));
+                            }
+                        });
+                    cost_badge(ui, cost, &t);
+                });
             }
             Opt::Fog => check_row(ui, &mut d.fog, t.get("settings.fog"), cost, &t),
             Opt::VoxelLod => check_row(ui, &mut d.voxel_lod, t.get("settings.voxel_lod"), cost, &t),
@@ -1516,6 +1543,7 @@ enum Opt {
     ShowFps,
     SmoothLighting,
     AmbientOcclusion,
+    ScreenAo,
     Fog,
     VoxelLod,
     TranslucentWater,
@@ -1654,6 +1682,14 @@ const ENTRIES: &[Entry] = {
             Some("settings.note.ambient_occlusion"),
             // T1-52: AO runs the same light gather as smooth lighting, so
             // it costs as much when smooth lighting is off (lavapipe, VM).
+            Some(Cost::Medium),
+        ),
+        // A judgment until the laptop measures it (T1-63).
+        entry(
+            Opt::ScreenAo,
+            Advanced,
+            "settings.name.ssao",
+            Some("settings.note.ssao"),
             Some(Cost::Medium),
         ),
         entry(

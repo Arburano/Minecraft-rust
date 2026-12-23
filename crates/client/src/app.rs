@@ -720,7 +720,8 @@ impl App {
         let mut saved = None;
         if let Some(b) = self.bench.take() {
             let profile = format!(
-                "{:?} ({} chunks), far view {}, smooth lighting {}, ambient occlusion {}",
+                "{:?} ({} chunks), far view {}, smooth lighting {}, ambient occlusion {}, \
+                 screen-space AO {:?}",
                 self.settings.quality,
                 self.settings.render().render_distance,
                 match self.settings.far_view {
@@ -729,6 +730,7 @@ impl App {
                 },
                 self.settings.render().smooth_light,
                 self.settings.render().ambient_occlusion,
+                self.settings.ssao,
             );
             let gpu = format!(
                 "{}, {}",
@@ -1312,6 +1314,12 @@ impl App {
                 aspect,
                 alpha,
             );
+            game.view.set_ssao(
+                &gpu.device,
+                &gpu.queue,
+                gpu.config.format,
+                self.settings.ssao.quality(),
+            );
             self.cost.prepare = prepare_start.elapsed();
             self.cost.prepare_detail = game.view.last_prepare_cost();
         }
@@ -1366,6 +1374,9 @@ impl App {
             if far_drawn && let Some(game) = &self.game {
                 game.view.write_far_depth(&mut encoder, &gpu.depth);
             }
+            // Ambient occlusion reads the opaque depth, so it ends the
+            // world pass in two (T1-63).
+            let ssao = self.game.as_ref().is_some_and(|g| g.view.ssao_on());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1389,7 +1400,7 @@ impl App {
                         } else {
                             wgpu::LoadOp::Clear(1.0)
                         },
-                        store: if has_post {
+                        store: if has_post || ssao {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -1400,7 +1411,40 @@ impl App {
                 ..Default::default()
             });
             if let Some(game) = &self.game {
-                game.view.render(&mut pass);
+                if ssao {
+                    game.view.render_opaque(&mut pass);
+                    drop(pass);
+                    game.view
+                        .render_ssao(&gpu.device, &mut encoder, &gpu.depth, world_target);
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("world over"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: world_target,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &gpu.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: if has_post {
+                                    wgpu::StoreOp::Store
+                                } else {
+                                    wgpu::StoreOp::Discard
+                                },
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    game.view.render_over(&mut pass);
+                } else {
+                    game.view.render(&mut pass);
+                }
             }
         }
         let post = self.game.as_ref().and_then(|g| g.post.as_ref());

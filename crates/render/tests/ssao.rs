@@ -121,6 +121,7 @@ fn occlusion(
             near: NEAR,
             far: FAR,
             strength,
+            fade_end: render::ssao::FADE_END,
         },
     );
     let readback = device.create_buffer(&wgpu::BufferDescriptor {

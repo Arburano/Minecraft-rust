@@ -104,6 +104,8 @@ pub struct ScenarioSettings {
     pub smooth_lighting: Option<bool>,
     /// Ambient occlusion.
     pub ambient_occlusion: Option<bool>,
+    /// Screen-space ambient occlusion (T1-63): off, low, medium, high.
+    pub ssao: Option<crate::settings::ScreenAo>,
     /// Fog.
     pub fog: Option<bool>,
     /// Wait for the display's refresh.
@@ -133,6 +135,9 @@ impl ScenarioSettings {
         }
         if let Some(v) = self.ambient_occlusion {
             settings.ambient_occlusion = Some(v);
+        }
+        if let Some(v) = self.ssao {
+            settings.ssao = v;
         }
         if let Some(v) = self.fog {
             settings.fog = v;

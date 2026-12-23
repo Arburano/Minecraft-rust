@@ -46,14 +46,20 @@ pub struct SsaoView {
     pub far: f32,
     /// `0` = no darkening, `1` = a fully occluded pixel turns black.
     pub strength: f32,
+    /// The effect fades out from half this view depth and is gone at it, in
+    /// blocks: fogged surfaces must not darken.
+    pub fade_end: f32,
 }
+
+/// The default [`SsaoView::fade_end`].
+pub const FADE_END: f32 = 160.0;
 
 impl SsaoView {
     fn uniform(&self) -> [Vec4; 2] {
         let tan_y = (self.fov_y * 0.5).tan();
         [
             Vec4::new(tan_y * self.aspect, tan_y, self.near, self.far),
-            Vec4::new(self.strength, 0.0, 0.0, 0.0),
+            Vec4::new(self.strength, self.fade_end.max(1.0), 0.0, 0.0),
         ]
     }
 }
@@ -62,7 +68,7 @@ const SHADER: &str = "
 struct Ssao {
     // tan(fov_x / 2), tan(fov_y / 2), near, far
     proj: vec4<f32>,
-    // strength
+    // strength, fade end
     params: vec4<f32>,
 }
 @group(0) @binding(0) var scene_depth: texture_depth_2d;
@@ -70,8 +76,6 @@ struct Ssao {
 
 // Blocks around a point that can hide it.
 const RADIUS: f32 = 1.0;
-// Beyond this distance the effect has faded out, in blocks.
-const FADE_END: f32 = 160.0;
 
 @vertex
 fn vs_ssao(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -110,7 +114,7 @@ fn fs_ssao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0);
     }
     let c = position(p, size);
-    let fade = 1.0 - smoothstep(FADE_END * 0.5, FADE_END, c.z);
+    let fade = 1.0 - smoothstep(ssao.params.y * 0.5, ssao.params.y, c.z);
     if fade <= 0.0 {
         return vec4<f32>(1.0);
     }

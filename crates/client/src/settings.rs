@@ -4,10 +4,39 @@ use render::graph::{PackSetting, PackSettings};
 use std::path::{Path, PathBuf};
 
 use render::selection::GpuPreference;
+use render::ssao::SsaoQuality;
 use render::terrain::profiles::{
     MAX_RENDER_DISTANCE, MIN_RENDER_DISTANCE, QualityProfile, RenderSettings,
 };
 use serde::{Deserialize, Serialize};
+
+/// Screen-space ambient occlusion (T1-63).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenAo {
+    /// Not run; the image is as without the feature.
+    #[default]
+    Off,
+    /// The fewest samples.
+    Low,
+    /// Between the two.
+    Medium,
+    /// The most samples.
+    High,
+}
+
+impl ScreenAo {
+    /// The pass's quality; `None`: off.
+    #[must_use]
+    pub const fn quality(self) -> Option<SsaoQuality> {
+        match self {
+            Self::Off => None,
+            Self::Low => Some(SsaoQuality::Low),
+            Self::Medium => Some(SsaoQuality::Medium),
+            Self::High => Some(SsaoQuality::High),
+        }
+    }
+}
 
 /// Everything the settings screen changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +70,8 @@ pub struct Settings {
     pub smooth_lighting: Option<bool>,
     /// Ambient occlusion (T1-48); `None` = the quality profile's (off on Low).
     pub ambient_occlusion: Option<bool>,
+    /// Screen-space ambient occlusion (T1-63); off until its look is checked.
+    pub ssao: ScreenAo,
     /// Texture filtering: mip levels blended by distance (T1-50); `None` =
     /// the quality profile's (off on Low).
     pub texture_filtering: Option<bool>,
@@ -151,6 +182,7 @@ impl Default for Settings {
             show_fps: false,
             smooth_lighting: None,
             ambient_occlusion: None,
+            ssao: ScreenAo::Off,
             texture_filtering: None,
             fog: true,
             translucent_water: true,
@@ -243,6 +275,7 @@ impl Settings {
             show_fps: draft.show_fps,
             smooth_lighting: draft.smooth_lighting,
             ambient_occlusion: draft.ambient_occlusion,
+            ssao: draft.ssao,
             texture_filtering: draft.texture_filtering,
             fog: draft.fog,
             translucent_water: draft.translucent_water,
@@ -389,6 +422,8 @@ impl GraphicsPreset {
             far_view,
             smooth_lighting: None,
             ambient_occlusion: None,
+            // Off in every preset until the look check (T1-63).
+            ssao: ScreenAo::Off,
             texture_filtering: None,
             fog: true,
             translucent_water: self != Self::WeakPc,
@@ -515,6 +550,11 @@ mod tests {
         assert_eq!(s.preset(), Some(GraphicsPreset::High));
         s.ambient_occlusion = Some(false);
         assert_eq!(s.preset(), None);
+        let mut ssao = GraphicsPreset::High.apply(&Settings::default());
+        ssao.ssao = ScreenAo::Medium;
+        assert_eq!(ssao.preset(), None);
+        assert_eq!(Settings::default().with_live(&ssao).ssao, ScreenAo::Medium);
+        assert_eq!(GraphicsPreset::WeakPc.apply(&ssao).ssao.quality(), None);
         assert!(!s.render().ambient_occlusion && s.render().smooth_light);
         // Texture filtering follows the profile until changed (T1-50).
         assert!(s.render().mipmaps);

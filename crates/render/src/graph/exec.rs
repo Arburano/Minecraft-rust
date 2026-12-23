@@ -18,6 +18,7 @@ use super::{
     GraphError, GraphLimits, GraphManifest, PackSetting, PackSettings, ShadowDecl, Stage,
     ValidGraph,
 };
+use crate::ssao::{SsaoPass, SsaoQuality, SsaoView};
 use crate::terrain::camera::{look_to, orthographic};
 use crate::terrain::hooks::{ReadKind, compose_fullscreen, shadow_sampler_binding, validate};
 use crate::terrain::renderer::{CameraParams, DEPTH_FORMAT, SHADOW_FORMAT, TerrainRenderer};
@@ -236,6 +237,8 @@ pub struct GraphRenderer {
     prev_jitter: [f32; 2],
     /// GPU timestamps per stage, when enabled and supported.
     timer: Option<StageTimer>,
+    /// Screen-space ambient occlusion over the built-in opaque pass (T1-63).
+    ssao: Option<(SsaoQuality, SsaoView, SsaoPass)>,
 }
 
 const BLIT: &str = "
@@ -466,6 +469,7 @@ impl GraphRenderer {
             shadows_to_clear: true,
             prev_jitter: [0.0; 2],
             timer: None,
+            ssao: None,
         })
     }
 
@@ -548,6 +552,34 @@ impl GraphRenderer {
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
         (self.targets.width, self.targets.height)
+    }
+
+    /// Screen-space ambient occlusion (T1-63) for the next frames (`None`:
+    /// off). It runs where the engine draws the opaque color itself, after
+    /// that pass and before the translucent layer and the pack's passes. A
+    /// pack with its own `gbuffer_opaque` pass gets none: its targets are
+    /// not lit color, and it owns its look.
+    pub fn set_ssao(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        ssao: Option<(SsaoQuality, SsaoView)>,
+    ) {
+        let Some((quality, view)) = ssao.filter(|_| !self.graph.custom_gbuffer) else {
+            self.ssao = None;
+            return;
+        };
+        if self.ssao.as_ref().is_none_or(|(q, ..)| *q != quality) {
+            let format = match (self.graph.builtin_color, &self.builtin) {
+                (Some(slot), Some(_)) => self.graph.slots[slot].format.wgpu(),
+                _ => self.output_format,
+            };
+            self.ssao = Some((quality, view, SsaoPass::new(device, format, quality)));
+        }
+        if let Some((_, v, pass)) = &mut self.ssao {
+            *v = view;
+            pass.set_view(queue, v);
+        }
     }
 
     /// Records one frame into `encoder`, ending in `output`. The terrain
@@ -713,18 +745,52 @@ impl GraphRenderer {
                 timestamp_writes: writes(timed.as_ref()),
                 ..Default::default()
             });
-            let own_translucent = self.graph.custom_translucent;
             match &self.builtin {
-                Some((p, t)) => {
-                    terrain.render_with(&mut pass, p);
-                    if !own_translucent {
-                        terrain.render_translucent_with(&mut pass, t);
-                    }
+                Some((p, _)) => terrain.render_with(&mut pass, p),
+                None => terrain.render(&mut pass),
+            }
+            let own_translucent = self.graph.custom_translucent;
+            let translucent = |pass: &mut wgpu::RenderPass<'_>| {
+                if own_translucent {
+                    return;
                 }
-                None => {
-                    terrain.render(&mut pass);
+                match &self.builtin {
+                    Some((_, t)) => terrain.render_translucent_with(pass, t),
+                    None => terrain.render_translucent(pass),
+                }
+            };
+            match &self.ssao {
+                None => translucent(&mut pass),
+                // Occlusion reads the opaque depth, so the pass ends here
+                // and the translucent layer goes on top of the result.
+                Some((_, _, ssao)) => {
+                    drop(pass);
+                    ssao.render(device, encoder, &self.targets.depth, view);
                     if !own_translucent {
-                        terrain.render_translucent(&mut pass);
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("built-in translucent"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &self.targets.depth,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            ..Default::default()
+                        });
+                        translucent(&mut pass);
                     }
                 }
             }
