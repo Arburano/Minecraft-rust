@@ -127,6 +127,9 @@ pub struct Settings {
     pub light_rays: bool,
     /// Brightness `0..=1` (T1-48): lifts dark places; 0 = the plain light curve.
     pub brightness: f32,
+    /// Gamma of the finished image (T1-55), shader packs included; 1 = as
+    /// rendered.
+    pub gamma: f32,
     /// Borderless fullscreen (T1-48; F11 toggles it too).
     pub fullscreen: bool,
     /// Size of the menus and the HUD, × (T1-48).
@@ -231,6 +234,7 @@ impl Default for Settings {
             blur: true,
             light_rays: true,
             brightness: 0.0,
+            gamma: 1.0,
             fullscreen: false,
             gui_scale: 1.0,
             hud_scale: 1.0,
@@ -326,6 +330,7 @@ impl Settings {
             blur: draft.blur,
             light_rays: draft.light_rays,
             brightness: draft.brightness,
+            gamma: draft.gamma,
             fullscreen: draft.fullscreen,
             gui_scale: draft.gui_scale,
             hud_scale: draft.hud_scale,
@@ -520,6 +525,20 @@ mod tests {
 
     /// T1-61: the default keeps the rings; the other levels select by size
     /// on screen, finer in this order, and survive the settings file.
+    /// T1-55: gamma is neutral by default and survives the settings file.
+    #[test]
+    fn gamma_is_neutral_by_default() {
+        let d = Settings::default();
+        assert!(!render::gamma::changes_image(d.gamma));
+        let s = Settings { gamma: 1.3, ..d };
+        assert!(render::gamma::changes_image(s.gamma));
+        let back: Settings = toml::from_str(&toml::to_string(&s).expect("write")).expect("read");
+        assert!((back.gamma - 1.3).abs() < 1e-6);
+        assert!((Settings::default().with_live(&s).gamma - 1.3).abs() < 1e-6);
+        let old: Settings = toml::from_str("far_view = 64").expect("old file");
+        assert!((old.gamma - 1.0).abs() < 1e-6);
+    }
+
     #[test]
     fn far_detail_levels_and_their_rule() {
         let d = Settings::default();

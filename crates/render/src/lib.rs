@@ -3,6 +3,7 @@
 pub mod arena;
 pub mod entities;
 pub mod far;
+pub mod gamma;
 pub mod graph;
 pub mod outline;
 pub mod selection;

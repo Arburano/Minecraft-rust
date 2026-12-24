@@ -1,5 +1,6 @@
 //! Menu screens (the in-game launcher, ADR-0010) and the in-game overlay.
 
+use render::gamma::{MAX_GAMMA, MIN_GAMMA};
 use std::path::PathBuf;
 
 use auth::Identity;
@@ -724,6 +725,7 @@ impl Menu {
             Opt::GuiScale,
             Opt::HudScale,
             Opt::Brightness,
+            Opt::Gamma,
             Opt::Fov,
             Opt::ShowFps,
         ] {
@@ -936,6 +938,16 @@ impl Menu {
                     cost,
                     &t,
                     egui::Slider::new(&mut d.brightness, 0.0..=1.0).step_by(0.05),
+                );
+            }
+            Opt::Gamma => {
+                let v = (d.gamma * 100.0).round();
+                slider_row(
+                    ui,
+                    &t.fmt("settings.gamma", &[&v]),
+                    cost,
+                    &t,
+                    egui::Slider::new(&mut d.gamma, MIN_GAMMA..=MAX_GAMMA).step_by(0.05),
                 );
             }
             Opt::Fov => {
@@ -1574,6 +1586,7 @@ enum Opt {
     GuiScale,
     HudScale,
     Brightness,
+    Gamma,
     Fov,
     ShowFps,
     SmoothLighting,
@@ -1696,6 +1709,13 @@ const ENTRIES: &[Entry] = {
             "settings.name.brightness",
             Some("settings.note.brightness"),
             Some(Cost::Free),
+        ),
+        entry(
+            Opt::Gamma,
+            Graphics,
+            "settings.name.gamma",
+            Some("settings.note.gamma"),
+            Some(Cost::Low),
         ),
         entry(
             Opt::Fov,

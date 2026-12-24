@@ -67,6 +67,9 @@ struct Gpu {
     depth: wgpu::TextureView,
     /// The world rendered off screen when a shader pack has a post pass.
     scene: Option<wgpu::TextureView>,
+    /// The gamma pass and the image it reads (T1-55), while the gamma
+    /// setting changes the picture.
+    gamma: Option<(render::gamma::GammaPass, wgpu::TextureView)>,
     path: TerrainPath,
     egui: egui_wgpu::Renderer,
     /// Present modes the surface supports (T1-33: vsync picks among them).
@@ -474,6 +477,7 @@ impl App {
             present_modes,
             depth: depth_view(&selected.device, config.width, config.height),
             scene: None,
+            gamma: None,
             path: TerrainPath::default_for(selected.adapter.get_downlevel_capabilities().flags),
             surface,
             device: selected.device,
@@ -1346,6 +1350,18 @@ impl App {
         } else {
             wgpu::Color::BLACK
         };
+        // With a gamma other than 1 the world goes into an image the gamma
+        // pass reads; the UI is drawn after it, unchanged.
+        let gamma = self.settings.gamma;
+        if self.game.is_none() || !render::gamma::changes_image(gamma) {
+            gpu.gamma = None;
+        } else if gpu.gamma.is_none() {
+            gpu.gamma = Some((
+                render::gamma::GammaPass::new(&gpu.device, gpu.config.format),
+                scene_view(&gpu.device, &gpu.config),
+            ));
+        }
+        let world_out = gpu.gamma.as_ref().map_or(&view, |(_, image)| image);
         // A version 2 pack draws the world through its render graph.
         let graph_drawn = match &mut self.game {
             Some(game) if game.graph.is_some() => {
@@ -1357,7 +1373,7 @@ impl App {
                         &gpu.queue,
                         &mut encoder,
                         (t, game.pack_options),
-                        &view,
+                        world_out,
                     );
                 }
                 true
@@ -1367,7 +1383,7 @@ impl App {
         let has_post = self.game.as_ref().is_some_and(|g| g.post.is_some());
         let world_target = match (&gpu.scene, has_post) {
             (Some(scene), true) => scene,
-            _ => &view,
+            _ => world_out,
         };
         if !graph_drawn {
             // Far LOD first (T1-28); the terrain then draws over it.
@@ -1461,7 +1477,10 @@ impl App {
         }
         let post = self.game.as_ref().and_then(|g| g.post.as_ref());
         if let (Some(scene), Some(p)) = (&gpu.scene, post) {
-            p.render(&gpu.device, &mut encoder, scene, &gpu.depth, &view);
+            p.render(&gpu.device, &mut encoder, scene, &gpu.depth, world_out);
+        }
+        if let Some((pass, image)) = &gpu.gamma {
+            pass.render(&gpu.device, &gpu.queue, &mut encoder, image, &view, gamma);
         }
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [gpu.config.width, gpu.config.height],
@@ -2233,6 +2252,9 @@ impl ApplicationHandler for App {
                     gpu.depth = depth_view(&gpu.device, gpu.config.width, gpu.config.height);
                     if gpu.scene.is_some() {
                         gpu.scene = Some(scene_view(&gpu.device, &gpu.config));
+                    }
+                    if let Some((_, image)) = &mut gpu.gamma {
+                        *image = scene_view(&gpu.device, &gpu.config);
                     }
                     if let Some(g) = self.game.as_mut().and_then(|g| g.graph.as_mut()) {
                         g.resize(&gpu.device, gpu.config.width, gpu.config.height);
