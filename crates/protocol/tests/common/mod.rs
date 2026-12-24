@@ -166,6 +166,7 @@ pub fn corrected() -> EntityDatagram {
             flags: EntityUpdate::ON_GROUND,
             fly_speed: 1.0,
             abilities: [0; protocol::ABILITY_STATE_BYTES],
+            frame: 0,
         }),
         ..moving(2)
     }

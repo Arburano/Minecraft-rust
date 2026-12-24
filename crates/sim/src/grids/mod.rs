@@ -19,6 +19,7 @@ pub mod limits;
 pub mod mass;
 #[cfg(feature = "moving_grids")]
 mod physics;
+pub mod ride;
 
 use std::collections::BTreeMap;
 

@@ -30,7 +30,7 @@ use crate::entities::{
     Walker, decision_interval,
 };
 use crate::game::{Edit, MAX_STREAMS, ToConn, UNLOAD_MARGIN};
-use crate::input::{apply_fly_steps, correction, flags, physics_input, state_hash, wire_yaw};
+use crate::input::{apply_fly_steps, correction, flags, frame_hash, physics_input, wire_yaw};
 use crate::partition::RegionId;
 use crate::players::{SavedPlayer, SavedStack};
 use crate::replication::{Candidate, EntityState, Replicator, quantize};
@@ -54,6 +54,9 @@ pub struct Player {
     /// Pending correction: resent every tick until the client's hashes agree.
     pub(crate) correction: Option<Correction>,
     pub(crate) replicator: Replicator,
+    /// The grid the player rides and its body in grid coordinates
+    /// (`body` is then its place in the world).
+    pub(crate) ride: Option<Ride>,
     /// Grids the client holds, with the block revision it was sent.
     pub(crate) grids_known: BTreeMap<u64, u64>,
     pub(crate) out: UnboundedSender<ToConn>,
@@ -200,6 +203,15 @@ pub struct EditRequest {
     pub edit: Edit,
     /// `false` if the connection's rate limit refused it.
     pub allowed: bool,
+}
+
+/// A player aboard a moving grid (T4-05).
+#[derive(Clone, Copy, Debug)]
+pub struct Ride {
+    /// The grid.
+    pub grid: u64,
+    /// The body in grid coordinates.
+    pub body: PlayerBody,
 }
 
 /// A moving grid at the end of the previous tick (T4-05).
@@ -486,6 +498,7 @@ impl Region {
         p.spawned = true;
         // The client starts the dimension without grids.
         p.grids_known.clear();
+        p.ride = None;
         let _ = p.out.send(ToConn::Spawn(Spawn {
             tick: 0,
             position: p.body.pos.to_array(),
@@ -553,6 +566,16 @@ impl Region {
             .collect();
         self.out.grid_ms = grids.step(&self.map, &players).physics_ms;
         grids.take_impacts(&mut self.out.impacts);
+        for &e in ids {
+            let Some(mut p) = self.ecs.get_mut::<Player>(e) else {
+                continue;
+            };
+            let Some(r) = p.ride else { continue };
+            match grids.grid(sim::grids::GridId(r.grid)) {
+                Some(g) => p.body.pos = sim::grids::ride::to_world(&g.pose, r.body.pos),
+                None => p.ride = None,
+            }
+        }
     }
 
     /// Entities: physics and path following every tick, decisions at the
@@ -702,16 +725,23 @@ impl Region {
                 p.fly_speed =
                     apply_fly_steps(p.fly_speed, i.fly_speed_steps, sh.physics.fly_speed_range);
                 let before = p.body;
-                step(
-                    &mut p.body,
-                    &physics_input(&i, p.fly_speed),
-                    sh.physics,
-                    &world,
-                );
+                let input = physics_input(&i, p.fly_speed);
+                // Aboard a grid the step runs against its blocks, in its
+                // coordinates.
+                #[cfg(feature = "moving_grids")]
+                let rode = ride_step(p, &input, sh, self.grids.as_ref());
+                #[cfg(not(feature = "moving_grids"))]
+                let rode = false;
+                if !rode {
+                    step(&mut p.body, &input, sh.physics, &world);
+                    #[cfg(feature = "moving_grids")]
+                    try_board(p, before.pos, sh, self.grids.as_ref());
+                }
                 // Zone entry (T4-08): a step from an allowed cell into a
                 // denied one is undone; the hash check below corrects the
                 // client. A player already inside may move and leave.
-                if let Some(z) = sh.zones
+                if p.ride.is_none()
+                    && let Some(z) = sh.zones
                     && !z.may_enter(feet_cell(p.body.pos), &p.name)
                     && z.may_enter(feet_cell(before.pos), &p.name)
                 {
@@ -720,7 +750,8 @@ impl Region {
                     self.out.zone_refusals += 1;
                 }
                 // Reconciliation: a correction only when the prediction differs.
-                if state_hash(&p.body, p.fly_speed) == i.state_hash {
+                let (mine, frame) = p.ride.map_or((p.body, 0), |r| (r.body, r.grid));
+                if frame_hash(&mine, p.fly_speed, frame) == i.state_hash {
                     if p.correction.is_some_and(|c| i.tick > c.tick) {
                         p.correction = None; // the client has applied it
                     }
@@ -728,9 +759,15 @@ impl Region {
                     if p.correction.is_none() {
                         self.out.corrections += 1;
                     }
-                    p.correction = Some(correction(i.tick, &p.body, p.fly_speed));
+                    let mut c = correction(i.tick, &mine, p.fly_speed);
+                    c.frame = frame;
+                    p.correction = Some(c);
                 }
-                p.yaw = wire_yaw(&i);
+                #[cfg(feature = "moving_grids")]
+                let turn = ride_yaw(p, self.grids.as_ref());
+                #[cfg(not(feature = "moving_grids"))]
+                let turn = 0.0;
+                p.yaw = wire_yaw(&i) + turn;
                 p.pitch = f64::from(i.pitch.to_signed_radians());
                 p.last_tick = Some(i.tick);
                 if p.intents.len() <= 1 {
@@ -1082,6 +1119,84 @@ fn grid_poses(
             rotation: g.rotation.to_array().map(q),
         })
         .collect()
+}
+
+/// Steps a rider against its grid. Returns `false` for a player who rides
+/// nothing (or whose grid is gone: it then steps in the world).
+#[cfg(feature = "moving_grids")]
+fn ride_step(
+    p: &mut Player,
+    input: &sim::physics::PlayerInput,
+    sh: &Shared<'_>,
+    grids: Option<&sim::grids::GridWorld>,
+) -> bool {
+    use sim::grids::ride;
+    let Some(mut r) = p.ride else {
+        return false;
+    };
+    let Some(grid) = grids.and_then(|g| g.grid(sim::grids::GridId(r.grid))) else {
+        p.ride = None;
+        return false;
+    };
+    let blocks = ride::GridBlocks {
+        grid,
+        registry: sh.registry,
+    };
+    step(&mut r.body, input, sh.physics, &blocks);
+    if ride::still_aboard(grid, sh.registry, &r.body, sh.physics.width) {
+        p.body = sim::physics::PlayerBody {
+            pos: ride::to_world(&grid.pose, r.body.pos),
+            ..r.body
+        };
+        p.ride = Some(r);
+    } else {
+        p.body = ride::leave(grid, &r.body, f64::from(crate::game::TICK_RATE));
+        p.ride = None;
+    }
+    true
+}
+
+/// Puts a player whose step brought it onto a deck aboard that grid. The
+/// path is sampled, so a fast fall does not pass through the deck.
+#[cfg(feature = "moving_grids")]
+fn try_board(p: &mut Player, from: DVec3, sh: &Shared<'_>, grids: Option<&sim::grids::GridWorld>) {
+    let Some(grids) = grids.filter(|g| !g.is_empty()) else {
+        return;
+    };
+    let path = p.body.pos - from;
+    let samples = (path.length() / 0.25).ceil().clamp(1.0, 32.0) as u32;
+    for id in grids.ids() {
+        let Some(grid) = grids.grid(id) else { continue };
+        for k in 1..=samples {
+            let at = sim::physics::PlayerBody {
+                pos: from + path * (f64::from(k) / f64::from(samples)),
+                ..p.body
+            };
+            let Some(body) = sim::grids::ride::board(
+                grid,
+                sh.registry,
+                &at,
+                sh.physics.width,
+                f64::from(crate::game::TICK_RATE),
+            ) else {
+                continue;
+            };
+            p.body = sim::physics::PlayerBody {
+                pos: sim::grids::ride::to_world(&grid.pose, body.pos),
+                ..body
+            };
+            p.ride = Some(Ride { grid: id.0, body });
+            return;
+        }
+    }
+}
+
+/// How far the rider's grid is turned: added to its grid-relative yaw.
+#[cfg(feature = "moving_grids")]
+fn ride_yaw(p: &Player, grids: Option<&sim::grids::GridWorld>) -> f64 {
+    p.ride
+        .and_then(|r| grids?.grid(sim::grids::GridId(r.grid)))
+        .map_or(0.0, |g| sim::grids::ride::grid_yaw(&g.pose))
 }
 
 /// The block holding a feet position.

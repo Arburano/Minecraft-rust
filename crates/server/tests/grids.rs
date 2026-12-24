@@ -411,3 +411,118 @@ fn a_player_gets_grid_records_poses_and_removals() {
     assert_eq!(seen.removed, vec![id.0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One tick with an intent from `id` holding `input`; returns the newest
+/// correction the player got.
+fn step_player(
+    g: &mut Game,
+    id: &str,
+    tick: &mut u32,
+    input: &sim::physics::PlayerInput,
+    last: &mut Option<protocol::Correction>,
+) {
+    use protocol::Message;
+    *tick += 1;
+    // The hash never matches: every tick is answered with a correction.
+    let intent = netcode::input::intent(*tick, input, 0.0, 0.0, 0);
+    g._tx
+        .send(ToWorld::Intents {
+            id: id.to_owned(),
+            intents: vec![intent],
+            ack_snapshot: 0,
+        })
+        .expect("send");
+    g.tick();
+    while let Ok(msg) = g._rx[0].try_recv() {
+        if let ToConn::Datagram(bytes) = msg {
+            let d = protocol::EntityDatagram::decode(&bytes).expect("datagram");
+            if let Some(c) = d.correction {
+                *last = Some(c);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_player_boards_a_deck_and_rides_it_up() {
+    let dir = temp("ride");
+    let reg = registry();
+    let stone = reg.state_id("core:stone").expect("stone");
+    let mut g = Game::new(world(&dir, 4, 3));
+    g.player("alice", DVec3::new(8.5, 200.0, 8.5));
+    g.until(60, "the columns around the player", |w| {
+        w.block_at(BlockPos::new(0, 200, 0)).is_some()
+    });
+    // A flat floor in the air (a grid taken apart there), a 5×5 slab on it.
+    let slab_of = |side: i32| {
+        let mut slab = Grid::new(GridId(0));
+        for x in 0..side {
+            for z in 0..side {
+                slab.set_block(BlockPos::new(x, 0, z), stone, &reg)
+                    .expect("fits");
+            }
+        }
+        slab
+    };
+    let mut floor = slab_of(11);
+    floor.pose.position = DVec3::new(3.0, 180.0, 3.0);
+    let floor = g.w.insert_grid(floor).expect("insert");
+    g.w.disassemble_grid(floor).expect("disassemble");
+    let mut slab = slab_of(5);
+    slab.pose.position = DVec3::new(6.0, 181.0, 6.0);
+    let id = g.w.insert_grid(slab).expect("insert");
+    let mut tick = 0;
+    let mut last = None;
+    let still = sim::physics::PlayerInput::default();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !g
+        .w
+        .grid_info(id)
+        .is_some_and(|i| i.state == Some(GridState::Sleeping))
+    {
+        assert!(Instant::now() < deadline, "the slab never rested");
+        step_player(&mut g, "alice", &mut tick, &still, &mut last);
+    }
+    // Put the player just above the deck.
+    let rest = g.w.grid_info(id).expect("grid").pose.position;
+    g.w.teleport_for_test("alice", rest + DVec3::new(2.5, 3.0, 2.5));
+    for _ in 0..30 {
+        step_player(&mut g, "alice", &mut tick, &still, &mut last);
+    }
+    let c = last.expect("corrections");
+    assert_eq!(c.frame, id.0, "not aboard: {c:?}");
+    assert!((c.pos[1] - 1.0).abs() < 1e-3, "on the deck: {c:?}");
+
+    // Lift the slab well over its weight: the rider goes up with it.
+    let mass =
+        g.w.grid(id)
+            .expect("grid")
+            .mass()
+            .props()
+            .expect("mass")
+            .mass;
+    let start = g.w.player_pos("alice").expect("alice").y;
+    for _ in 0..40 {
+        let force = glam::Vec3::new(0.0, (mass * 40.0) as f32, 0.0);
+        assert!(g.w.apply_grid_force(id, glam::Vec3::new(2.5, 0.5, 2.5), force));
+        step_player(&mut g, "alice", &mut tick, &still, &mut last);
+    }
+    let up = g.w.player_pos("alice").expect("alice").y - start;
+    let deck = g.w.grid_info(id).expect("grid").pose.position.y - rest.y;
+    assert!(deck > 5.0, "the slab did not lift: {deck}");
+    assert!((up - deck).abs() < 0.2, "rider {up}, deck {deck}");
+    let c = last.expect("corrections");
+    assert_eq!(c.frame, id.0);
+    assert!((c.pos[1] - 1.0).abs() < 1e-3, "still on the deck: {c:?}");
+
+    // Walking off the edge leaves the grid.
+    let walk = sim::physics::PlayerInput {
+        forward: 1.0,
+        ..still
+    };
+    for _ in 0..30 {
+        step_player(&mut g, "alice", &mut tick, &walk, &mut last);
+    }
+    assert_eq!(last.expect("corrections").frame, 0, "left the deck");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -66,6 +66,18 @@ pub fn state_hash(body: &PlayerBody, fly_speed: f64) -> u32 {
     h
 }
 
+/// [`state_hash`] of a body in the coordinates of the grid `frame` it rides
+/// (0: the world, the same as [`state_hash`]).
+#[must_use]
+pub fn frame_hash(body: &PlayerBody, fly_speed: f64, frame: u64) -> u32 {
+    let h = state_hash(body, fly_speed);
+    if frame == 0 {
+        h
+    } else {
+        h ^ (frame as u32).wrapping_mul(0x9e37_79b9).rotate_left(5) ^ 0x5249_4445
+    }
+}
+
 /// The state bits of a body ([`EntityUpdate`] flags).
 #[must_use]
 pub fn flags(body: &PlayerBody) -> u8 {
@@ -86,6 +98,7 @@ pub fn flags(body: &PlayerBody) -> u8 {
 #[must_use]
 pub fn correction(tick: u32, body: &PlayerBody, fly_speed: f64) -> Correction {
     Correction {
+        frame: 0,
         tick,
         pos: body.pos.to_array(),
         vel: body.vel.to_array(),

@@ -924,6 +924,7 @@ impl World {
                     correction: None,
                     replicator: Replicator::default(),
                     grids_known: BTreeMap::new(),
+                    ride: None,
                     out,
                     body: PlayerBody {
                         pos: DVec3::new(WORLD_SPAWN[0], 0.0, WORLD_SPAWN[1]),
@@ -954,6 +955,7 @@ impl World {
                     p.inventory = crate::region::load_inventory(&s.inventory, &self.registry);
                     p.body.pos = DVec3::from_array(s.pos);
                     p.body.flying = s.flying && p.mode.may_fly();
+                    p.ride = None;
                     p.yaw = s.yaw;
                     p.pitch = s.pitch;
                     if s.fly_speed > 0.0 {
@@ -1051,6 +1053,7 @@ impl World {
                         // Lands: the next intent's hash check corrects the
                         // client.
                         p.body.flying = false;
+                        p.ride = None;
                     }
                     let _ = p.out.send(ToConn::Event(protocol::ServerEvent::GameMode {
                         mode: mode.to_wire(),
@@ -2011,6 +2014,7 @@ impl World {
             correction: None,
             replicator: Replicator::default(),
             grids_known: BTreeMap::new(),
+            ride: None,
             out,
             body: PlayerBody {
                 pos,
@@ -2047,6 +2051,7 @@ impl World {
             && let Some(mut p) = r.player_mut(id)
         {
             p.body.pos = pos;
+            p.ride = None;
         }
     }
 

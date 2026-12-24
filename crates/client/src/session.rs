@@ -17,6 +17,7 @@ use engine_core::jobs::JobPool;
 use glam::{DVec3, IVec3};
 use light::{SectionLight, WorldLight};
 use mesh::PackedBatch;
+use sim::grids::ride;
 use sim::inventory::{Action, GameMode, Inventory, ItemStack};
 use sim::physics::{MapBlocks, PhysicsConfig, PlayerBody, PlayerInput, interpolate, step};
 use sim::raycast::RayHit;
@@ -26,7 +27,7 @@ use world::storage::StorageError;
 use world::{BlockStateId, Column, ColumnPos, ModSet, Registry, WorldBounds, WorldMap};
 use worldgen::{GenContext, Pipeline, WorldgenConfig};
 
-use netcode::input::{apply_fly_steps, corrected, intent, physics_input, state_hash};
+use netcode::input::{apply_fly_steps, corrected, frame_hash, intent, physics_input};
 use protocol::{Correction, InputDatagram, Intent};
 
 use crate::edit::{BatchSync, Editor, Placer, dig, pick, place};
@@ -166,8 +167,21 @@ const LATE_CHANGES_PER_COLUMN: usize = 4096;
 /// One predicted tick: the intent sent and the state after it.
 struct Predicted {
     intent: Intent,
+    /// In the coordinates of `frame`.
     after: PlayerBody,
     fly_after: f64,
+    /// The grid ridden (0: the world).
+    frame: u64,
+}
+
+/// The local player aboard a moving grid (T4-05): its body in grid
+/// coordinates after the last two ticks. The server decides when this
+/// starts and ends.
+#[derive(Clone, Copy, Debug)]
+struct Riding {
+    grid: u64,
+    prev: PlayerBody,
+    body: PlayerBody,
 }
 
 /// Reconciliation counters (tests, debug overlay).
@@ -256,6 +270,9 @@ pub struct Session {
     /// Dimension changes so far.
     travels: u32,
     swim: Vec<BlockStateId>,
+    /// Set while the player rides a grid; `body` is then its place in
+    /// the world.
+    ride: Option<Riding>,
     body: PlayerBody,
     prev: PlayerBody,
     yaw: f64,
@@ -502,6 +519,7 @@ impl Session {
             dimension,
             travels: 0,
             swim,
+            ride: None,
             body,
             prev: body,
             spawned,
@@ -896,6 +914,7 @@ impl Session {
                         link.offset = DVec3::ZERO;
                         link.others = Others::default();
                         link.grids.clear();
+                        self.ride = None;
                         self.loader.clear(&mut self.map, &mut self.light);
                         let mut old = Vec::new();
                         self.loader.take_unloaded(&mut old);
@@ -971,10 +990,14 @@ impl Session {
                 reconcile(
                     link,
                     &c,
-                    &mut self.body,
-                    &mut self.prev,
-                    &mut self.fly_speed,
+                    Predictor {
+                        body: &mut self.body,
+                        prev: &mut self.prev,
+                        ride: &mut self.ride,
+                        fly_speed: &mut self.fly_speed,
+                    },
                     &self.physics,
+                    &self.registry,
                     &MapBlocks {
                         map: &self.map,
                         swim: &self.swim,
@@ -1354,19 +1377,55 @@ impl Session {
                 i.fly_speed_steps,
                 self.physics.fly_speed_range,
             );
-            step(
-                &mut self.body,
-                &physics_input(&i, self.fly_speed),
-                &self.physics,
-                &world,
-            );
+            // Aboard a grid: the yaw goes out relative to it and the step
+            // runs against its blocks.
+            let aboard = self.ride.and_then(|r| {
+                let grid = link.grids.get(r.grid)?;
+                Some((r, grid))
+            });
+            let frame = if let Some((mut r, grid)) = aboard {
+                let pose = grid.pose(t0);
+                let yaw = self.yaw - ride::grid_yaw(&pose);
+                i = Intent {
+                    buttons: i.buttons,
+                    fly_speed_steps: i.fly_speed_steps,
+                    ..intent(i.tick, input, yaw, self.pitch, 0)
+                };
+                r.prev = r.body;
+                step(
+                    &mut r.body,
+                    &physics_input(&i, self.fly_speed),
+                    &self.physics,
+                    &ride::GridBlocks {
+                        grid: &grid.grid,
+                        registry: &self.registry,
+                    },
+                );
+                self.body = PlayerBody {
+                    pos: ride::to_world(&pose, r.body.pos),
+                    ..r.body
+                };
+                self.ride = Some(r);
+                r.grid
+            } else {
+                self.ride = None;
+                step(
+                    &mut self.body,
+                    &physics_input(&i, self.fly_speed),
+                    &self.physics,
+                    &world,
+                );
+                0
+            };
+            let mine = self.ride.map_or(self.body, |r| r.body);
             let t1 = Instant::now();
             self.tick_cost.physics = t1 - t0;
-            i.state_hash = state_hash(&self.body, self.fly_speed);
+            i.state_hash = frame_hash(&mine, self.fly_speed, frame);
             link.history.push_back(Predicted {
                 intent: i,
-                after: self.body,
+                after: mine,
                 fly_after: self.fly_speed,
+                frame,
             });
             while link.history.len() > PREDICTION_HISTORY {
                 link.history.pop_front();
@@ -1468,7 +1527,17 @@ impl Session {
     #[must_use]
     pub fn camera(&self, alpha: f64) -> (DVec3, DVec3) {
         let offset = self.link.offset;
-        let feet = interpolate(&self.prev, &self.body, alpha) + offset;
+        // Aboard a grid the eye moves with the deck as it is drawn now.
+        let aboard = self
+            .ride
+            .and_then(|r| Some((r, self.link.grids.get(r.grid)?)));
+        let feet = match aboard {
+            Some((r, g)) => ride::to_world(
+                &g.pose(Instant::now()),
+                interpolate(&r.prev, &r.body, alpha),
+            ),
+            None => interpolate(&self.prev, &self.body, alpha),
+        } + offset;
         let eye = feet + DVec3::new(0.0, self.physics.eye_height, 0.0);
         (eye, self.view_dir())
     }
@@ -1978,52 +2047,101 @@ impl Session {
     }
 }
 
-/// Applies a server correction: back to the server's state after
-/// `c.tick`, then the intents predicted since are replayed. The change in the
-/// drawn position is smoothed out unless it is a teleport.
+/// The predicted state a correction rewrites.
+struct Predictor<'a> {
+    body: &'a mut PlayerBody,
+    prev: &'a mut PlayerBody,
+    ride: &'a mut Option<Riding>,
+    fly_speed: &'a mut f64,
+}
+
+/// Applies the server's correction for one tick and replays the later
+/// intents on top, in the world or aboard the grid the server says.
 fn reconcile(
     link: &mut Link,
     c: &Correction,
-    body: &mut PlayerBody,
-    prev: &mut PlayerBody,
-    fly_speed: &mut f64,
+    state: Predictor<'_>,
     physics: &PhysicsConfig,
+    registry: &Registry,
     world: &MapBlocks<'_>,
 ) {
     if link.last_correction.is_some_and(|t| c.tick <= t) {
         return; // a repeat of one already applied
     }
+    let grid = if c.frame == 0 {
+        None
+    } else {
+        match link.grids.get(c.frame) {
+            Some(g) => Some(g),
+            // The grid has not arrived yet: the server repeats itself.
+            None => return,
+        }
+    };
     let (mut b, mut fly) = corrected(c);
     let at = link.history.iter().position(|p| p.intent.tick == c.tick);
-    if let Some(i) = at
-        && state_hash(&link.history[i].after, link.history[i].fly_after) == state_hash(&b, fly)
-    {
-        return; // the prediction already agrees (a repeated correction)
+    if let Some(i) = at {
+        let p = &link.history[i];
+        if frame_hash(&p.after, p.fly_after, p.frame) == frame_hash(&b, fly, c.frame) {
+            return; // the prediction already agrees (a repeated correction)
+        }
     }
     link.last_correction = Some(c.tick);
-    let before = body.pos;
+    let before = state.body.pos;
     let mut last_prev = b;
     if let Some(i) = at {
         link.history[i].after = b;
         link.history[i].fly_after = fly;
+        link.history[i].frame = c.frame;
         for p in link.history.iter_mut().skip(i + 1) {
             last_prev = b;
             fly = apply_fly_steps(fly, p.intent.fly_speed_steps, physics.fly_speed_range);
-            step(&mut b, &physics_input(&p.intent, fly), physics, world);
+            let input = physics_input(&p.intent, fly);
+            match grid {
+                Some(g) => step(
+                    &mut b,
+                    &input,
+                    physics,
+                    &ride::GridBlocks {
+                        grid: &g.grid,
+                        registry,
+                    },
+                ),
+                None => step(&mut b, &input, physics, world),
+            }
             p.after = b;
             p.fly_after = fly;
+            p.frame = c.frame;
         }
     }
-    let jump = before - b.pos;
+    let (body, prev) = match grid {
+        Some(g) => {
+            let pose = g.pose(Instant::now());
+            let place = |b: PlayerBody| PlayerBody {
+                pos: ride::to_world(&pose, b.pos),
+                ..b
+            };
+            *state.ride = Some(Riding {
+                grid: c.frame,
+                prev: last_prev,
+                body: b,
+            });
+            (place(b), place(last_prev))
+        }
+        None => {
+            *state.ride = None;
+            (b, last_prev)
+        }
+    };
+    let jump = before - body.pos;
     link.stats.corrections += 1;
     link.stats.max_correction = link.stats.max_correction.max(jump.length());
     link.offset += jump;
     if link.offset.length() > SNAP_DISTANCE {
         link.offset = DVec3::ZERO;
     }
-    *body = b;
-    *prev = last_prev;
-    *fly_speed = fly;
+    *state.body = body;
+    *state.prev = prev;
+    *state.fly_speed = fly;
 }
 
 /// The `core` mod's data a session needs.

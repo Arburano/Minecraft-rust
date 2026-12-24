@@ -111,6 +111,10 @@ pub struct Correction {
     /// Movement-ability state (cooldowns, charges, box; `sim::abilities`,
     /// T1-18), zero-padded; all zero when the profile has no abilities.
     pub abilities: [u8; ABILITY_STATE_BYTES],
+    /// The moving grid the player rides (T4-05), 0 for none; `pos` and
+    /// `vel` are then in the grid's coordinates, and the client's intent
+    /// yaw is relative to the grid.
+    pub frame: u64,
 }
 
 /// Bytes reserved for [`Correction::abilities`].
