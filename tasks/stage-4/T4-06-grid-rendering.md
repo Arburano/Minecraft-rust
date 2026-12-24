@@ -1,6 +1,6 @@
 # T4-06. Grid rendering
 
-- **Status:** todo
+- **Status:** renderer done ([report](../../task-reports/t4-06-grid-rendering.md)); client wiring goes with T4-05; laptop numbers and owner look open
 - **Depends on:** T4-03, T1-22
 - **Owner:** agent (cloud) + laptop
 

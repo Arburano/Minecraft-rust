@@ -1663,6 +1663,14 @@ impl TerrainRenderer {
         stats
     }
 
+    /// The block textures, the layer table and the sampler as they are now
+    /// (moving grids draw with them).
+    pub(crate) fn block_bindings(
+        &self,
+    ) -> (&wgpu::TextureView, &wgpu::TextureView, &wgpu::Sampler) {
+        (&self.block_view, &self.layers_view, &self.sampler)
+    }
+
     /// Records the prepared draws into a pass whose depth attachment uses
     /// [`DEPTH_FORMAT`].
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {

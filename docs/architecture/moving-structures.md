@@ -86,6 +86,8 @@ Budget: a 1,000-block grid record ≈ 2–6 KB compressed (like a column, measur
 - Light: grid sections have their own block light; sky light is taken from the world column at the grid's position (an approximation; shadows from render-graph passes).
 - Far grids are drawn as one LOD mesh (a later task).
 
+As implemented (T4-06): `mesh::grid::mesh_sections` meshes a grid's sections in its own space; `render::grids::GridRenderer` draws them with its own small pipeline (instanced quads, the terrain's block textures, one model matrix per mesh chunk, camera-relative). Each grid has one block light, one sky light and its biome tints, given by the caller; light does not vary across a grid, translucent blocks are drawn solid (with the alpha test), there are no shadows, shader-pack hooks or frustum culling for grids, and the pipeline is not a render-graph pass yet. The client starts drawing grids when they are replicated (T4-05).
+
 ## Regions and limits
 
 - A grid belongs to the region that holds its center of mass. Its swept bounds plus 2 sections count as an occupied area in the partition (T2-06), so regions merge before a grid reaches another region's terrain.

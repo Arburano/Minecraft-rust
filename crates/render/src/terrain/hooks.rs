@@ -64,6 +64,7 @@ pub fn compose(path: TerrainPath, pack: Option<&str>) -> String {
     let pack = pack.unwrap_or("");
     let mut out = String::with_capacity(common.len() + entry.len() + pack.len() + 1024);
     out.push_str(common);
+    out.push_str(include_str!("quad-decode.wgsl"));
     out.push_str("\n// ---- shader pack ----\n");
     out.push_str(pack);
     out.push_str("\n// ---- built-in hooks ----\n");
@@ -258,6 +259,7 @@ fn compose_geometry_v2_from(
         .join("\n");
     let mut out = String::with_capacity(common.len() + entry.len() + pack.len() + 4096);
     out.push_str(&common);
+    out.push_str(include_str!("quad-decode.wgsl"));
     out.push_str(V2_GEOMETRY_PRELUDE);
     out.push_str(&targets_struct(writes));
     out.push_str("\n// ---- shader pack ----\n");

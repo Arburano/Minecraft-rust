@@ -20,6 +20,7 @@
 //! for the voxel LOD sections of the far view (T1-59).
 
 pub mod batch;
+pub mod grid;
 pub mod mesher;
 pub mod reference;
 pub mod section;
