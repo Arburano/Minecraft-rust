@@ -1,6 +1,6 @@
 # T4-05. Riding grids and grid replication
 
-- **Status:** todo
+- **Status:** needs-owner (owner feel review; follow-ups in the report)
 - **Depends on:** T4-03, T2-03, T2-07
 - **Owner:** agent (cloud) + owner feel review
 
@@ -17,4 +17,4 @@ Players and mobs walk on moving grids; clients see grids move smoothly.
 ## Acceptance criteria
 
 - [ ] On a grid turning at 1 rad/s and moving at 30 m/s a player stays on deck, walks and jumps normally (test + owner review).
-- [ ] Bandwidth per moving grid measured and recorded in performance-budgets.
+- [x] Bandwidth per moving grid measured and recorded in performance-budgets.

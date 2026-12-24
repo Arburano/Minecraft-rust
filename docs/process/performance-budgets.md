@@ -119,6 +119,7 @@ GPU median moves by up to ±7 %, so single-digit changes are noise.
 | Nearest 3×3 **controllable** after connecting (received, lit, meshed) at 2% loss, RTT 100 ms | ≤ 1 s | Measured (cloud VM, release, T2-02, 10 seeds): 0.51–0.74 s for 9 seeds, **1.28 s for 1** (tail loss in the login burst). Mostly met; see [networking-protocol.md](../architecture/networking-protocol.md#server-and-client-t2-02) |
 | Login to control over LAN | ≤ 5 s | Not measured on the laptop yet (owner); loopback without loss on the VM: 0.52 s |
 | Traffic per player, steady state | ≤ 50 kbit/s (≤ 20 moving entities nearby) | Measured (T2-03, cloud VM, loopback, 10 s after warm-up): an observer with 20 bots walking nearby receives **27.4 kbit/s** of QUIC UDP payload, sends 15.7 kbit/s; UDP/IP headers add ≈ 28 B per packet (≈ 4–5 kbit/s). Met. The 200-bot figure comes with T2-05/T2-09 |
+| Traffic per moving grid in view (capability `moving_grids`) | no target yet | Measured (T4-05, `protocol` test `a_grid_pose_costs_about_twenty_bytes`, encoded size, deterministic): one pose is **≈ 21 B** in the entity datagram, sent every tick while moving ➔ **≈ 3.3 kbit/s** of payload per moving grid (16 grids, the datagram's limit: ≈ 53 kbit/s); a still grid sends one a second. The storage record goes once, and again after block changes |
 | Node RAM, 500 scattered players | ≤ 16 GB | Hypothesis |
 
 ### T0-09 measurements (2026-11-20)

@@ -286,3 +286,34 @@ fn lod_section_request_and_change_round_trip_and_are_bounded() {
     };
     assert!(many.encode().is_err());
 }
+
+/// Bytes a moving grid adds to the entity datagram (T4-05; the number in
+/// `performance-budgets.md`).
+#[test]
+fn a_grid_pose_costs_about_twenty_bytes() {
+    use protocol::{EntityDatagram, GridPoseUpdate, MAX_GRID_POSES, Message};
+    let size = |grids: usize| {
+        let d = EntityDatagram {
+            snapshot: 1000,
+            baseline: 999,
+            ack_tick: Some(1000),
+            correction: None,
+            origin: protocol::BlockXyz { x: 8, y: 70, z: 8 },
+            updates: Vec::new(),
+            removed: Vec::new(),
+            dimension: 0,
+            grids: (0..grids)
+                .map(|i| GridPoseUpdate {
+                    id: 1 + i as u64,
+                    pos: [12.3, -4.5, 40.0 + i as f32],
+                    rotation: [100, -3000, 7, 32000],
+                })
+                .collect(),
+        };
+        d.encode().expect("fits").len()
+    };
+    let (none, one, full) = (size(0), size(1), size(MAX_GRID_POSES));
+    let each = (full - one) as f64 / (MAX_GRID_POSES - 1) as f64;
+    println!("datagram: {none} B empty, {one} B with one grid, {each:.1} B per further grid");
+    assert!(each <= 24.0, "{each}");
+}

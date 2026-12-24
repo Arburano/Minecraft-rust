@@ -69,6 +69,13 @@ As implemented in T4-03 part 1 (`sim::grids::GridWorld::step`): drag is `drag ×
 - **Prediction:** the local player predicts its own movement in the grid frame and the grid's pose by extrapolation; corrections reconcile in the grid frame (T2-03 machinery, with the frame as part of the state).
 - **Saving:** a player who logs out on a ship is saved with its grid id and local position, and logs in there.
 
+As implemented (T4-05 riding, protocol 14; `sim::grids::ride`), for players only:
+
+- **Attaching:** a walking player whose step brings it onto a deck of a grid tilted less than about 20° boards it (the server decides and corrects the client). Detached when flying, or when the grid has no block within 3 blocks under its feet; it then keeps the deck's velocity. There are no seats, no bounds test beyond that, and mobs do not attach.
+- **In the grid frame:** the rider's body is in grid coordinates and takes the normal player step against the grid's blocks. There is no frame force yet (a sudden stop throws nobody), and no collision with the world or other grids while aboard. The rider's intent yaw is relative to the grid; its view does not turn with the ship.
+- **Network:** `Correction.frame` and `EntityUpdate.frame` name the grid; positions are then local. The client steps the local player against its copy of the grid and places it with the pose it draws.
+- **Saving:** the player file keeps the grid id and local position; the player comes back onto the grid wherever it is.
+
 ## Network
 
 | Data | How |
@@ -80,7 +87,7 @@ As implemented in T4-03 part 1 (`sim::grids::GridWorld::step`): drag is `drag ×
 
 Budget: a 1,000-block grid record ≈ 2–6 KB compressed (like a column, measured later); pose updates ≈ 30 bytes per grid per tick when moving, nothing when sleeping.
 
-As implemented (T4-05 replication, protocol 13): a player within its view distance of a grid's center of mass (horizontally) gets `ServerEvent::Grid` with the storage record (at most 60 KiB; a larger grid is not sent), again after its blocks change, and `GridRemoved` when the grid is gone or out of range. Poses of held grids ride in `EntityDatagram` (at most 16, nearest first; moving grids every tick, still ones once a second): position as three `f32` relative to the datagram origin and the rotation as four `i16`, about 21 bytes. The client glides between the last two poses (at most 100 ms). There are no per-grid edit messages, split events or `frame` field yet. Offline servers accept `/grids N` in chat, which drops N 1,000-block test ships above the player.
+As implemented (T4-05 replication, protocol 13): a player within its view distance of a grid's center of mass (horizontally) gets `ServerEvent::Grid` with the storage record (at most 60 KiB; a larger grid is not sent), again after its blocks change, and `GridRemoved` when the grid is gone or out of range. Poses of held grids ride in `EntityDatagram` (at most 16, nearest first; moving grids every tick, still ones once a second): position as three `f32` relative to the datagram origin and the rotation as four `i16`, about 21 bytes. The client glides between the last two poses (at most 100 ms). There are no per-grid edit messages or split events yet: a changed grid is sent whole again. Offline servers accept `/grids N` in chat, which drops N 1,000-block test ships above the player.
 
 ## Rendering
 
