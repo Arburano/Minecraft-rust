@@ -49,7 +49,7 @@ fn main() {
     let ctx = GenContext::new(seed, cfg, WorldBounds::default());
     let faces = client::textures::read_mod_faces(&mods);
     let textures = client::textures::build(&reg, &faces, &mut []);
-    let colors = client::textures::lod_colors(&textures, reg.len());
+    let (colors, materials) = client::textures::lod_materials(&textures, reg.len());
 
     let ground = ctx.top(x as i32, z as i32).0 as f32;
     let eye = Vec3::new(x, ground + height, z);
@@ -118,6 +118,10 @@ fn main() {
         pollster::block_on(adapter.request_device(&Default::default())).expect("device");
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut far = render::far::LodRenderer::new(&device, format);
+    let m = &materials;
+    far.set_materials(&device, &queue, m.size, m.layers, &m.levels);
+    // TEXTURES=1: block textures on the far meshes (T1-44).
+    far.set_textured(std::env::var_os("TEXTURES").is_some());
     let mut verts = Vec::new();
     let mut total = 0;
     for tile in &tiles {

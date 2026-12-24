@@ -46,6 +46,8 @@ struct FarUniform {
     planes: [f32; 4],
     // x, z: the center square of the mask of squares; w: 1 when it is in use
     owned: [i32; 4],
+    // x: the number of materials when textures are drawn, else 0
+    detail: [i32; 4],
 }
 
 const SHADER: &str = "
@@ -57,17 +59,22 @@ struct FarUniform {
     ready: vec4<i32>,
     planes: vec4<f32>,
     owned: vec4<i32>,
+    detail: vec4<i32>,
 }
 @group(0) @binding(0) var<uniform> u: FarUniform;
 // 1 where the column's real terrain is drawn (T1-32).
 @group(0) @binding(1) var ready_mask: texture_2d<u32>;
 // 1 where a square is drawn from voxel sections (T1-59).
 @group(0) @binding(2) var owned_mask: texture_2d<u32>;
+// Texture detail per material (T1-44): color over the mean, 1 at 128 / 255.
+@group(0) @binding(3) var materials: texture_2d_array<f32>;
+@group(0) @binding(4) var material_sampler: sampler;
 
 struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec3<f32>,
     @location(1) world: vec3<f32>,
+    @location(2) @interpolate(flat) material: u32,
 }
 
 @vertex
@@ -77,7 +84,33 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> Out {
     // The block colors are sRGB texels; the target is linear (sRGB view).
     o.color = pow(color.rgb, vec3<f32>(2.2));
     o.world = pos;
+    o.material = u32(round(color.a * 255.0));
     return o;
+}
+
+// The face's texture over its mean color, one repeat per block; the mip
+// follows the distance. The face's axis comes from the screen derivatives.
+fn detail(in: Out) -> vec3<f32> {
+    let dx = dpdx(in.world);
+    let dy = dpdy(in.world);
+    if in.material >= u32(u.detail.x) {
+        return vec3<f32>(1.0);
+    }
+    let n = abs(cross(dx, dy));
+    var uv = vec2<f32>(in.world.x, -in.world.y);
+    var ux = vec2<f32>(dx.x, -dx.y);
+    var uy = vec2<f32>(dy.x, -dy.y);
+    if n.y >= max(n.x, n.z) {
+        uv = in.world.xz;
+        ux = dx.xz;
+        uy = dy.xz;
+    } else if n.x > n.z {
+        uv = vec2<f32>(in.world.z, -in.world.y);
+        ux = vec2<f32>(dx.z, -dx.y);
+        uy = vec2<f32>(dy.z, -dy.y);
+    }
+    let t = textureSampleGrad(materials, material_sampler, uv, i32(in.material), ux, uy);
+    return t.rgb * (255.0 / 128.0);
 }
 
 fn shade(in: Out) -> vec4<f32> {
@@ -95,7 +128,7 @@ fn shade(in: Out) -> vec4<f32> {
     }
     let d = distance(in.world.xz, u.eye.xz);
     let f = clamp((d - u.fog.x) / max(u.fog.y - u.fog.x, 1.0), 0.0, 1.0);
-    return vec4<f32>(mix(in.color, u.sky.rgb, f * f), 1.0);
+    return vec4<f32>(mix(in.color * detail(in), u.sky.rgb, f * f), 1.0);
 }
 
 // Whether the point lies in a square that is drawn from voxel sections:
@@ -185,6 +218,50 @@ struct GpuMesh {
     max: Vec3,
 }
 
+fn material_texture(device: &wgpu::Device, size: u32, layers: u32, mips: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("far lod materials"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+/// Bind group 0: the camera, the two masks and the materials.
+fn material_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    [mask, owned]: [&wgpu::TextureView; 2],
+    materials: &wgpu::Texture,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let materials = materials.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("far lod"),
+        layout,
+        entries: &[
+            entry(0, uniform.as_entire_binding()),
+            entry(1, wgpu::BindingResource::TextureView(mask)),
+            entry(2, wgpu::BindingResource::TextureView(owned)),
+            entry(3, wgpu::BindingResource::TextureView(&materials)),
+            entry(4, wgpu::BindingResource::Sampler(sampler)),
+        ],
+    })
+}
+
 /// Appends the meshes to draw: those in the frustum, and of the tiles only
 /// the `selected` ones when there is a selection (T1-61). The selected
 /// tiles are looked up one by one, so their cost follows the selection, not
@@ -258,6 +335,14 @@ pub struct LodRenderer {
     visible: Vec<(bool, crate::arena::Range)>,
     /// The height tiles to draw (T1-61): `None` draws every resident one.
     selected: Option<Vec<TileKey>>,
+    /// Bind group 0 again when the materials change.
+    bind_layout: wgpu::BindGroupLayout,
+    mask_view: wgpu::TextureView,
+    owned_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    /// Materials uploaded (T1-44), and whether they are drawn.
+    material_count: u32,
+    textured: bool,
     /// Meshes that did not fit in a block (never expected; counted).
     pub rejected: u64,
 }
@@ -303,6 +388,22 @@ impl LodRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -341,24 +442,25 @@ impl LodRenderer {
             view_formats: &[],
         });
         let owned_view = owned.create_view(&Default::default());
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("far lod"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&mask_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&owned_view),
-                },
-            ],
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("far lod materials"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
         });
+        // Nothing is sampled until materials are set.
+        let blank = material_texture(device, 1, 1, 1);
+        let bind = material_bind(
+            device,
+            &layout,
+            &uniform,
+            [&mask_view, &owned_view],
+            &blank,
+            &sampler,
+        );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("far lod"),
             bind_group_layouts: &[Some(&layout)],
@@ -478,8 +580,78 @@ impl LodRenderer {
             blocks: Vec::new(),
             visible: Vec::new(),
             selected: None,
+            bind_layout: layout,
+            mask_view,
+            owned_view,
+            sampler,
+            material_count: 0,
+            textured: false,
             rejected: 0,
         }
+    }
+
+    /// The texture detail of the faces (T1-44): `layers` square layers of
+    /// edge `size`, `levels[mip]` holding every layer (RGBA8, color over the
+    /// mean with 1 at 128). A mesh vertex's alpha byte names its layer; 255
+    /// is none. No layers: everything is flat.
+    pub fn set_materials(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: u32,
+        layers: u32,
+        levels: &[Vec<u8>],
+    ) {
+        let fits = size.is_power_of_two()
+            && (1..=255).contains(&layers)
+            && !levels.is_empty()
+            && levels.len() <= size.ilog2() as usize + 1
+            && levels.iter().enumerate().all(|(mip, l)| {
+                let edge = (size >> mip) as usize;
+                l.len() == edge * edge * 4 * layers as usize
+            });
+        if !fits {
+            self.material_count = 0;
+            return;
+        }
+        let texture = material_texture(device, size, layers, levels.len() as u32);
+        for (mip, data) in levels.iter().enumerate() {
+            let edge = size >> mip;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: mip as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(edge * 4),
+                    rows_per_image: Some(edge),
+                },
+                wgpu::Extent3d {
+                    width: edge,
+                    height: edge,
+                    depth_or_array_layers: layers,
+                },
+            );
+        }
+        self.bind = material_bind(
+            device,
+            &self.bind_layout,
+            &self.uniform,
+            [&self.mask_view, &self.owned_view],
+            &texture,
+            &self.sampler,
+        );
+        self.material_count = layers;
+    }
+
+    /// Draws the materials' texture detail; off (the default) draws each
+    /// face in its flat color. Takes effect at the next [`Self::prepare`].
+    pub fn set_textured(&mut self, on: bool) {
+        self.textured = on;
     }
 
     /// Uploads (or replaces) a far mesh, a tile's or a square of voxel
@@ -737,6 +909,16 @@ impl LodRenderer {
             ready: self.ready,
             planes: self.planes,
             owned: self.owned_center,
+            detail: [
+                if self.textured {
+                    self.material_count as i32
+                } else {
+                    0
+                },
+                0,
+                0,
+                0,
+            ],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let frustum = Frustum::from_view_proj(view_proj);

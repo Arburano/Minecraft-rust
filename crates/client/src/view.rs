@@ -21,6 +21,18 @@ use render::terrain::renderer::{
 /// ≈ 7.2 M expected at 32 (area × (65/49)²).
 const QUAD_CAPACITY: u32 = 12 << 20;
 
+/// Hands the far renderer the texture detail its vertices name (T1-44).
+fn set_far_materials(
+    far: &mut render::far::LodRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &BlockTextures,
+) {
+    let states = textures.layer_table.len() / 6;
+    let (_, m) = client::textures::lod_materials(textures, states);
+    far.set_materials(device, queue, m.size, m.layers, &m.levels);
+}
+
 /// Sky color (linear RGB), also the fog color and the clear color.
 pub const SKY: [f32; 3] = [0.55, 0.72, 0.95];
 /// How strongly screen-space ambient occlusion darkens (T1-63); the near
@@ -122,6 +134,8 @@ impl WorldView {
             layer_table,
             QUAD_CAPACITY,
         );
+        let mut far = render::far::LodRenderer::new(device, format);
+        set_far_materials(&mut far, device, queue, textures);
         Self {
             terrain,
             boxes: BoxRenderer::new(device, format),
@@ -130,7 +144,7 @@ impl WorldView {
             visible: HashSet::new(),
             visibility: HashMap::new(),
             prepare_cost: PrepareCost::default(),
-            far: render::far::LodRenderer::new(device, format),
+            far,
             far_on: false,
             mask_dirty: true,
             mask_center: None,
@@ -209,6 +223,12 @@ impl WorldView {
             },
             &textures.layer_table,
         );
+        set_far_materials(&mut self.far, device, queue, textures);
+    }
+
+    /// Block textures in the far view (T1-44) on or off.
+    pub fn set_far_textures(&mut self, on: bool) {
+        self.far.set_textured(on);
     }
 
     /// Texture filtering (mip levels) on or off (T1-50); cheap when unchanged.

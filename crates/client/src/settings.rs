@@ -93,6 +93,8 @@ pub struct Settings {
     pub voxel_lod: bool,
     /// How the far height tiles are chosen (T1-61).
     pub far_detail: FarDetail,
+    /// Block textures in the far view (T1-44); off until its look is checked.
+    pub far_textures: bool,
     /// GPU and backend override (T1-05).
     pub gpu: GpuPreference,
     /// Frame rate cap (T1-30); 0 = unlimited.
@@ -213,6 +215,7 @@ impl Default for Settings {
             far_view: 128,
             voxel_lod: true,
             far_detail: FarDetail::Rings,
+            far_textures: false,
             gpu: GpuPreference::default(),
             max_fps: 0,
             vsync: true,
@@ -308,6 +311,7 @@ impl Settings {
             far_view: draft.far_view,
             voxel_lod: draft.voxel_lod,
             far_detail: draft.far_detail,
+            far_textures: draft.far_textures,
             max_fps: draft.max_fps,
             vsync: draft.vsync,
             show_fps: draft.show_fps,
@@ -465,6 +469,8 @@ impl GraphicsPreset {
             texture_filtering: None,
             fog: true,
             translucent_water: self != Self::WeakPc,
+            // Off in every preset until the look check (T1-44).
+            far_textures: false,
             voxel_lod: self != Self::WeakPc,
             load_budget_ms,
             upload_budget_mib,

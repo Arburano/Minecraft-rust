@@ -744,6 +744,7 @@ impl Menu {
             Opt::Fog,
             Opt::VoxelLod,
             Opt::FarDetail,
+            Opt::FarTextures,
             Opt::TranslucentWater,
             Opt::Shadows,
             Opt::AntiAliasing,
@@ -990,6 +991,13 @@ impl Menu {
                     cost_badge(ui, cost, &t);
                 });
             }
+            Opt::FarTextures => check_row(
+                ui,
+                &mut d.far_textures,
+                t.get("settings.far_textures"),
+                cost,
+                &t,
+            ),
             Opt::ScreenAo => {
                 ui.horizontal(|ui| {
                     ui.label(t.get("settings.ssao"));
@@ -1574,6 +1582,7 @@ enum Opt {
     Fog,
     VoxelLod,
     FarDetail,
+    FarTextures,
     TranslucentWater,
     Shadows,
     AntiAliasing,
@@ -1741,6 +1750,13 @@ const ENTRIES: &[Entry] = {
             Advanced,
             "settings.name.far_detail",
             Some("settings.note.far_detail"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::FarTextures,
+            Advanced,
+            "settings.name.far_textures",
+            Some("settings.note.far_textures"),
             Some(Cost::Low),
         ),
         entry(

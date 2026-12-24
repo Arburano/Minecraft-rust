@@ -186,7 +186,77 @@ pub struct BlockTextures {
 
 /// Far-LOD colors of a block state (T1-28, T1-33): its top face's and its
 /// side faces' average, RGBA8 (`r` in the low byte, sRGB like the texels).
+/// The alpha byte is the far material of that face (T1-44): the layer of
+/// [`LodMaterials`] with its texture's detail, or [`NO_MATERIAL`].
 pub type LodColors = [u32; 2];
+
+/// The far material of a face without one.
+pub const NO_MATERIAL: u8 = 255;
+
+/// The texture detail of the faces the far LOD draws (T1-44), one layer per
+/// material: each texel is its linear-light color over the texture's mean,
+/// with 1 stored as 128, so the far shader multiplies the face's own color
+/// (tint and shade included) by it, and the coarsest mip leaves it as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LodMaterials {
+    /// Edge of mip 0.
+    pub size: u32,
+    /// Number of materials.
+    pub layers: u32,
+    /// Mip levels, layer after layer, RGBA8 (linear, not sRGB).
+    pub levels: Vec<Vec<u8>>,
+}
+
+/// The detail mips of one `edge`×`edge` sRGB layer, appended to `levels`.
+fn push_material(px: &[u8], edge: usize, levels: &mut [Vec<u8>]) {
+    let mut sum = [0f32; 3];
+    let mut weight = 0.0;
+    for p in px.chunks_exact(4) {
+        let a = f32::from(p[3]) / 255.0;
+        for c in 0..3 {
+            sum[c] += srgb_to_linear(f32::from(p[c]) / 255.0) * a;
+        }
+        weight += a;
+    }
+    let mean = sum.map(|s| if weight > 0.0 { s / weight } else { 0.0 });
+    // Holes of cut-out textures keep the face's color.
+    let mut ratios: Vec<[f32; 3]> = px
+        .chunks_exact(4)
+        .map(|p| {
+            std::array::from_fn(|c| {
+                if p[3] < 128 || mean[c] <= 1e-4 {
+                    1.0
+                } else {
+                    srgb_to_linear(f32::from(p[c]) / 255.0) / mean[c]
+                }
+            })
+        })
+        .collect();
+    let mut edge = edge;
+    for level in levels {
+        for r in &ratios {
+            level.extend(r.map(|v| (v * 128.0).round().clamp(0.0, 255.0) as u8));
+            level.push(255);
+        }
+        if edge == 1 {
+            break;
+        }
+        let half = edge / 2;
+        ratios = (0..half * half)
+            .map(|i| {
+                let at = (i / half) * 2 * edge + (i % half) * 2;
+                std::array::from_fn(|c| {
+                    [at, at + 1, at + edge, at + edge + 1]
+                        .iter()
+                        .map(|&k| ratios[k][c])
+                        .sum::<f32>()
+                        / 4.0
+                })
+            })
+            .collect();
+        edge = half;
+    }
+}
 
 const GRAY: LodColors = [0xff80_8080; 2];
 
@@ -198,8 +268,17 @@ const GRAY: LodColors = [0xff80_8080; 2];
 /// them from afar. States without a texture are mid gray.
 #[must_use]
 pub fn lod_colors(textures: &BlockTextures, states: usize) -> Vec<LodColors> {
+    lod_materials(textures, states).0
+}
+
+/// [`lod_colors`] together with the materials their alpha bytes name
+/// (T1-44). Faces sharing a texture share a material; past 255 textures the
+/// rest are drawn in their flat color.
+#[must_use]
+pub fn lod_materials(textures: &BlockTextures, states: usize) -> (Vec<LodColors>, LodMaterials) {
+    let flat = || (vec![GRAY; states], LodMaterials::default());
     let Some(array) = textures.set.arrays().first() else {
-        return vec![GRAY; states];
+        return flat();
     };
     let layers = array.layers().max(1);
     // The finest level of at most 16 × 16 texels per layer.
@@ -209,7 +288,7 @@ pub fn lod_colors(textures: &BlockTextures, states: usize) -> Vec<LodColors> {
         .find(|l| l.len() / layers <= 16 * 16 * 4)
         .or_else(|| array.levels().last())
     else {
-        return vec![GRAY; states];
+        return flat();
     };
     let per_layer = level.len() / layers;
     let to_linear: Vec<f32> = (0..=255u8)
@@ -235,7 +314,34 @@ pub fn lod_colors(textures: &BlockTextures, states: usize) -> Vec<LodColors> {
             c(0) | c(1) << 8 | c(2) << 16 | 0xff00_0000
         })
     };
-    (0..states)
+    // Materials use the same level and the mips below it.
+    let edge = (per_layer / 4).isqrt();
+    let mips = edge.max(1).ilog2() as usize + 1;
+    let mut materials = LodMaterials {
+        size: edge as u32,
+        layers: 0,
+        levels: vec![Vec::new(); mips],
+    };
+    let mut ids: std::collections::HashMap<u32, u8> = std::collections::HashMap::new();
+    let mut material = |entry: u32| -> u8 {
+        let layer = layer_of(entry);
+        if let Some(&id) = ids.get(&layer) {
+            return id;
+        }
+        let start = layer as usize * per_layer;
+        let id = u8::try_from(materials.layers).unwrap_or(NO_MATERIAL);
+        match level.get(start..start + per_layer) {
+            Some(px) if id != NO_MATERIAL && edge.is_power_of_two() => {
+                push_material(px, edge, &mut materials.levels);
+                materials.layers += 1;
+                ids.insert(layer, id);
+                id
+            }
+            _ => NO_MATERIAL,
+        }
+    };
+    let with = |color: u32, id: u8| (color & 0x00ff_ffff) | u32::from(id) << 24;
+    let colors = (0..states)
         .map(|s| {
             let Some(faces) = textures.layer_table.get(s * 6..s * 6 + 6) else {
                 return GRAY;
@@ -246,10 +352,19 @@ pub fn lod_colors(textures: &BlockTextures, states: usize) -> Vec<LodColors> {
             for &l in &faces[2..6] {
                 sums(l, &mut side);
             }
-            let top = color(top).unwrap_or(GRAY[0]);
-            [top, color(side).unwrap_or(top)]
+            let Some(top) = color(top) else {
+                return GRAY;
+            };
+            match color(side) {
+                Some(side) => [
+                    with(top, material(faces[0])),
+                    with(side, material(faces[2])),
+                ],
+                None => [with(top, material(faces[0])); 2],
+            }
         })
-        .collect()
+        .collect();
+    (colors, materials)
 }
 
 /// Edge of a hotbar icon in pixels (T1-49).
@@ -583,11 +698,35 @@ mod tests {
         let t = build(&reg, &read_mod_faces(&mods), &mut []);
         let colors = lod_colors(&t, reg.len());
         assert_eq!(colors.len(), reg.len());
+        // T1-44: the alpha byte names a material that exists, or none.
+        let (same, materials) = lod_materials(&t, reg.len());
+        assert_eq!(same, colors);
+        assert!(materials.layers > 0 && materials.size.is_power_of_two());
+        assert!(colors.iter().flatten().all(|&c| {
+            let id = c >> 24;
+            id < materials.layers || id == u32::from(NO_MATERIAL)
+        }));
+        let layers = materials.layers as usize;
+        for (mip, level) in materials.levels.iter().enumerate() {
+            let edge = (materials.size >> mip) as usize;
+            assert_eq!(level.len(), layers * edge * edge * 4, "mip {mip}");
+        }
+        // The coarsest mip is the mean: a ratio of 1.
+        let last = materials.levels.last().expect("mips");
         assert!(
-            colors
-                .iter()
-                .all(|c| c[0] >> 24 == 0xff && c[1] >> 24 == 0xff)
+            last.chunks_exact(4)
+                .all(|p| p[..3].iter().all(|&v| v.abs_diff(128) <= 6))
         );
+        let mut levels = vec![Vec::new(); 2];
+        let (dark, light) = ([0u8, 0, 0, 255], [255u8, 255, 255, 255]);
+        push_material(&[dark, light, light, dark].concat(), 2, &mut levels);
+        assert_eq!(levels[0][..4], [0, 0, 0, 255]);
+        assert_eq!(
+            levels[0][4..8],
+            [255, 255, 255, 255],
+            "2× the mean, clamped"
+        );
+        assert_eq!(levels[1], [128, 128, 128, 255]);
         let mid = (linear_to_srgb(0.5) * 255.0).round();
         assert!((mid - 188.0).abs() <= 1.0, "{mid}");
         for v in [0.0, 0.2, 0.5, 1.0] {
