@@ -116,3 +116,20 @@ Owner decision 2026-12-05: option (b), in the fragment shader. The mesh, the qua
 - **Test.** `smooth_light_has_its_own_golden_images` (`render` crate, lavapipe) renders every reference camera with and without smooth light. Smooth light must change the picture, and each camera is compared with its own `smooth-*` golden image.
 - **Not measured yet:** the frame cost on a real GPU (9 reads instead of 1 per fragment). It is a laptop check.
 
+
+## Dynamic light (T1-54, design)
+
+Light from sources that move. It is a renderer effect only: block light, its BFS and the server stay as they are (ADR-0011), so it never changes spawning, growth or what a mob sees. No ADR is needed for that; letting mods declare sources would go through the WIT contract (ADR-0006).
+
+| Category | Examples | Switch |
+| --- | --- | --- |
+| Held items | torches | yes |
+| Worn items | helmets with lamps | yes |
+| Lanterns and dropped items | lit items in the world | yes |
+| Decorative creatures | glow for looks only | yes |
+| Mechanic | a creature whose main mechanic is its light | no: cheap mode at least ([open question 25](../open-questions.md)) |
+
+- **Path to the renderer (not built).** Each frame the client gathers the sources near the camera (position, radius, color, category), drops the disabled categories, keeps the nearest *N* (32 as a first value, not measured) and writes them to a small uniform buffer. The terrain and entity fragment shaders add their light to the sampled block light by `max`, so light never stacks past a torch.
+- **Cheap:** linear falloff, no shadowing, positions updated at the tick rate. **Smooth:** smooth falloff, positions interpolated between ticks. Neither casts shadows: light passes through walls within its radius, which is the price of not touching the light volume.
+- **Cost:** per fragment it grows with *N*; nothing is meshed or relit. A tile or cluster list would be the next step if a benchmark asks for it.
+- **Settings (built).** The "Dynamic light" page: quality (off / cheap / smooth) and a switch per category. Weak PC sets the quality to off. Shader-pack passes with `when = "dynamic_light"` run unless the quality is off (ADR-0021).

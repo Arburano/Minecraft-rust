@@ -72,6 +72,49 @@ impl FarDetail {
     }
 }
 
+/// How dynamic light is drawn (T1-54, `docs/architecture/lighting.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DynamicLightQuality {
+    /// None, except light that is a mechanic (drawn cheaply).
+    Off,
+    /// Without smooth falloff and interpolation.
+    Cheap,
+    /// Smooth falloff, following the source between ticks.
+    #[default]
+    Smooth,
+}
+
+/// The "Dynamic light" page. Light that is a mechanic has no switch: it is
+/// always drawn, cheaply when the quality is off.
+// OPEN-QUESTION: 25
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DynamicLight {
+    /// Cost and look of every dynamic light.
+    pub quality: DynamicLightQuality,
+    /// Light from items held in the hand, such as torches.
+    pub held: bool,
+    /// Light from worn items, such as helmets with lamps.
+    pub worn: bool,
+    /// Light from lanterns and dropped items.
+    pub dropped: bool,
+    /// Light from mobs that glow for looks only.
+    pub decorative_mobs: bool,
+}
+
+impl Default for DynamicLight {
+    fn default() -> Self {
+        Self {
+            quality: DynamicLightQuality::Smooth,
+            held: true,
+            worn: true,
+            dropped: true,
+            decorative_mobs: true,
+        }
+    }
+}
+
 /// Everything the settings screen changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -125,6 +168,8 @@ pub struct Settings {
     pub blur: bool,
     /// A shader pack's light rays (T1-53).
     pub light_rays: bool,
+    /// Light from held, worn and dropped sources and mobs (T1-54).
+    pub dynamic_light: DynamicLight,
     /// Brightness `0..=1` (T1-48): lifts dark places; 0 = the plain light curve.
     pub brightness: f32,
     /// Gamma of the finished image (T1-55), shader packs included; 1 = as
@@ -233,6 +278,7 @@ impl Default for Settings {
             anti_aliasing: true,
             blur: true,
             light_rays: true,
+            dynamic_light: DynamicLight::default(),
             brightness: 0.0,
             gamma: 1.0,
             fullscreen: false,
@@ -329,6 +375,7 @@ impl Settings {
             anti_aliasing: draft.anti_aliasing,
             blur: draft.blur,
             light_rays: draft.light_rays,
+            dynamic_light: draft.dynamic_light,
             brightness: draft.brightness,
             gamma: draft.gamma,
             fullscreen: draft.fullscreen,
@@ -361,8 +408,11 @@ impl Settings {
     /// The engine settings a shader pack's passes follow (ADR-0021).
     #[must_use]
     pub fn pack_settings(&self) -> PackSettings {
-        // Dynamic light gets its switch with its settings page (T1-54).
         PackSettings::ALL
+            .with(
+                PackSetting::DynamicLight,
+                self.dynamic_light.quality != DynamicLightQuality::Off,
+            )
             .with(PackSetting::Shadows, self.shadows)
             .with(PackSetting::AntiAliasing, self.anti_aliasing)
             .with(PackSetting::Blur, self.blur)
@@ -465,6 +515,14 @@ impl GraphicsPreset {
             anti_aliasing: effects,
             blur: effects,
             light_rays: effects,
+            dynamic_light: DynamicLight {
+                quality: if effects {
+                    DynamicLightQuality::Smooth
+                } else {
+                    DynamicLightQuality::Off
+                },
+                ..DynamicLight::default()
+            },
             render_distance: None,
             far_view,
             smooth_lighting: None,
@@ -526,6 +584,23 @@ mod tests {
     /// T1-61: the default keeps the rings; the other levels select by size
     /// on screen, finer in this order, and survive the settings file.
     /// T1-55: gamma is neutral by default and survives the settings file.
+    /// T1-54: Weak PC turns dynamic light off, packs follow the quality, and
+    /// the page survives the settings file.
+    #[test]
+    fn dynamic_light_follows_presets_and_packs() {
+        let d = Settings::default();
+        assert!(d.pack_settings().on(PackSetting::DynamicLight));
+        let weak = GraphicsPreset::WeakPc.apply(&d);
+        assert_eq!(weak.dynamic_light.quality, DynamicLightQuality::Off);
+        assert!(!weak.pack_settings().on(PackSetting::DynamicLight));
+        assert_eq!(d.with_live(&weak).dynamic_light, weak.dynamic_light);
+        let text = toml::to_string(&weak).expect("write");
+        let back: Settings = toml::from_str(&text).expect("read");
+        assert_eq!(back.dynamic_light, weak.dynamic_light);
+        let part: Settings = toml::from_str("[dynamic_light]\nheld = false").expect("part");
+        assert!(!part.dynamic_light.held && part.dynamic_light.worn);
+    }
+
     #[test]
     fn gamma_is_neutral_by_default() {
         let d = Settings::default();

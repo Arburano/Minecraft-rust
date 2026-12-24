@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use auth::Identity;
 use client::packs::{self, ShaderPack};
 use client::settings::{
-    FarDetail, GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, ScreenAo, Settings,
-    UPLOAD_BUDGET_MIB, default_threads,
+    DynamicLightQuality, FarDetail, GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, ScreenAo,
+    Settings, UPLOAD_BUDGET_MIB, default_threads,
 };
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
@@ -685,6 +685,7 @@ impl Menu {
                             _ if !self.search.trim().is_empty() => self.search_results(ui),
                             SettingsTab::Graphics => self.graphics_tab(ui),
                             SettingsTab::Advanced => self.advanced_tab(ui),
+                            SettingsTab::DynamicLight => self.dynamic_light_tab(ui),
                             SettingsTab::Gpu => self.gpu_tab(ui),
                             SettingsTab::Controls => controls_tab(ui, &mut self.draft, &t),
                             SettingsTab::ResourcePacks => self.resource_packs_tab(ui),
@@ -761,6 +762,24 @@ impl Menu {
         }
         ui.add_space(6.0);
         ui.small(t.get("settings.advanced_later"));
+    }
+
+    /// The dynamic light page (T1-54).
+    fn dynamic_light_tab(&mut self, ui: &mut Ui) {
+        let t = std::sync::Arc::clone(&self.strings);
+        ui.small(t.get("settings.dynamic_light_note"));
+        ui.add_space(6.0);
+        for opt in [
+            Opt::DynamicQuality,
+            Opt::DynamicHeld,
+            Opt::DynamicWorn,
+            Opt::DynamicDropped,
+            Opt::DynamicMobs,
+        ] {
+            self.option(ui, opt);
+        }
+        ui.add_space(6.0);
+        ui.small(t.get("settings.dynamic_mechanic_note"));
     }
 
     /// The GPU page: graphics API and adapter (apply after a restart).
@@ -1007,6 +1026,58 @@ impl Menu {
                 ui,
                 &mut d.far_textures,
                 t.get("settings.far_textures"),
+                cost,
+                &t,
+            ),
+            Opt::DynamicQuality => {
+                ui.horizontal(|ui| {
+                    ui.label(t.get("settings.dynamic_quality"));
+                    let name = |v: DynamicLightQuality| {
+                        t.get(match v {
+                            DynamicLightQuality::Off => "settings.dynamic_off",
+                            DynamicLightQuality::Cheap => "settings.dynamic_cheap",
+                            DynamicLightQuality::Smooth => "settings.dynamic_smooth",
+                        })
+                    };
+                    egui::ComboBox::from_id_salt("dynamic_quality")
+                        .selected_text(name(d.dynamic_light.quality))
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                DynamicLightQuality::Off,
+                                DynamicLightQuality::Cheap,
+                                DynamicLightQuality::Smooth,
+                            ] {
+                                ui.selectable_value(&mut d.dynamic_light.quality, v, name(v));
+                            }
+                        });
+                    cost_badge(ui, cost, &t);
+                });
+            }
+            Opt::DynamicHeld => check_row(
+                ui,
+                &mut d.dynamic_light.held,
+                t.get("settings.dynamic_held"),
+                cost,
+                &t,
+            ),
+            Opt::DynamicWorn => check_row(
+                ui,
+                &mut d.dynamic_light.worn,
+                t.get("settings.dynamic_worn"),
+                cost,
+                &t,
+            ),
+            Opt::DynamicDropped => check_row(
+                ui,
+                &mut d.dynamic_light.dropped,
+                t.get("settings.dynamic_dropped"),
+                cost,
+                &t,
+            ),
+            Opt::DynamicMobs => check_row(
+                ui,
+                &mut d.dynamic_light.decorative_mobs,
+                t.get("settings.dynamic_mobs"),
                 cost,
                 &t,
             ),
@@ -1517,6 +1588,8 @@ pub enum SettingsTab {
     Graphics,
     /// Every costly feature, with its cost (T1-48).
     Advanced,
+    /// Dynamic light by category (T1-54).
+    DynamicLight,
     /// Graphics API and GPU.
     Gpu,
     /// Mouse and keys.
@@ -1530,9 +1603,10 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [(Self, &'static str); 7] = [
+    const ALL: [(Self, &'static str); 8] = [
         (Self::Graphics, "settings.tab.graphics"),
         (Self::Advanced, "settings.tab.advanced"),
+        (Self::DynamicLight, "settings.tab.dynamic_light"),
         (Self::Gpu, "settings.tab.gpu"),
         (Self::Controls, "settings.tab.controls"),
         (Self::ResourcePacks, "settings.tab.resource_packs"),
@@ -1596,6 +1670,11 @@ enum Opt {
     VoxelLod,
     FarDetail,
     FarTextures,
+    DynamicQuality,
+    DynamicHeld,
+    DynamicWorn,
+    DynamicDropped,
+    DynamicMobs,
     TranslucentWater,
     Shadows,
     AntiAliasing,
@@ -1651,7 +1730,9 @@ const fn elsewhere(tab: SettingsTab, name: &'static str) -> Entry {
 
 /// Every searchable setting, in page order.
 const ENTRIES: &[Entry] = {
-    use SettingsTab::{Advanced, Controls, Gpu, Graphics, Other, ResourcePacks, Shaders};
+    use SettingsTab::{
+        Advanced, Controls, DynamicLight, Gpu, Graphics, Other, ResourcePacks, Shaders,
+    };
     &[
         entry(
             Opt::Preset,
@@ -1841,6 +1922,41 @@ const ENTRIES: &[Entry] = {
             "settings.name.worker_threads",
             Some("settings.note.worker_threads"),
             None,
+        ),
+        entry(
+            Opt::DynamicQuality,
+            DynamicLight,
+            "settings.name.dynamic_quality",
+            Some("settings.note.dynamic_quality"),
+            Some(Cost::Medium),
+        ),
+        entry(
+            Opt::DynamicHeld,
+            DynamicLight,
+            "settings.name.dynamic_held",
+            Some("settings.note.dynamic_held"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::DynamicWorn,
+            DynamicLight,
+            "settings.name.dynamic_worn",
+            Some("settings.note.dynamic_worn"),
+            Some(Cost::Low),
+        ),
+        entry(
+            Opt::DynamicDropped,
+            DynamicLight,
+            "settings.name.dynamic_dropped",
+            Some("settings.note.dynamic_dropped"),
+            Some(Cost::Medium),
+        ),
+        entry(
+            Opt::DynamicMobs,
+            DynamicLight,
+            "settings.name.dynamic_mobs",
+            Some("settings.note.dynamic_mobs"),
+            Some(Cost::Medium),
         ),
         entry(Opt::Backend, Gpu, "settings.graphics_api", None, None),
         entry(Opt::Gpu, Gpu, "settings.gpu", None, None),
@@ -2831,7 +2947,7 @@ mod tests {
             .iter()
             .map(|b| menu.strings().get(&format!("block.core.{b}")).to_owned())
             .collect();
-        let scenes: [(&str, Option<SettingsTab>); 13] = [
+        let scenes: [(&str, Option<SettingsTab>); 14] = [
             ("inventory-creative", None),
             ("inventory-survival", None),
             ("mode-switcher", None),
@@ -2841,6 +2957,7 @@ mod tests {
             ("pause", None),
             ("settings-graphics", Some(SettingsTab::Graphics)),
             ("settings-advanced", Some(SettingsTab::Advanced)),
+            ("settings-dynamic-light", Some(SettingsTab::DynamicLight)),
             ("settings-gpu", Some(SettingsTab::Gpu)),
             ("settings-controls", Some(SettingsTab::Controls)),
             ("settings-shaders", Some(SettingsTab::Shaders)),
