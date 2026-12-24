@@ -14,7 +14,8 @@ Second session (2026-12-23):
 
 Third session (2026-12-24):
 
-- `Selection::wanted` and the client's selection mode (`FarView::set_selection`, `Session::set_far_selection`; `view` passes the selection to `set_selected`). Off: nothing calls `set_far_selection` yet.
+- `Selection::wanted` and the client's selection mode (`FarView::set_selection`, `Session::set_far_selection`; `view` passes the selection to `set_selected`). Off by default.
+- The setting `far_detail` (en, uk; Advanced graphics page), checked in the Ukrainian menu preview. `client` lib 62 and bin 20 tests pass. Not tried in a running game.
 - Tests (cloud VM): `lod` 38 pass, `client` lib 61 pass; clippy `-D warnings` on `lod`, `client`, `render` clean. A new client test checks no holes or overlaps at sampled points while tiles arrive and the player moves. No new timings; no in-game look.
 - Known: while one child of a tile is missing, the whole tile is drawn coarse again, although finer tiles under its other children stay loaded.
 

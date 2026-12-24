@@ -38,6 +38,40 @@ impl ScreenAo {
     }
 }
 
+/// How the far height tiles are chosen (T1-61).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FarDetail {
+    /// By rings of distance.
+    #[default]
+    Rings,
+    /// By size on screen: coarser than [`Self::Normal`].
+    Low,
+    /// By size on screen: about the rings' sample spacing at 1080p, 70°.
+    Normal,
+    /// By size on screen: finer than [`Self::Normal`].
+    High,
+}
+
+impl FarDetail {
+    /// The selection rule for a window `height_px` pixels high with the
+    /// vertical field of view `fov_degrees`; `None`: the rings.
+    #[must_use]
+    pub fn detail(self, height_px: u32, fov_degrees: f32) -> Option<lod::traversal::Detail> {
+        let node_px = match self {
+            Self::Rings => return None,
+            Self::Low => 768.0,
+            Self::Normal => 512.0,
+            Self::High => 384.0,
+        };
+        let half = (fov_degrees.to_radians() / 2.0).tan().max(0.01);
+        Some(lod::traversal::Detail {
+            focal_px: height_px as f32 / (2.0 * half),
+            node_px,
+        })
+    }
+}
+
 /// Everything the settings screen changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,6 +91,8 @@ pub struct Settings {
     /// from voxel sections (hills, overhangs, cave mouths) over the height
     /// tiles; off, the tiles are shown everywhere.
     pub voxel_lod: bool,
+    /// How the far height tiles are chosen (T1-61).
+    pub far_detail: FarDetail,
     /// GPU and backend override (T1-05).
     pub gpu: GpuPreference,
     /// Frame rate cap (T1-30); 0 = unlimited.
@@ -176,6 +212,7 @@ impl Default for Settings {
             render_distance: None,
             far_view: 128,
             voxel_lod: true,
+            far_detail: FarDetail::Rings,
             gpu: GpuPreference::default(),
             max_fps: 0,
             vsync: true,
@@ -270,6 +307,7 @@ impl Settings {
             render_distance: draft.render_distance,
             far_view: draft.far_view,
             voxel_lod: draft.voxel_lod,
+            far_detail: draft.far_detail,
             max_fps: draft.max_fps,
             vsync: draft.vsync,
             show_fps: draft.show_fps,
@@ -473,6 +511,32 @@ pub fn default_data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T1-61: the default keeps the rings; the other levels select by size
+    /// on screen, finer in this order, and survive the settings file.
+    #[test]
+    fn far_detail_levels_and_their_rule() {
+        let d = Settings::default();
+        assert_eq!(d.far_detail.detail(1080, 70.0), None);
+        let px: Vec<f32> = [FarDetail::Low, FarDetail::Normal, FarDetail::High]
+            .iter()
+            .map(|v| v.detail(1080, 70.0).expect("selects").node_px)
+            .collect();
+        assert!(px[0] > px[1] && px[1] > px[2]);
+        let normal = FarDetail::Normal.detail(1080, 70.0).expect("selects");
+        assert!((normal.focal_px - 771.2).abs() < 0.5);
+        let s = Settings {
+            far_detail: FarDetail::High,
+            ..d
+        };
+        let text = toml::to_string(&s).expect("write");
+        let back: Settings = toml::from_str(&text).expect("read");
+        assert_eq!(back.far_detail, FarDetail::High);
+        assert_eq!(
+            Settings::default().with_live(&s).far_detail,
+            FarDetail::High
+        );
+    }
 
     #[test]
     fn round_trip_and_damaged_file() {

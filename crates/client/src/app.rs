@@ -1304,6 +1304,11 @@ impl App {
                 p.set_params(&gpu.queue, &first, t);
             }
             self.cost.sync = game.view.sync(&gpu.queue, &mut game.session);
+            game.session.set_far_selection(
+                self.settings
+                    .far_detail
+                    .detail(gpu.config.height, self.settings.fov_degrees),
+            );
             game.view
                 .sync_far(&gpu.device, &gpu.queue, &mut game.session);
             let prepare_start = Instant::now();

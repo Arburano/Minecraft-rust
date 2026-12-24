@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use auth::Identity;
 use client::packs::{self, ShaderPack};
 use client::settings::{
-    GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, ScreenAo, Settings, UPLOAD_BUDGET_MIB,
-    default_threads,
+    FarDetail, GUI_SCALE, GraphicsPreset, HUD_SCALE, LOAD_BUDGET_MS, ScreenAo, Settings,
+    UPLOAD_BUDGET_MIB, default_threads,
 };
 use client::worlds::{self, WorldInfo};
 use egui::{Align, Color32, Layout, RichText, Ui};
@@ -743,6 +743,7 @@ impl Menu {
             Opt::ScreenAo,
             Opt::Fog,
             Opt::VoxelLod,
+            Opt::FarDetail,
             Opt::TranslucentWater,
             Opt::Shadows,
             Opt::AntiAliasing,
@@ -962,6 +963,32 @@ impl Menu {
                 if on != before {
                     d.ambient_occlusion = Some(on);
                 }
+            }
+            Opt::FarDetail => {
+                ui.horizontal(|ui| {
+                    ui.label(t.get("settings.far_detail"));
+                    let name = |v: FarDetail| {
+                        t.get(match v {
+                            FarDetail::Rings => "settings.far_detail_rings",
+                            FarDetail::Low => "settings.far_detail_low",
+                            FarDetail::Normal => "settings.far_detail_normal",
+                            FarDetail::High => "settings.far_detail_high",
+                        })
+                    };
+                    egui::ComboBox::from_id_salt("far_detail")
+                        .selected_text(name(d.far_detail))
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                FarDetail::Rings,
+                                FarDetail::Low,
+                                FarDetail::Normal,
+                                FarDetail::High,
+                            ] {
+                                ui.selectable_value(&mut d.far_detail, v, name(v));
+                            }
+                        });
+                    cost_badge(ui, cost, &t);
+                });
             }
             Opt::ScreenAo => {
                 ui.horizontal(|ui| {
@@ -1546,6 +1573,7 @@ enum Opt {
     ScreenAo,
     Fog,
     VoxelLod,
+    FarDetail,
     TranslucentWater,
     Shadows,
     AntiAliasing,
@@ -1707,6 +1735,13 @@ const ENTRIES: &[Entry] = {
             "settings.name.voxel_lod",
             Some("settings.note.voxel_lod"),
             Some(Cost::Medium),
+        ),
+        entry(
+            Opt::FarDetail,
+            Advanced,
+            "settings.name.far_detail",
+            Some("settings.note.far_detail"),
+            Some(Cost::Low),
         ),
         entry(
             Opt::TranslucentWater,
