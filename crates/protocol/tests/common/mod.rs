@@ -115,6 +115,7 @@ pub fn entities(n: usize) -> EntityDatagram {
             .collect(),
         removed: vec![NetId(5)],
         dimension: 0,
+        grids: Vec::new(),
     }
 }
 
@@ -151,6 +152,7 @@ pub fn moving(n: usize) -> EntityDatagram {
             .collect(),
         removed: Vec::new(),
         dimension: 0,
+        grids: Vec::new(),
     }
 }
 

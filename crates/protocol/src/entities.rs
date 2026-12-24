@@ -116,6 +116,20 @@ pub struct Correction {
 /// Bytes reserved for [`Correction::abilities`].
 pub const ABILITY_STATE_BYTES: usize = 32;
 
+/// Where a moving grid is (T4-05): the pose of its local origin corner.
+#[derive(Encode, Decode, Clone, Copy, Debug, Default, PartialEq)]
+pub struct GridPoseUpdate {
+    /// The grid.
+    pub id: u64,
+    /// Position relative to the datagram's origin.
+    pub pos: [f32; 3],
+    /// Rotation quaternion (x, y, z, w) as signed 16-bit fractions.
+    pub rotation: [i16; 4],
+}
+
+/// Grid poses in one [`EntityDatagram`] at most.
+pub const MAX_GRID_POSES: usize = 16;
+
 /// One server datagram to one client.
 #[derive(Encode, Decode, Clone, Debug, Default, PartialEq)]
 pub struct EntityDatagram {
@@ -135,6 +149,9 @@ pub struct EntityDatagram {
     pub removed: Vec<NetId>,
     /// The dimension these entities are in ([`crate::Spawn::dimension`]).
     pub dimension: u8,
+    /// Poses of grids the client holds ([`crate::ServerEvent::Grid`]);
+    /// absolute, so a lost datagram costs nothing but smoothness.
+    pub grids: Vec<GridPoseUpdate>,
 }
 
 impl Message for EntityDatagram {
@@ -149,6 +166,13 @@ impl Message for EntityDatagram {
         check(
             self.updates.len() + self.removed.len() <= MAX_ENTITY_UPDATES,
             "too many entity updates",
+        )?;
+        check(self.grids.len() <= MAX_GRID_POSES, "too many grid poses")?;
+        check(
+            self.grids
+                .iter()
+                .all(|g| g.pos.iter().all(|v| v.is_finite())),
+            "grid pose values",
         )?;
         if let Some(c) = &self.correction {
             check(

@@ -177,6 +177,7 @@ impl Replicator {
             removed,
             // The caller sets its dimension (T4-02); one byte either way.
             dimension: 0,
+            grids: Vec::new(),
         };
         // Keep the nearest updates that fit one datagram; the rest follow.
         // Binary search on the number of updates (each try is an encode),

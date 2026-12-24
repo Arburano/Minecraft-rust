@@ -327,6 +327,8 @@ pub struct World {
     owner: HashMap<String, RegionId>,
     anchor_region: RegionId,
     snapshot_players: Vec<PlayerSnapshot>,
+    /// Grid poses at the end of the previous tick.
+    snapshot_grids: Vec<crate::region::GridSnapshot>,
     next_region_id: u64,
     next_net_id: u64,
     snapshot: u32,
@@ -487,6 +489,7 @@ impl World {
             owner: HashMap::new(),
             anchor_region: RegionId(1),
             snapshot_players: Vec::new(),
+            snapshot_grids: Vec::new(),
             next_region_id: 2,
             next_net_id: 1,
             snapshot: 0,
@@ -770,6 +773,7 @@ impl World {
                 spawn: WORLD_SPAWN,
                 offsets: &self.offsets,
                 players: &self.snapshot_players,
+                grids: &self.snapshot_grids,
                 tick: self.ticks,
                 zones: self.zones.as_deref(),
                 dimension: self.dimension.0,
@@ -905,6 +909,7 @@ impl World {
                     net_id,
                     correction: None,
                     replicator: Replicator::default(),
+                    grids_known: BTreeMap::new(),
                     out,
                     body: PlayerBody {
                         pos: DVec3::new(WORLD_SPAWN[0], 0.0, WORLD_SPAWN[1]),
@@ -1739,6 +1744,8 @@ impl World {
                     .push(PlayerSnapshot::of_walker(w, r.id));
             }
         }
+        #[cfg(feature = "moving_grids")]
+        self.replicate_grids();
         // Autosave (players and edited columns stay loaded).
         if self.ticks > 0 && self.ticks % (AUTOSAVE_SECONDS * u64::from(TICK_RATE)) == 0 {
             self.autosave();
@@ -1970,6 +1977,7 @@ impl World {
             net_id: NetId(self.next_net_id),
             correction: None,
             replicator: Replicator::default(),
+            grids_known: BTreeMap::new(),
             out,
             body: PlayerBody {
                 pos,
@@ -2128,6 +2136,106 @@ impl World {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// The grid snapshot for the next tick, and for every player the
+    /// records of grids that came into its view or changed, and the removal
+    /// of those that left it (T4-05).
+    #[cfg(feature = "moving_grids")]
+    fn replicate_grids(&mut self) {
+        self.snapshot_grids.clear();
+        let Some(node) = &self.grids else {
+            return;
+        };
+        let regions = &self.regions;
+        let simulated = node.owner.iter().filter_map(|(id, rid)| {
+            let gw = regions.iter().find(|r| r.id == *rid)?.grids.as_ref()?;
+            let still = gw.state(*id) != Some(sim::grids::GridState::Active);
+            Some((gw.grid(*id)?, still))
+        });
+        let dormant = node.dormant.values().map(|g| (g, true));
+        let mut grids: BTreeMap<u64, (&sim::grids::Grid, DVec3)> = BTreeMap::new();
+        for (g, still) in simulated.chain(dormant) {
+            let center = crate::grids::center_of(g);
+            grids.insert(g.id().0, (g, center));
+            self.snapshot_grids.push(crate::region::GridSnapshot {
+                id: g.id().0,
+                position: g.pose.position,
+                rotation: g.pose.rotation,
+                center,
+                still,
+            });
+        }
+        self.snapshot_grids.sort_unstable_by_key(|g| g.id);
+
+        let dimension = self.dimension.0;
+        // Each record is encoded at most once a tick.
+        let mut records: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+        let mut wanted: Vec<(RegionId, String, Vec<u64>, Vec<u64>)> = Vec::new();
+        for r in regions {
+            for name in r.player_ids() {
+                let Some(p) = r.player(name).filter(|p| p.spawned) else {
+                    continue;
+                };
+                let range = f64::from(p.view * 16);
+                let near = |c: DVec3| {
+                    let d = c - p.body.pos;
+                    d.x.hypot(d.z) <= range
+                };
+                let send: Vec<u64> = grids
+                    .iter()
+                    .filter(|(id, (g, c))| near(*c) && p.grids_known.get(id) != Some(&g.revision()))
+                    .map(|(&id, _)| id)
+                    .collect();
+                let drop: Vec<u64> = p
+                    .grids_known
+                    .keys()
+                    .filter(|id| !grids.get(id).is_some_and(|(_, c)| near(*c)))
+                    .copied()
+                    .collect();
+                for id in &send {
+                    records.entry(*id).or_insert_with(|| {
+                        let mut bytes = Vec::new();
+                        grids[id].0.encode(&mut bytes);
+                        bytes
+                    });
+                }
+                if !send.is_empty() || !drop.is_empty() {
+                    wanted.push((r.id, name.to_owned(), send, drop));
+                }
+            }
+        }
+        let revisions: BTreeMap<u64, u64> = grids
+            .iter()
+            .map(|(&id, (g, _))| (id, g.revision()))
+            .collect();
+        for (rid, name, send, drop) in wanted {
+            let Some(r) = self.regions.iter_mut().find(|r| r.id == rid) else {
+                continue;
+            };
+            let Some(mut p) = r.player_mut(&name) else {
+                continue;
+            };
+            for id in drop {
+                p.grids_known.remove(&id);
+                let _ = p
+                    .out
+                    .send(ToConn::Event(ServerEvent::GridRemoved { dimension, id }));
+            }
+            for id in send {
+                p.grids_known.insert(id, revisions[&id]);
+                let record = &records[&id];
+                // A grid too large for one event is left out (and not
+                // tried again until it changes).
+                if record.len() <= protocol::MAX_GRID_RECORD {
+                    let _ = p.out.send(ToConn::Event(ServerEvent::Grid {
+                        dimension,
+                        id,
+                        record: record.clone(),
+                    }));
+                }
+            }
+        }
     }
 
     /// The block in a live column, or `None` if it is not loaded (air

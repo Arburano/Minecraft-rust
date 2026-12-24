@@ -344,3 +344,70 @@ fn assembly_and_disassembly_leave_the_world_identical_and_grids_split() {
     assert!(told > 0, "no block changes reached the player");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What one player's connection received about grids.
+#[derive(Default)]
+struct Seen {
+    records: Vec<(u64, Vec<u8>)>,
+    removed: Vec<u64>,
+    poses: Vec<protocol::GridPoseUpdate>,
+}
+
+fn drain(rx: &mut UnboundedReceiver<ToConn>, seen: &mut Seen) {
+    use protocol::Message;
+    while let Ok(msg) = rx.try_recv() {
+        match msg {
+            ToConn::Event(protocol::ServerEvent::Grid { id, record, .. }) => {
+                seen.records.push((id, record));
+            }
+            ToConn::Event(protocol::ServerEvent::GridRemoved { id, .. }) => seen.removed.push(id),
+            ToConn::Datagram(bytes) => {
+                let d = protocol::EntityDatagram::decode(&bytes).expect("datagram");
+                seen.poses.extend(d.grids);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_player_gets_grid_records_poses_and_removals() {
+    let dir = temp("replicate");
+    let reg = registry();
+    let mut g = Game::new(world(&dir, 4, 3));
+    g.player("alice", DVec3::new(8.5, 200.0, 8.5));
+    let mut seen = Seen::default();
+    let id =
+        g.w.insert_grid(corner(DVec3::new(20.0, 200.0, 20.0)))
+            .expect("insert");
+    let far =
+        g.w.insert_grid(corner(DVec3::new(3000.0, 200.0, 0.0)))
+            .expect("insert");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // The grid falls once its terrain is there: its poses move.
+    while !seen.poses.iter().any(|p| p.id == id.0 && p.pos[1] < -5.0) {
+        assert!(Instant::now() < deadline, "no falling poses");
+        g.tick();
+        drain(&mut g._rx[0], &mut seen);
+    }
+    assert_eq!(seen.records.len(), 1, "sent once while unchanged");
+    assert!(seen.poses.iter().all(|p| p.id != far.0), "far grid unseen");
+    let record = Grid::decode(&seen.records[0].1, &reg, &[]).expect("record");
+    assert_eq!(record.id(), id);
+    assert_eq!(record.block_count(), 9);
+
+    // A changed grid is sent again.
+    g.w.set_grid_block(id, BlockPos::new(4, 0, 0), world::BlockStateId::AIR)
+        .expect("break");
+    g.tick();
+    g.tick();
+    drain(&mut g._rx[0], &mut seen);
+    assert_eq!(seen.records.len(), 2);
+
+    // A removed grid is dropped by the client.
+    g.w.remove_grid(id);
+    g.tick();
+    drain(&mut g._rx[0], &mut seen);
+    assert_eq!(seen.removed, vec![id.0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

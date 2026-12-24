@@ -54,6 +54,8 @@ pub struct Player {
     /// Pending correction: resent every tick until the client's hashes agree.
     pub(crate) correction: Option<Correction>,
     pub(crate) replicator: Replicator,
+    /// Grids the client holds, with the block revision it was sent.
+    pub(crate) grids_known: BTreeMap<u64, u64>,
     pub(crate) out: UnboundedSender<ToConn>,
     pub(crate) body: PlayerBody,
     pub(crate) yaw: f64,
@@ -200,6 +202,21 @@ pub struct EditRequest {
     pub allowed: bool,
 }
 
+/// A moving grid at the end of the previous tick (T4-05).
+#[derive(Clone, Copy, Debug)]
+pub struct GridSnapshot {
+    /// Grid id.
+    pub id: u64,
+    /// World position of its local origin corner.
+    pub position: DVec3,
+    /// Local to world rotation.
+    pub rotation: glam::Quat,
+    /// World position of its center of mass.
+    pub center: DVec3,
+    /// Whether it lies still (its pose is then sent rarely).
+    pub still: bool,
+}
+
 /// What the node shares with every region during `Simulate` (read-only).
 pub struct Shared<'a> {
     /// Block registry.
@@ -222,6 +239,8 @@ pub struct Shared<'a> {
     /// other regions are replicated from this snapshot: one tick late, no
     /// lock).
     pub players: &'a [PlayerSnapshot],
+    /// Every grid at the end of the previous tick, sorted by id.
+    pub grids: &'a [GridSnapshot],
     /// The node's tick counter.
     pub tick: u64,
     /// Zones, when the build runs the `zones` capability (T4-08).
@@ -465,6 +484,8 @@ impl Region {
     /// Sends a player its spawn.
     pub(crate) fn send_spawn(p: &mut Player, bounds: world::WorldBounds, view: i32, dimension: u8) {
         p.spawned = true;
+        // The client starts the dimension without grids.
+        p.grids_known.clear();
         let _ = p.out.send(ToConn::Spawn(Spawn {
             tick: 0,
             position: p.body.pos.to_array(),
@@ -1019,11 +1040,48 @@ impl Region {
                 p.replicator
                     .build(sh.snapshot, origin, p.last_tick, p.correction, candidates);
             d.dimension = sh.dimension;
+            d.grids = grid_poses(sh, &p.grids_known, me);
             if let Ok(bytes) = d.encode() {
                 let _ = p.out.send(ToConn::Datagram(bytes));
             }
         }
     }
+}
+
+/// Ticks between the poses of a grid that lies still.
+const STILL_POSE_TICKS: u64 = 20;
+
+/// The poses for one datagram: the grids this client holds, the moving ones
+/// every tick (nearest first), the still ones once a second.
+fn grid_poses(
+    sh: &Shared<'_>,
+    known: &BTreeMap<u64, u64>,
+    me: DVec3,
+) -> Vec<protocol::GridPoseUpdate> {
+    if known.is_empty() {
+        return Vec::new();
+    }
+    let origin = me.floor();
+    let mut near: Vec<&GridSnapshot> = sh
+        .grids
+        .iter()
+        .filter(|g| known.contains_key(&g.id))
+        .filter(|g| !g.still || sh.tick % STILL_POSE_TICKS == 0)
+        .collect();
+    near.sort_by(|a, b| {
+        (a.center - me)
+            .length_squared()
+            .total_cmp(&(b.center - me).length_squared())
+    });
+    near.truncate(protocol::MAX_GRID_POSES);
+    let q = |v: f32| (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+    near.iter()
+        .map(|g| protocol::GridPoseUpdate {
+            id: g.id,
+            pos: (g.position - origin).as_vec3().to_array(),
+            rotation: g.rotation.to_array().map(q),
+        })
+        .collect()
 }
 
 /// The block holding a feet position.

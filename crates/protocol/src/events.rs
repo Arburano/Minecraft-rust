@@ -209,6 +209,24 @@ pub enum ServerEvent {
         /// The mode.
         mode: u8,
     },
+    /// A moving grid near the player, sent when it comes into range and
+    /// after its blocks change (capability `moving_grids`): its storage
+    /// record (`moving-structures.md`), at most [`MAX_GRID_RECORD`] bytes.
+    Grid {
+        /// The dimension.
+        dimension: u8,
+        /// The grid.
+        id: u64,
+        /// The record.
+        record: Vec<u8>,
+    },
+    /// The client drops this grid: removed or out of range.
+    GridRemoved {
+        /// The dimension.
+        dimension: u8,
+        /// The grid.
+        id: u64,
+    },
     /// These voxel LOD sections of `dimension` changed or became complete
     /// (T1-59): a client that wants one asks for it with
     /// [`ClientEvent::LodSectionRequest`].
@@ -219,6 +237,10 @@ pub enum ServerEvent {
         sections: Vec<LodSectionKey>,
     },
 }
+
+/// Bytes of one [`ServerEvent::Grid`] record at most (a larger grid is not
+/// replicated).
+pub const MAX_GRID_RECORD: usize = 60 * 1024;
 
 /// Tiles in one [`ServerEvent::LodChanged`] at most.
 pub const MAX_LOD_CHANGED: usize = 1024;
@@ -280,6 +302,10 @@ impl Message for ServerEvent {
                 "inventory",
             ),
             Self::GameMode { mode } => check(*mode <= 1, "game mode"),
+            Self::Grid { record, .. } => {
+                check(record.len() <= MAX_GRID_RECORD, "grid record too large")
+            }
+            Self::GridRemoved { .. } => Ok(()),
             Self::LodChanged { tiles, .. } => {
                 check(tiles.len() <= MAX_LOD_CHANGED, "too many changed LOD tiles")
             }

@@ -120,6 +120,8 @@ pub struct Grid {
     dirty: Vec<SectionPos>,
     /// Block limit (`GridLimits::max_blocks_per_grid`).
     max_blocks: u32,
+    /// Block changes so far (replication sends a grid again when it moves).
+    revision: u64,
     /// Pose, written back by the physics each tick.
     pub pose: GridPose,
     /// Velocity, written back by the physics each tick.
@@ -146,6 +148,7 @@ impl Grid {
             blocks: 0,
             dirty: Vec::new(),
             max_blocks: GridLimits::default().max_blocks_per_grid,
+            revision: 0,
             pose: GridPose::default(),
             velocity: GridVelocity::default(),
         }
@@ -155,6 +158,12 @@ impl Grid {
     #[must_use]
     pub fn id(&self) -> GridId {
         self.id
+    }
+
+    /// A counter that grows with every block change.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The same grid under another id (before it is inserted anywhere).
@@ -232,6 +241,7 @@ impl Grid {
         });
         section.blocks.set(idx, state);
         section.version += 1;
+        self.revision += 1;
         if section.blocks.all_air() {
             self.sections.remove(&spos);
         }
