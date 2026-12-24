@@ -29,8 +29,11 @@ const HISTORY: usize = 64;
 pub struct EntityState {
     /// Entity type (0 = player).
     pub kind: u16,
-    /// Position in 1/32 block, absolute.
+    /// Position in 1/32 block, absolute (in the grid's coordinates when
+    /// `frame` is set).
     pub pos: [i32; 3],
+    /// The moving grid ridden, 0 for none (T4-05).
+    pub frame: u64,
     /// Orientation.
     pub look: Look,
     /// [`EntityUpdate`] flag bits.
@@ -71,6 +74,16 @@ pub fn absolute(r: RelPos, origin: BlockXyz) -> [i32; 3] {
         origin.y.saturating_mul(32).saturating_add(i32::from(r.y)),
         origin.z.saturating_mul(32).saturating_add(i32::from(r.z)),
     ]
+}
+
+/// The origin an entity's [`RelPos`] is relative to: the datagram's, or its
+/// grid's own origin when it rides one.
+fn base_origin(frame: u64, origin: BlockXyz) -> BlockXyz {
+    if frame == 0 {
+        origin
+    } else {
+        BlockXyz { x: 0, y: 0, z: 0 }
+    }
 }
 
 /// An entity this tick, as a candidate for one client.
@@ -124,24 +137,32 @@ impl Replicator {
             let due = c.distance <= NEAR_BLOCKS
                 || (snapshot.wrapping_add(c.id.0 as u32)) % FAR_EVERY == 0;
             let u = match base.get(&c.id) {
-                None => rel(c.state.pos, origin).map(|pos| EntityUpdate {
-                    id: c.id,
-                    kind: Some(c.state.kind),
-                    pos: Some(pos),
-                    moved: None,
-                    look: Some(c.state.look),
-                    flags: Some(c.state.flags),
-                }),
+                None => {
+                    rel(c.state.pos, base_origin(c.state.frame, origin)).map(|pos| EntityUpdate {
+                        id: c.id,
+                        frame: (c.state.frame != 0).then_some(c.state.frame),
+                        kind: Some(c.state.kind),
+                        pos: Some(pos),
+                        moved: None,
+                        look: Some(c.state.look),
+                        flags: Some(c.state.flags),
+                    })
+                }
                 Some(_) if !due => None,
                 Some(b) => {
                     let mut u = EntityUpdate {
                         id: c.id,
                         ..EntityUpdate::default()
                     };
-                    if b.pos != c.state.pos {
+                    let at = base_origin(c.state.frame, origin);
+                    if b.frame != c.state.frame {
+                        // Another frame: the old position means nothing.
+                        u.frame = Some(c.state.frame);
+                        u.pos = rel(c.state.pos, at);
+                    } else if b.pos != c.state.pos {
                         match Step8::between(b.pos, c.state.pos) {
                             Some(s) => u.moved = Some(s),
-                            None => u.pos = rel(c.state.pos, origin),
+                            None => u.pos = rel(c.state.pos, at),
                         }
                     }
                     if b.look != c.state.look {
@@ -254,6 +275,7 @@ impl Reconstructor {
                 u.kind.map(|kind| EntityState {
                     kind,
                     pos: [0; 3],
+                    frame: 0,
                     look: Look::default(),
                     flags: 0,
                 })
@@ -263,8 +285,11 @@ impl Reconstructor {
             if let Some(k) = u.kind {
                 s.kind = k;
             }
+            if let Some(f) = u.frame {
+                s.frame = f;
+            }
             if let Some(p) = u.pos {
-                s.pos = absolute(p, d.origin);
+                s.pos = absolute(p, base_origin(s.frame, d.origin));
             } else if let Some(m) = u.moved {
                 s.pos = m.apply(s.pos);
             }
@@ -305,6 +330,7 @@ mod tests {
         EntityState {
             kind: 0,
             pos: quantize([x, 64.0, 5.0]),
+            frame: 0,
             look: Look {
                 yaw: Angle8(yaw),
                 ..Look::default()
@@ -411,5 +437,42 @@ mod tests {
             server.ack(client.latest());
         }
         assert_eq!(known, 300, "the rest followed in later snapshots");
+    }
+
+    /// A rider is sent in its grid's coordinates, however far the grid is
+    /// from the datagram's origin, and comes back to the world.
+    #[test]
+    fn a_rider_is_sent_in_its_grid_frame() {
+        let origin = BlockXyz {
+            x: 100_000,
+            y: 64,
+            z: -100_000,
+        };
+        let mut server = Replicator::default();
+        let mut client = Reconstructor::default();
+        let at = |frame: u64, p: [f64; 3]| Candidate {
+            id: NetId(1),
+            state: EntityState {
+                kind: 0,
+                pos: quantize(p),
+                frame,
+                look: Look::default(),
+                flags: 0,
+            },
+            distance: 1.0,
+        };
+        let steps = [
+            at(0, [100_001.0, 70.0, -100_000.0]),
+            at(7, [2.5, 1.0, 2.5]),
+            at(7, [3.0, 1.0, 2.5]),
+            at(7, [20.0, 1.0, 2.5]),
+            at(0, [100_003.0, 70.0, -100_000.0]),
+        ];
+        for (t, c) in (1..).zip(steps) {
+            let d = server.build(t, origin, None, None, vec![c]);
+            let (view, _) = client.apply(&d).expect("applies");
+            assert_eq!(view.get(&NetId(1)), Some(&c.state), "tick {t}");
+            server.ack(client.latest());
+        }
     }
 }

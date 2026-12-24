@@ -82,6 +82,11 @@ pub struct EntityUpdate {
     pub look: Option<Look>,
     /// State bits (see [`EntityUpdate::FLYING`] …).
     pub flags: Option<u8>,
+    /// The moving grid the entity rides (T4-05), 0 for none. Set when it
+    /// changes (with `pos`); positions of a rider are in the grid's
+    /// coordinates, relative to the grid's origin instead of the
+    /// datagram's.
+    pub frame: Option<u64>,
 }
 
 impl EntityUpdate {

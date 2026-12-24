@@ -17,6 +17,9 @@ use protocol::{EntityDatagram, EntityUpdate, NetId};
 const MIN_GLIDE: Duration = Duration::from_millis(50);
 const MAX_GLIDE: Duration = Duration::from_millis(300);
 /// A jump farther than this (blocks) is a teleport: no glide.
+use crate::grids::ClientGrids;
+use sim::grids::ride;
+
 const TELEPORT: f64 = 8.0;
 
 /// Another entity, as drawn this frame.
@@ -36,6 +39,8 @@ pub struct OtherEntity {
 
 struct Track {
     kind: u16,
+    /// The grid ridden (`from` and `to` are in its coordinates), 0 for none.
+    frame: u64,
     from: DVec3,
     to: DVec3,
     yaw_from: f32,
@@ -85,7 +90,9 @@ impl Others {
                         Some(t) => {
                             let (from, yaw_from) = t.at(now);
                             let since = now.saturating_duration_since(t.last_change);
-                            let far = from.distance(to) > TELEPORT;
+                            // No gliding between the frames of two places.
+                            let far = t.frame != s.frame || from.distance(to) > TELEPORT;
+                            t.frame = s.frame;
                             t.from = if far { to } else { from };
                             t.yaw_from = yaw_from;
                             t.to = to;
@@ -105,6 +112,7 @@ impl Others {
                                 id,
                                 Track {
                                     kind: s.kind,
+                                    frame: s.frame,
                                     from: to,
                                     to,
                                     yaw_from: yaw_to,
@@ -128,17 +136,26 @@ impl Others {
         self.recon.latest()
     }
 
-    /// Entities as drawn at `now`.
-    pub fn at(&self, now: Instant) -> impl Iterator<Item = OtherEntity> + '_ {
-        self.tracks.iter().map(move |(id, t)| {
+    /// Entities as drawn at `now`; riders are placed on their grids as
+    /// `grids` draws them then. A rider of a grid not yet here is left out.
+    pub fn at<'a>(
+        &'a self,
+        grids: &'a ClientGrids,
+        now: Instant,
+    ) -> impl Iterator<Item = OtherEntity> + 'a {
+        self.tracks.iter().filter_map(move |(id, t)| {
             let (pos, yaw) = t.at(now);
-            OtherEntity {
+            let pos = match t.frame {
+                0 => pos,
+                grid => ride::to_world(&grids.get(grid)?.pose(now), pos),
+            };
+            Some(OtherEntity {
                 id: *id,
                 kind: t.kind,
                 pos,
                 yaw,
                 flying: t.flags & EntityUpdate::FLYING != 0,
-            }
+            })
         })
     }
 

@@ -954,6 +954,14 @@ impl World {
                         .unwrap_or(self.modes.default);
                     p.inventory = crate::region::load_inventory(&s.inventory, &self.registry);
                     p.body.pos = DVec3::from_array(s.pos);
+                    // Back onto the ship, wherever it is now; the first
+                    // step finds the deck underfoot.
+                    #[cfg(feature = "moving_grids")]
+                    if let Some(r) = s.ride
+                        && let Some(g) = self.grid(sim::grids::GridId(r.grid))
+                    {
+                        p.body.pos = g.pose.to_world(DVec3::from_array(r.pos));
+                    }
                     p.body.flying = s.flying && p.mode.may_fly();
                     p.ride = None;
                     p.yaw = s.yaw;

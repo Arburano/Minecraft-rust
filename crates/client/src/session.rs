@@ -1490,7 +1490,10 @@ impl Session {
     /// Other players on a server, as drawn now (empty in single-player).
     #[must_use]
     pub fn others(&self) -> Vec<OtherEntity> {
-        self.link.others.at(Instant::now()).collect()
+        self.link
+            .others
+            .at(&self.link.grids, Instant::now())
+            .collect()
     }
 
     /// The moving grids the server replicates.
@@ -1566,6 +1569,12 @@ impl Session {
         );
         let i = (y * 16 + z) * 16 + x;
         Some((l.block.get(i), l.sky.get(i)))
+    }
+
+    /// The moving grid the player rides, if any (T4-05).
+    #[must_use]
+    pub fn riding(&self) -> Option<u64> {
+        self.ride.map(|r| r.grid)
     }
 
     /// View yaw and pitch in radians (yaw 0 looks towards −Z).

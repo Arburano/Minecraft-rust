@@ -25,10 +25,23 @@ pub struct SavedPlayer {
     /// default for new players).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<String>,
+    /// Where on a moving grid the player is (T4-05); `pos` is its place in
+    /// the world then, used if the grid is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ride: Option<SavedRide>,
     /// Non-empty inventory slots (T1-58), by block name so the file survives
     /// changes to the build's numbering.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventory: Vec<SavedStack>,
+}
+
+/// A saved player's place on a moving grid (T4-05).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedRide {
+    /// The grid.
+    pub grid: u64,
+    /// Feet position in the grid's coordinates.
+    pub pos: [f64; 3],
 }
 
 /// One saved inventory slot (T1-58).
@@ -78,6 +91,10 @@ mod tests {
             yaw: 0.5,
             pitch: -0.1,
             flying: true,
+            ride: Some(SavedRide {
+                grid: 3,
+                pos: [1.0, 2.0, 3.0],
+            }),
             fly_speed: 2.0,
             dimension: Some("moon".into()),
             game_mode: Some("creative".into()),

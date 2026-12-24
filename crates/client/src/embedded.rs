@@ -103,6 +103,7 @@ mod imp {
                     flying: info.player.flying,
                     fly_speed: info.player.fly_speed,
                     dimension: None,
+                    ride: None,
                     game_mode: None,
                     inventory: Vec::new(),
                 },

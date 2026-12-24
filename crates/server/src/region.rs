@@ -158,6 +158,10 @@ impl Player {
             yaw: self.yaw,
             pitch: self.pitch,
             flying: self.body.flying,
+            ride: self.ride.map(|r| crate::players::SavedRide {
+                grid: r.grid,
+                pos: r.body.pos.to_array(),
+            }),
             fly_speed: self.fly_speed,
             dimension: None,
             game_mode: Some(self.mode.name().to_owned()),
@@ -285,6 +289,7 @@ impl PlayerSnapshot {
             state: EntityState {
                 kind: WALKER_KIND,
                 pos: quantize(w.body.pos.to_array()),
+                frame: 0,
                 look: Look {
                     yaw,
                     pitch: Angle8(0),
@@ -305,7 +310,8 @@ impl PlayerSnapshot {
             pos: p.body.pos,
             state: EntityState {
                 kind: 0,
-                pos: quantize(p.body.pos.to_array()),
+                pos: quantize(p.ride.map_or(p.body, |r| r.body).pos.to_array()),
+                frame: p.ride.map_or(0, |r| r.grid),
                 look: Look {
                     yaw: a(p.yaw),
                     pitch: a(p.pitch),

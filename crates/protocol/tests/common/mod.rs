@@ -110,6 +110,7 @@ pub fn entities(n: usize) -> EntityDatagram {
                     pitch: Angle8((i * 11) as u8),
                     head_yaw: Angle8((i * 41) as u8),
                 }),
+                frame: None,
                 flags: Some(1),
             })
             .collect(),
@@ -147,6 +148,7 @@ pub fn moving(n: usize) -> EntityDatagram {
                     pitch: Angle8((i * 11) as u8),
                     head_yaw: Angle8((i * 41) as u8),
                 }),
+                frame: None,
                 flags: None,
             })
             .collect(),
