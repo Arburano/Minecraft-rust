@@ -243,3 +243,104 @@ fn a_grid_between_two_players_merges_their_regions() {
     assert!(g.w.grid_info(id).expect("grid").region.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The blocks of a 12×8×12 box from `lo`.
+fn blocks_around(w: &World, lo: BlockPos) -> Vec<Option<world::BlockStateId>> {
+    let mut out = Vec::new();
+    for x in 0..12 {
+        for y in 0..8 {
+            for z in 0..12 {
+                out.push(w.block_at(BlockPos::new(lo.x + x, lo.y + y, lo.z + z)));
+            }
+        }
+    }
+    out
+}
+
+/// An L-shaped structure of nine blocks, its corner at `at`.
+fn corner(at: DVec3) -> Grid {
+    let reg = registry();
+    let stone = reg.state_id("core:stone").expect("stone");
+    let mut g = Grid::new(GridId(0));
+    for x in 0..5 {
+        g.set_block(BlockPos::new(x, 0, 0), stone, &reg)
+            .expect("fits");
+    }
+    for z in 1..5 {
+        g.set_block(BlockPos::new(0, 0, z), stone, &reg)
+            .expect("fits");
+    }
+    g.pose.position = at;
+    g
+}
+
+#[test]
+fn assembly_and_disassembly_leave_the_world_identical_and_grids_split() {
+    let dir = temp("assemble");
+    let reg = registry();
+    let stone = reg.state_id("core:stone").expect("stone");
+    let mut g = Game::new(world(&dir, 4, 3));
+    g.player("alice", DVec3::new(8.5, 200.0, 8.5));
+    let seed = BlockPos::new(2, 200, 2);
+    let lo = BlockPos::new(0, 198, 0);
+    g.until(60, "the columns around the player", |w| {
+        w.block_at(lo).is_some() && w.block_at(BlockPos::new(11, 198, 11)).is_some()
+    });
+    // Put a structure into the world by taking a grid apart there.
+    let first =
+        g.w.insert_grid(corner(DVec3::new(2.0, 200.0, 2.0)))
+            .expect("insert");
+    g.w.disassemble_grid(first).expect("disassemble");
+    assert!(g.w.grid_ids().is_empty());
+    assert_eq!(g.w.block_at(seed), Some(stone));
+    g.tick();
+    let before = blocks_around(&g.w, lo);
+
+    // Assembly takes the blocks out of the world, disassembly puts them back.
+    let glue = |s: world::BlockStateId| s == stone;
+    let id = g.w.assemble_grid(seed, &glue).expect("assemble");
+    assert_eq!(g.w.grid(id).expect("grid").block_count(), 9);
+    assert_eq!(g.w.block_at(seed), Some(world::BlockStateId::AIR));
+    g.w.disassemble_grid(id).expect("disassemble");
+    g.tick();
+    assert_eq!(blocks_around(&g.w, lo), before);
+
+    // An occupied target refuses and changes nothing.
+    let in_the_way =
+        g.w.insert_grid(corner(DVec3::new(2.0, 200.0, 2.0)))
+            .expect("insert");
+    let err = g.w.disassemble_grid(in_the_way).expect_err("occupied");
+    assert!(err.contains("occupied"), "{err}");
+    assert!(g.w.grid(in_the_way).is_some());
+    assert_eq!(blocks_around(&g.w, lo), before);
+    g.w.remove_grid(in_the_way);
+    assert!(
+        g.w.assemble_grid(BlockPos::new(2, 205, 2), &glue).is_err(),
+        "air is no seed"
+    );
+
+    // Breaking the corner block makes two grids of four.
+    let id = g.w.assemble_grid(seed, &glue).expect("assemble");
+    let parts =
+        g.w.set_grid_block(id, BlockPos::new(0, 0, 0), world::BlockStateId::AIR)
+            .expect("break");
+    assert_eq!(parts.len(), 1);
+    assert_eq!(g.w.grid(id).expect("grid").block_count(), 4);
+    assert_eq!(g.w.grid(parts[0]).expect("grid").block_count(), 4);
+
+    // The player was told about the changes.
+    let mut told = 0;
+    while let Ok(msg) = g._rx[0].try_recv() {
+        if let ToConn::Event(protocol::ServerEvent::BlockChanges { changes, .. }) = msg {
+            told += changes.len();
+        }
+    }
+    g.tick();
+    while let Ok(msg) = g._rx[0].try_recv() {
+        if let ToConn::Event(protocol::ServerEvent::BlockChanges { changes, .. }) = msg {
+            told += changes.len();
+        }
+    }
+    assert!(told > 0, "no block changes reached the player");
+    let _ = std::fs::remove_dir_all(&dir);
+}

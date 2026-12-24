@@ -1,6 +1,6 @@
 # Moving structures (grids)
 
-Decision: [ADR-0019](../adr/0019-moving-block-structures.md) (accepted 2026-11-27). Capability: `moving_grids` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md)). Background: [review of Create: Aeronautics and Sable](../research/moving-structures-review-2026-11-27.md). Status: implemented by T4-03: storage, block physics data, mass properties, colliders, forces, sleeping and limits in `sim::grids` (Rapier behind the `moving_grids` feature), and on the server the region tick, ownership and handoff, the partition and the grid store (`server::grids`). Assembly, the mod API, riding, replication and rendering are T4-04 … T4-06.
+Decision: [ADR-0019](../adr/0019-moving-block-structures.md) (accepted 2026-11-27). Capability: `moving_grids` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md)). Background: [review of Create: Aeronautics and Sable](../research/moving-structures-review-2026-11-27.md). Status: implemented by T4-03: storage, block physics data, mass properties, colliders, forces, sleeping and limits in `sim::grids` (Rapier behind the `moving_grids` feature), and on the server the region tick, ownership and handoff, the partition and the grid store (`server::grids`). Assembly, disassembly, splitting and fragile blocks are implemented on the server (T4-04, engine part); the mod API, riding, replication and rendering are still to come (T4-04 WIT part, T4-05, T4-06).
 
 Goal: players build ships, aircraft, rockets and vehicles out of blocks; once assembled they fly, float, drive and crash with real physics, the machines on board keep working, and players walk on deck while they move.
 
@@ -105,6 +105,13 @@ As implemented (T4-03 part 2, `crates/server/src/grids.rs`):
 - **Assembly** (requested by a mod from a seed block): flood fill over face-connected blocks that are not air or fluid, through blocks the mod accepts (its glue rules); stop at `max_blocks_per_grid` with an error. In one region transaction: create the grid, copy blocks, sections and block entities, replace them with air in the world, send GridCreated.
 - **Disassembly:** snap the rotation to the nearest of the 24 axis-aligned orientations and the position to the block grid; if every target cell is air or replaceable, write the blocks (rotated) into the world and remove the grid; otherwise refuse with the reason.
 - **Splitting:** after removing blocks, a connectivity check from the removed cells' neighbors; separate parts become grids with the parent's velocity at their centers.
+
+As implemented (T4-04, `sim::grids::assembly` and `server::game::World`):
+
+- `assemble_grid(seed, glue)`: the flood fill above; every block must be in a live column (outside the world's height counts as air). There are no block entities yet. No zone rules are applied: the caller decides who may assemble where. Nothing is sent about the grid itself (grid replication is T4-05); clients get the removed blocks as `BlockChanges`.
+- `disassemble_grid(id)`: the rotation snaps to the nearest of the 24 orientations, the position so that the center of mass stays put and cells land on blocks. A target cell may hold air or a fluid. Anything else, or an unloaded cell, refuses the whole disassembly. Block states are placed as they are (there are no facing states).
+- `set_grid_block(id, local, state)`: removing a block splits a grid that falls apart. A search from the removed block's neighbours stops as soon as they all reach each other (checked against the full component search in tests). The largest part keeps the id; the others become new grids in the same frame, each with the velocity its center had.
+- Fragile blocks: after a step, every contact with an impulse at a closing speed of at least 2 m/s is checked; energy = ½ × reduced mass × speed², shared between the pair's contact points. A fragile grid block above its `break_energy` is removed (and may split the grid). Terrain blocks do not break, and no event goes to mods yet.
 
 ## Mod API (`engine:api/grids`, linked only with the capability)
 

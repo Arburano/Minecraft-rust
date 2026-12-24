@@ -13,6 +13,7 @@
 //! [`MassAccum`]. A local point `p` is at `position + rotation · p` in the
 //! world.
 
+pub mod assembly;
 pub mod boxes;
 pub mod limits;
 pub mod mass;
@@ -25,11 +26,14 @@ use glam::{DVec3, Quat, Vec3};
 use world::coords::{BlockPos, SectionPos};
 use world::{BlockStateId, Registry, Section};
 
+pub use assembly::{AssemblyError, Orientation};
 pub use boxes::{CellBox, SolidMask, merge_boxes, merge_boxes_reference};
 pub use limits::GridLimits;
 pub use mass::{MassAccum, MassProps};
 #[cfg(feature = "moving_grids")]
-pub use physics::{GridState, GridWorld, GridWorldConfig, MapTerrain, StepReport, TerrainSource};
+pub use physics::{
+    GridImpact, GridState, GridWorld, GridWorldConfig, MapTerrain, StepReport, TerrainSource,
+};
 
 /// A grid's id, unique per world.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

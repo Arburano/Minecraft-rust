@@ -313,6 +313,9 @@ pub struct RegionOutput {
     pub zone_refusals: u64,
     /// Grid physics time this tick, ms (capability `moving_grids`).
     pub grid_ms: f64,
+    /// Fragile grid blocks hit hard enough to break.
+    #[cfg(feature = "moving_grids")]
+    pub(crate) impacts: Vec<sim::grids::GridImpact>,
 }
 
 /// One region.
@@ -528,6 +531,7 @@ impl Region {
             .map(|p| p.body.pos)
             .collect();
         self.out.grid_ms = grids.step(&self.map, &players).physics_ms;
+        grids.take_impacts(&mut self.out.impacts);
     }
 
     /// Entities: physics and path following every tick, decisions at the

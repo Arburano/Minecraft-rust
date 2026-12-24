@@ -5,8 +5,8 @@
 
 use glam::{DVec3, Quat, Vec3};
 use sim::grids::{
-    Grid, GridId, GridLimits, GridPose, GridState, GridWorld, GridWorldConfig, MapTerrain,
-    ship_fixture,
+    Grid, GridId, GridImpact, GridLimits, GridPose, GridState, GridWorld, GridWorldConfig,
+    MapTerrain, ship_fixture,
 };
 use world::coords::BlockPos;
 use world::dimension::DimensionPhysics;
@@ -17,6 +17,7 @@ fn registry() -> Registry {
         "id = \"t:stone\"\nopaque = true",
         "id = \"t:wood\"\nopaque = true\ntags = [\"physics:light\"]",
         "id = \"t:balloon\"\nopaque = true\ntags = [\"physics:light\"]\n[physics]\nlift = 3.0",
+        "id = \"t:glass\"\nopaque = true\n[physics]\nfragile = true\nbreak_energy = 50.0",
         "id = \"t:water\"\ncollision = \"none\"\n[physics]\nfluid = true",
     ]
     .iter()
@@ -418,4 +419,36 @@ fn a_grid_waits_for_its_terrain_to_load() {
         "{:?}",
         g.pose.position
     );
+}
+
+/// Steps until the grid has lain still a while; every impact reported.
+fn impacts_of_a_drop(reg: &Registry, state: &str, height: f64) -> Vec<GridImpact> {
+    let terrain = floor(reg);
+    let mut w = world(reg, DimensionPhysics::default());
+    w.insert(cube(reg, 1, state, 3, DVec3::new(4.0, 16.0 + height, 4.0)))
+        .expect("insert");
+    let mut impacts = Vec::new();
+    for _ in 0..200 {
+        w.step(&terrain, &[]);
+        w.take_impacts(&mut impacts);
+    }
+    impacts
+}
+
+#[test]
+fn a_hard_landing_breaks_fragile_blocks_and_nothing_else() {
+    let reg = registry();
+    let hit = impacts_of_a_drop(&reg, "t:glass", 12.0);
+    assert!(!hit.is_empty(), "a 12-block fall breaks glass");
+    // Only blocks of the face that hit, and above the limit.
+    for i in &hit {
+        assert_eq!(i.grid, GridId(1));
+        assert_eq!(i.block.y, 0, "{i:?}");
+        assert!(i.energy > 50.0, "{i:?}");
+    }
+    assert!(
+        impacts_of_a_drop(&reg, "t:glass", 0.05).is_empty(),
+        "resting"
+    );
+    assert!(impacts_of_a_drop(&reg, "t:stone", 12.0).is_empty(), "stone");
 }

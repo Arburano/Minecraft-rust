@@ -113,6 +113,22 @@ pub enum GridState {
     Waiting,
 }
 
+/// Closing speed below which a contact never breaks anything (resting and
+/// sliding), m/s.
+const MIN_IMPACT_SPEED: f32 = 2.0;
+
+/// A fragile grid block hit harder than its `break_energy` (T4-04).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridImpact {
+    /// The grid.
+    pub grid: GridId,
+    /// The block, in grid coordinates.
+    pub block: BlockPos,
+    /// Impact energy: ½ × grid mass × closing speed², shared between the
+    /// contact points of the hit.
+    pub energy: f32,
+}
+
 /// What one step did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StepReport {
@@ -149,6 +165,8 @@ struct GridEntry {
     frozen: Option<(Vec3, Vec3)>,
     /// Held (frozen) until its terrain is loaded.
     waiting: bool,
+    /// Linear and angular velocity going into the current step.
+    before: (Vec3, Vec3),
 }
 
 struct TerrainEntry {
@@ -174,6 +192,10 @@ pub struct GridWorld {
     maker: ColliderMaker,
     fluid: Vec<bool>,
     volume: Vec<f32>,
+    /// `break_energy` of fragile states, infinite for the rest.
+    breaks: Vec<f32>,
+    any_fragile: bool,
+    impacts: Vec<GridImpact>,
     grids: BTreeMap<GridId, GridEntry>,
     terrain: HashMap<SectionPos, TerrainEntry>,
     forces: Vec<(GridId, Vec3, Vec3, Vec3)>,
@@ -222,6 +244,17 @@ impl GridWorld {
             },
             fluid: ids().map(|p| p.fluid).collect(),
             volume: ids().map(|p| p.volume).collect(),
+            breaks: ids()
+                .map(|p| {
+                    if p.fragile {
+                        p.break_energy
+                    } else {
+                        f32::INFINITY
+                    }
+                })
+                .collect(),
+            any_fragile: ids().any(|p| p.fragile),
+            impacts: Vec::new(),
             grids: BTreeMap::new(),
             terrain: HashMap::new(),
             forces: Vec::with_capacity(64),
@@ -304,6 +337,7 @@ impl GridWorld {
             colliders: BTreeMap::new(),
             frozen: None,
             waiting: false,
+            before: (Vec3::ZERO, Vec3::ZERO),
         };
         for pos in all {
             rebuild_section(&mut self.world, &mut self.maker, &mut entry, pos);
@@ -498,8 +532,19 @@ impl GridWorld {
         // 4. Forces.
         self.apply_forces(terrain);
 
-        // 5. Rapier.
+        // 5. Rapier. Fragile blocks compare the velocities going in with
+        // the contacts that come out.
+        if self.any_fragile {
+            for e in self.grids.values_mut() {
+                if let Some(b) = self.world.bodies.get(e.body) {
+                    e.before = (gv(b.linvel()), gv(b.angvel()));
+                }
+            }
+        }
         self.world.step();
+        if self.any_fragile {
+            self.find_impacts();
+        }
 
         // 6. Write back.
         for entry in self.grids.values_mut() {
@@ -548,6 +593,117 @@ impl GridWorld {
         self.order = order;
         report.physics_ms = start.elapsed().as_secs_f64() * 1000.0;
         report
+    }
+
+    /// The fragile blocks broken by hits since the last call.
+    pub fn take_impacts(&mut self, out: &mut Vec<GridImpact>) {
+        out.append(&mut self.impacts);
+    }
+
+    /// The grid a collider belongs to (`None`: terrain).
+    fn grid_of(&self, h: ColliderHandle) -> Option<GridId> {
+        let tag = self.world.colliders.get(h)?.user_data;
+        u64::try_from(tag.checked_sub(1)?).ok().map(GridId)
+    }
+
+    /// Velocity of the point `at` (world) of a grid going into this step,
+    /// and its mass; terrain does not move.
+    fn motion(&self, id: Option<GridId>, at: DVec3) -> (Vec3, f32) {
+        let Some(e) = id.and_then(|id| self.grids.get(&id)) else {
+            return (Vec3::ZERO, f32::INFINITY);
+        };
+        let Some(props) = e.grid.mass().props() else {
+            return (Vec3::ZERO, f32::INFINITY);
+        };
+        let arm = (at - e.grid.pose.to_world(props.center)).as_vec3();
+        (e.before.0 + e.before.1.cross(arm), props.mass as f32)
+    }
+
+    /// Fills `impacts` from the contacts the last step solved. Runs before
+    /// the write-back: poses are still those going into the step.
+    fn find_impacts(&mut self) {
+        let mut found: Vec<GridImpact> = Vec::new();
+        for pair in self.world.narrow_phase.contact_pairs() {
+            let sides = [pair.collider1, pair.collider2];
+            let ids = sides.map(|h| self.grid_of(h));
+            if ids == [None, None] {
+                continue;
+            }
+            let points: usize = pair
+                .manifolds()
+                .iter()
+                .map(|m| m.points.iter().filter(|p| p.data.impulse > 0.0).count())
+                .sum();
+            if points == 0 {
+                continue;
+            }
+            for m in pair.manifolds() {
+                let normal = gv(m.data.normal);
+                for point in m.points.iter().filter(|p| p.data.impulse > 0.0) {
+                    for side in 0..2 {
+                        let Some(id) = ids[side] else { continue };
+                        let Some(e) = self.grids.get(&id) else {
+                            continue;
+                        };
+                        let Some(collider) = self.world.colliders.get(sides[side]) else {
+                            continue;
+                        };
+                        // The point and outward normal in the grid frame
+                        // (the body frame).
+                        let (local_p, local_n, sub) = if side == 0 {
+                            (point.local_p1, m.local_n1, m.subshape_pos1())
+                        } else {
+                            (point.local_p2, m.local_n2, m.subshape_pos2())
+                        };
+                        let (mut p, mut n) = match sub {
+                            Some(s) => (*s * local_p, s.rotation * local_n),
+                            None => (local_p, local_n),
+                        };
+                        if let Some(w) = collider.position_wrt_parent() {
+                            p = *w * p;
+                            n = w.rotation * n;
+                        }
+                        // Just inside the surface lies the block that was hit.
+                        let inside = gv(p) - gv(n) * 0.05;
+                        let block = BlockPos::new(
+                            inside.x.floor() as i32,
+                            inside.y.floor() as i32,
+                            inside.z.floor() as i32,
+                        );
+                        let state = e.grid.block(block);
+                        let limit = self
+                            .breaks
+                            .get(usize::from(state.0))
+                            .copied()
+                            .unwrap_or(f32::INFINITY);
+                        if state == BlockStateId::AIR || limit.is_infinite() {
+                            continue;
+                        }
+                        let at = e.grid.pose.to_world(gv(p).as_dvec3());
+                        let (v1, m1) = self.motion(ids[0], at);
+                        let (v2, m2) = self.motion(ids[1], at);
+                        // The normal points from the first to the second.
+                        let speed = (v1 - v2).dot(normal);
+                        if speed < MIN_IMPACT_SPEED {
+                            continue;
+                        }
+                        // Reduced mass; terrain weighs infinitely much.
+                        let mass = 1.0 / (1.0 / m1 + 1.0 / m2);
+                        let energy = 0.5 * mass * speed * speed / points as f32;
+                        if energy > limit {
+                            found.push(GridImpact {
+                                grid: id,
+                                block,
+                                energy,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|i| (i.grid, i.block.x, i.block.y, i.block.z));
+        found.dedup_by_key(|i| (i.grid, i.block));
+        self.impacts.append(&mut found);
     }
 
     fn freeze(&mut self, id: GridId) {
@@ -820,7 +976,8 @@ fn rebuild_section(
         (pos.y * 16) as f32,
         (pos.z * 16) as f32,
     );
-    if let Some(collider) = maker.collider(&section.blocks, origin) {
+    if let Some(mut collider) = maker.collider(&section.blocks, origin) {
+        collider.user_data = u128::from(entry.grid.id().0) + 1;
         let h = w
             .colliders
             .insert_with_parent(collider, entry.body, &mut w.bodies);

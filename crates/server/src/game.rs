@@ -364,6 +364,9 @@ pub struct World {
     /// `moving_grids`, T4-03); `None` unless [`World::enable_grids`] ran.
     #[cfg(feature = "moving_grids")]
     grids: Option<crate::grids::NodeGrids>,
+    /// Block changes made outside the regions' ticks (grid assembly and
+    /// disassembly), sent at the next exchange.
+    native_changes: Vec<(RegionId, ColumnPos, BlockChange)>,
     /// The far-LOD service that learns the surfaces of edited columns
     /// (T1-43); `None` until [`World::set_lod`].
     lod: Option<Arc<crate::lod::LodService>>,
@@ -515,6 +518,7 @@ impl World {
             dimension: setup.dimension,
             #[cfg(feature = "moving_grids")]
             grids: None,
+            native_changes: Vec::new(),
             lod: None,
             voxel_lod: None,
             ahead: Ahead::default(),
@@ -1587,6 +1591,19 @@ impl World {
         let mut edited: BTreeMap<ColumnPos, RegionId> = BTreeMap::new();
         let mut needs: Vec<(i32, ColumnPos)> = Vec::new();
         let mut paths: Vec<crate::entities::PathRequest> = Vec::new();
+        // Fragile grid blocks broken by the step (T4-04); the grid may
+        // fall apart, its parts join the regions at the next tick.
+        #[cfg(feature = "moving_grids")]
+        for i in self
+            .regions
+            .iter_mut()
+            .flat_map(|r| std::mem::take(&mut r.out.impacts))
+            .collect::<Vec<_>>()
+        {
+            // A block of a grid that an earlier break moved to a new part
+            // is already air here.
+            let _ = self.set_grid_block(i.grid, i.block, world::BlockStateId::AIR);
+        }
         for r in &mut self.regions {
             self.entity_stats.max_requests_per_region = self
                 .entity_stats
@@ -1604,6 +1621,12 @@ impl World {
             }
             needs.append(&mut r.out.needs);
             self.held += r.out.held;
+        }
+        // Changes made between ticks: every player that has the column gets
+        // them (`RegionId(0)` is no region).
+        for (rid, c, b) in std::mem::take(&mut self.native_changes) {
+            all_changes.push((RegionId(0), c, b));
+            edited.insert(c, rid);
         }
         self.refill_voxel_lod(edited.keys().copied());
         for (&c, &rid) in &edited {
@@ -2105,6 +2128,171 @@ impl World {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// The block in a live column, or `None` if it is not loaded (air
+    /// outside the world's height), with the region that holds it.
+    fn live_block(&self, pos: BlockPos) -> Option<(Option<RegionId>, world::BlockStateId)> {
+        if self.bounds.section_index(pos.y.div_euclid(16)).is_none() {
+            return Some((None, world::BlockStateId::AIR));
+        }
+        let column = ColumnPos::of_block(pos);
+        let r = self
+            .regions
+            .iter()
+            .find(|r| r.map.column(column).is_some())?;
+        Some((Some(r.id), r.map.get_block(pos)?))
+    }
+
+    /// Writes a block of a live column outside the tick and queues its
+    /// change for the players.
+    fn write_native(&mut self, rid: RegionId, pos: BlockPos, state: world::BlockStateId) {
+        let Some(r) = self.regions.iter_mut().find(|r| r.id == rid) else {
+            return;
+        };
+        if r.map.set_block(pos, state).is_ok() {
+            self.native_changes.push((
+                rid,
+                ColumnPos::of_block(pos),
+                BlockChange {
+                    pos: pos.into(),
+                    state: state.0,
+                },
+            ));
+        }
+    }
+
+    /// Assembles the blocks connected to `seed` into a grid (T4-04): face
+    /// neighbours that are not air or fluid and that `glue` accepts, at most
+    /// `max_blocks_per_grid`. The blocks leave the world in the same step;
+    /// the grid starts where they stood, at rest. All of them must be loaded.
+    pub fn assemble_grid(
+        &mut self,
+        seed: BlockPos,
+        glue: &dyn Fn(world::BlockStateId) -> bool,
+    ) -> Result<sim::grids::GridId, String> {
+        let Some(node) = &self.grids else {
+            return Err("this world does not run moving grids".into());
+        };
+        let max = node.setup.limits.max_blocks_per_grid;
+        let cells = sim::grids::assembly::flood_fill(
+            seed,
+            max,
+            &self.registry,
+            |p| self.live_block(p).map(|(_, s)| s),
+            glue,
+        )
+        .map_err(|e| e.to_string())?;
+        let grid = sim::grids::assembly::build_grid(seed, &cells, &self.registry, max)
+            .map_err(|e| e.to_string())?;
+        let id = self.insert_grid(grid)?;
+        for (pos, _) in cells {
+            if let Some((Some(rid), _)) = self.live_block(pos) {
+                self.write_native(rid, pos, world::BlockStateId::AIR);
+            }
+        }
+        Ok(id)
+    }
+
+    /// Takes a grid apart into the world (T4-04): its rotation snaps to the
+    /// nearest of the 24 axis-aligned ones and its position to the blocks.
+    /// Refused, changing nothing, if a target cell is outside the world's
+    /// height, not loaded, or holds something other than air or a fluid.
+    pub fn disassemble_grid(&mut self, id: sim::grids::GridId) -> Result<(), String> {
+        let cells = {
+            let grid = self.grid(id).ok_or("no such grid")?;
+            sim::grids::assembly::disassembly_cells(grid)
+        };
+        let mut targets = Vec::with_capacity(cells.len());
+        for &(pos, state) in &cells {
+            match self.live_block(pos) {
+                Some((Some(rid), old))
+                    if old == world::BlockStateId::AIR || self.registry.physics(old).fluid =>
+                {
+                    targets.push((rid, pos, state));
+                }
+                Some((None, _)) => return Err(format!("{pos:?} is outside the world")),
+                Some(_) => return Err(format!("{pos:?} is occupied")),
+                None => return Err(format!("{pos:?} is not loaded")),
+            }
+        }
+        self.remove_grid(id);
+        for (rid, pos, state) in targets {
+            self.write_native(rid, pos, state);
+        }
+        Ok(())
+    }
+
+    /// A grid, simulated or dormant.
+    #[must_use]
+    pub fn grid(&self, id: sim::grids::GridId) -> Option<&sim::grids::Grid> {
+        let node = self.grids.as_ref()?;
+        if let Some(g) = node.dormant.get(&id) {
+            return Some(g);
+        }
+        let rid = node.owner.get(&id)?;
+        self.regions
+            .iter()
+            .find(|r| r.id == *rid)?
+            .grids
+            .as_ref()?
+            .grid(id)
+    }
+
+    /// Removes a grid and its blocks; returns it.
+    pub fn remove_grid(&mut self, id: sim::grids::GridId) -> Option<sim::grids::Grid> {
+        let node = self.grids.as_mut()?;
+        if let Some(g) = node.dormant.remove(&id) {
+            return Some(g);
+        }
+        let rid = node.owner.remove(&id)?;
+        self.regions
+            .iter_mut()
+            .find(|r| r.id == rid)?
+            .grids
+            .as_mut()?
+            .remove(id)
+    }
+
+    /// Sets a block of a grid, in its local coordinates (T4-04). Removing a
+    /// block splits the grid if it falls apart: the returned ids are the new
+    /// grids (the largest part keeps `id`). A grid left empty is removed.
+    pub fn set_grid_block(
+        &mut self,
+        id: sim::grids::GridId,
+        local: BlockPos,
+        state: world::BlockStateId,
+    ) -> Result<Vec<sim::grids::GridId>, String> {
+        if !self.registry.contains(state) {
+            return Err(format!("unknown block state {}", state.0));
+        }
+        let registry = Arc::clone(&self.registry);
+        let grid = self.grid_mut(id).ok_or("no such grid")?;
+        grid.set_block(local, state, &registry)
+            .map_err(|e| e.to_string())?;
+        if state != world::BlockStateId::AIR {
+            return Ok(Vec::new());
+        }
+        let parts =
+            sim::grids::assembly::split(grid, &[local], &registry).map_err(|e| e.to_string())?;
+        if grid.block_count() == 0 {
+            self.remove_grid(id);
+        }
+        parts.into_iter().map(|g| self.insert_grid(g)).collect()
+    }
+
+    fn grid_mut(&mut self, id: sim::grids::GridId) -> Option<&mut sim::grids::Grid> {
+        let node = self.grids.as_mut()?;
+        if node.dormant.contains_key(&id) {
+            return node.dormant.get_mut(&id);
+        }
+        let rid = *node.owner.get(&id)?;
+        self.regions
+            .iter_mut()
+            .find(|r| r.id == rid)?
+            .grids
+            .as_mut()?
+            .grid_mut(id)
     }
 
     /// Where a grid is and how it is simulated.

@@ -1,6 +1,6 @@
 # T4-04. Grid assembly, disassembly, splitting and the grids mod API
 
-- **Status:** todo
+- **Status:** engine part done ([report](../../task-reports/t4-04-grid-assembly.md)); the WIT part waits for the stage 3 mod API (T3-04)
 - **Depends on:** T4-03 (WIT part: stage 3 mod API)
 - **Owner:** agent (cloud)
 
@@ -16,5 +16,5 @@ Players' constructions become grids and back; mods drive them.
 
 ## Acceptance criteria
 
-- [ ] Assembly → disassembly round trip leaves the world identical (test).
+- [x] Assembly → disassembly round trip leaves the world identical (test).
 - [ ] A test mod lifts and turns a grid through the API.
