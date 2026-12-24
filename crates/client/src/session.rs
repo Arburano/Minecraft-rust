@@ -267,6 +267,10 @@ pub struct Session {
     gone: Vec<ColumnPos>,
     /// Biome tints of the build's generator, by biome index (T1-46).
     tint_palette: crate::tints::TintPalette,
+    /// The palette not in use: the biomes' or the single default one
+    /// (T1-56, the "Biome colors" setting).
+    other_palette: crate::tints::TintPalette,
+    biome_colors: bool,
     /// Columns whose biome tints were handed to the renderer, and whether
     /// all their neighbours were there (else blended again when one comes).
     tinted: HashMap<ColumnPos, bool>,
@@ -503,6 +507,8 @@ impl Session {
             unloaded: Vec::new(),
             gone: Vec::new(),
             tint_palette,
+            other_palette: crate::tints::TintPalette::default(),
+            biome_colors: true,
             tinted: HashMap::new(),
             tint_new: Vec::new(),
             tint_redo: Vec::new(),
@@ -1770,6 +1776,16 @@ impl Session {
             self.pend(seq, Some(Action::Use { slot, item: id }));
         }
         done
+    }
+
+    /// Grass and leaves in their biome's colors, or one default color
+    /// everywhere (T1-56). A change uploads every column's tints again.
+    pub fn set_biome_colors(&mut self, on: bool) {
+        if on != self.biome_colors {
+            self.biome_colors = on;
+            std::mem::swap(&mut self.tint_palette, &mut self.other_palette);
+            self.tinted.clear();
+        }
     }
 
     /// Biome tints for the renderer (T1-46): each column that arrived since

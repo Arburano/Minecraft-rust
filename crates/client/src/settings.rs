@@ -170,6 +170,10 @@ pub struct Settings {
     pub light_rays: bool,
     /// Light from held, worn and dropped sources and mobs (T1-54).
     pub dynamic_light: DynamicLight,
+    /// Grass and leaves colored by biome (T1-56); off: one color.
+    pub biome_colors: bool,
+    /// The zoom eases in and out (T1-56); off: it jumps.
+    pub smooth_zoom: bool,
     /// Brightness `0..=1` (T1-48): lifts dark places; 0 = the plain light curve.
     pub brightness: f32,
     /// Gamma of the finished image (T1-55), shader packs included; 1 = as
@@ -279,6 +283,8 @@ impl Default for Settings {
             blur: true,
             light_rays: true,
             dynamic_light: DynamicLight::default(),
+            biome_colors: true,
+            smooth_zoom: true,
             brightness: 0.0,
             gamma: 1.0,
             fullscreen: false,
@@ -376,6 +382,8 @@ impl Settings {
             blur: draft.blur,
             light_rays: draft.light_rays,
             dynamic_light: draft.dynamic_light,
+            biome_colors: draft.biome_colors,
+            smooth_zoom: draft.smooth_zoom,
             brightness: draft.brightness,
             gamma: draft.gamma,
             fullscreen: draft.fullscreen,
@@ -523,6 +531,8 @@ impl GraphicsPreset {
                 },
                 ..DynamicLight::default()
             },
+            biome_colors: effects,
+            smooth_zoom: effects,
             render_distance: None,
             far_view,
             smooth_lighting: None,
@@ -586,6 +596,27 @@ mod tests {
     /// T1-55: gamma is neutral by default and survives the settings file.
     /// T1-54: Weak PC turns dynamic light off, packs follow the quality, and
     /// the page survives the settings file.
+    /// T1-56: Weak PC turns every look-only switch off.
+    #[test]
+    fn weak_pc_turns_every_look_only_switch_off() {
+        let all = Settings {
+            far_textures: true,
+            ssao: ScreenAo::High,
+            ..Settings::default()
+        };
+        let weak = GraphicsPreset::WeakPc.apply(&all);
+        let render = weak.render();
+        assert!(!render.smooth_light && !render.ambient_occlusion);
+        assert_eq!(weak.ssao, ScreenAo::Off);
+        assert!(!weak.shadows && !weak.anti_aliasing && !weak.blur && !weak.light_rays);
+        assert!(!weak.translucent_water && !weak.voxel_lod && !weak.far_textures);
+        assert!(!weak.biome_colors && !weak.smooth_zoom);
+        assert_eq!(weak.dynamic_light.quality, DynamicLightQuality::Off);
+        let medium = GraphicsPreset::Medium.apply(&weak);
+        assert!(medium.biome_colors && medium.smooth_zoom);
+        assert!(!Settings::default().with_live(&weak).biome_colors);
+    }
+
     #[test]
     fn dynamic_light_follows_presets_and_packs() {
         let d = Settings::default();

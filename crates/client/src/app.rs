@@ -1010,7 +1010,11 @@ impl App {
             } else {
                 1.0
             };
-            game.zoom = ease_zoom(game.zoom, target, dt.as_secs_f32());
+            game.zoom = if self.settings.smooth_zoom {
+                ease_zoom(game.zoom, target, dt.as_secs_f32())
+            } else {
+                target
+            };
             // Far tiles ahead get finer as soon as Alt is down, so they are
             // on their way while the view narrows.
             let aspect = self.gpu.as_ref().map_or(16.0 / 9.0, |g| {
@@ -1308,6 +1312,7 @@ impl App {
                 p.set_params(&gpu.queue, &first, t);
             }
             self.cost.sync = game.view.sync(&gpu.queue, &mut game.session);
+            game.session.set_biome_colors(self.settings.biome_colors);
             game.session.set_far_selection(
                 self.settings
                     .far_detail

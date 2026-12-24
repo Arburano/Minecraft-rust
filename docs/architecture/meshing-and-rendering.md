@@ -123,3 +123,21 @@ Accepted (2026-11-27), not implemented yet: a programmable render graph that sha
 ## Gamma (T1-55)
 
 The "Gamma" setting (50–150 %) is a last pass over the finished image, built-in and shader-pack output alike, before the UI (`render::gamma`). At 100 % the pass and its off-screen image are not used.
+
+## Look-only features and their switches (T1-56, ADR-0021 decision 6)
+
+Every feature that changes how the game looks but not how it plays. Weak PC turns each one off (brightness and gamma are neutral values, not features).
+
+| Feature | Switch |
+| --- | --- |
+| Smooth lighting, ambient occlusion, screen-space AO | Advanced graphics |
+| Distance fog | Advanced graphics (kept on by Weak PC: without it the world ends in a hard edge) |
+| Biome colors of grass and leaves | Advanced graphics |
+| Smooth zoom | Advanced graphics |
+| Voxel far view, textures in the far view | Advanced graphics |
+| Translucent water, texture filtering | Advanced graphics |
+| Shader-pack shadows, anti-aliasing, blur, light rays | Advanced graphics |
+| Dynamic light | Dynamic light page |
+| Shader pack | Shaders tab (Weak PC keeps the pack, its effects off) |
+
+Not switches: the block outline and digging cracks (they show what the player is aiming at and how far digging is), the HUD (F1), far view distance and far detail (distance settings). Clouds, weather particles, animated textures, view bobbing, hand sway and break particles do not exist yet; each gets its switch in the task that adds it.
