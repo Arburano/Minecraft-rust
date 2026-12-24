@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use engine_core::jobs::{CancelToken, JobPool, Priority};
 
+use lod::traversal::{self, Bounds, Detail, Selection};
 use lod::{FarKey, LodTile, LodVertex, TileKey, ViewCone, mesh_tile, refine_in_view, ring_tiles};
 
 /// Tiles asked for and not yet received, at most.
@@ -37,6 +38,42 @@ pub enum LodChange<'a> {
     Mesh(FarKey, &'a [LodVertex]),
     /// Drop the mesh.
     Remove(FarKey),
+}
+
+/// The least and the greatest height of a mesh.
+type Heights = (f32, f32);
+
+/// Selection by screen-space error instead of rings (T1-61).
+struct Selecting {
+    detail: Detail,
+    result: Selection,
+    /// The resident tiles changed: the walk must run again.
+    dirty: bool,
+}
+
+/// The resident tiles as the walk sees them. Everything counts as visible:
+/// the renderer culls the drawn set by the frustum each frame.
+struct Resident<'a> {
+    shown: &'a HashSet<TileKey>,
+    heights: &'a HashMap<TileKey, Heights>,
+}
+
+impl traversal::Nodes for Resident<'_> {
+    fn resident(&self, key: TileKey) -> bool {
+        self.shown.contains(&key)
+    }
+    fn heights(&self, key: TileKey) -> Heights {
+        self.heights.get(&key).copied().unwrap_or((0.0, 0.0))
+    }
+    fn visible(&self, _: Bounds) -> bool {
+        true
+    }
+}
+
+fn heights_of(mesh: &[LodVertex]) -> Heights {
+    mesh.iter().fold((f32::MAX, f32::MIN), |(low, high), v| {
+        (low.min(v.pos[1]), high.max(v.pos[1]))
+    })
 }
 
 /// The far-LOD state of a session.
@@ -69,9 +106,13 @@ pub struct FarView {
     scratch: Vec<LodVertex>,
     /// Tiles handed to workers and not back yet.
     meshing: HashSet<TileKey>,
-    /// Meshes from workers: (generation, tile, vertices).
-    meshed_tx: Sender<(u64, TileKey, Vec<LodVertex>)>,
-    meshed_rx: Receiver<(u64, TileKey, Vec<LodVertex>)>,
+    /// Meshes from workers: (generation, tile, vertices, heights).
+    meshed_tx: Sender<(u64, TileKey, Vec<LodVertex>, Heights)>,
+    meshed_rx: Receiver<(u64, TileKey, Vec<LodVertex>, Heights)>,
+    /// `None`: the rings decide which tiles are held.
+    selecting: Option<Selecting>,
+    /// Heights of the meshed tiles, for the walk.
+    heights: HashMap<TileKey, Heights>,
     /// Bumped by [`Self::clear`]: meshes of an older generation are dropped.
     generation: u64,
     /// The disk cache of this world and dimension (T1-60).
@@ -116,6 +157,8 @@ impl FarView {
             meshing: HashSet::new(),
             meshed_tx,
             meshed_rx,
+            selecting: None,
+            heights: HashMap::new(),
             generation: 0,
             cache: None,
             cache_tried: HashSet::new(),
@@ -147,6 +190,28 @@ impl FarView {
         }
     }
 
+    /// Holds and draws tiles by screen-space error (T1-61) instead of the
+    /// rings; `None` returns to the rings. In this mode the zoom cone is not
+    /// used: `detail` carries the field of view.
+    pub fn set_selection(&mut self, detail: Option<Detail>) {
+        if self.selecting.as_ref().map(|s| s.detail) == detail {
+            return;
+        }
+        self.selecting = detail.map(|detail| Selecting {
+            detail,
+            result: Selection::default(),
+            dirty: true,
+        });
+        self.center = None;
+    }
+
+    /// The tiles to draw when tiles are selected by screen-space error
+    /// (`None`: draw every resident one).
+    #[must_use]
+    pub fn selection(&self) -> Option<&[TileKey]> {
+        self.selecting.as_ref().map(|s| s.result.draw.as_slice())
+    }
+
     /// The far view distance in blocks (0: off).
     #[must_use]
     pub fn distance(&self) -> f64 {
@@ -168,6 +233,11 @@ impl FarView {
             self.changes.push((k, None));
         }
         self.received.clear();
+        self.heights.clear();
+        if let Some(s) = &mut self.selecting {
+            s.result = Selection::default();
+            s.dirty = true;
+        }
         self.pending.clear();
         self.stale.clear();
         self.meshing.clear();
@@ -219,6 +289,7 @@ impl FarView {
             (pos[0] as i32).div_euclid(step),
             (pos[1] as i32).div_euclid(step),
         );
+        let cone = cone.filter(|_| self.selecting.is_none());
         let cone_moved = match (&self.cone, &cone) {
             (None, None) => false,
             (Some(a), Some(b)) => {
@@ -227,41 +298,42 @@ impl FarView {
             }
             _ => true,
         };
-        if self.center != Some(cell) || cone_moved {
+        let moved = self.center != Some(cell) || cone_moved;
+        if moved || self.selecting.as_ref().is_some_and(|s| s.dirty) {
             self.center = Some(cell);
             self.cone = cone;
-            ring_tiles(pos[0], pos[1], self.inner, self.outer, &mut self.needed);
-            if let Some(c) = &self.cone {
-                refine_in_view(pos[0], pos[1], c, &mut self.needed);
+            match &mut self.selecting {
+                Some(s) => {
+                    s.dirty = false;
+                    // The walk measures from the middle of the cell, at the
+                    // height of the ground.
+                    let mid = |c: i32| (c * step + step / 2) as f32;
+                    let eye = [mid(cell.0), 64.0, mid(cell.1)];
+                    let nodes = Resident {
+                        shown: &self.shown,
+                        heights: &self.heights,
+                    };
+                    let radius = self.outer as f32;
+                    traversal::select(eye, s.detail, radius, &nodes, &mut s.result);
+                    self.needed.clone_from(&s.result.wanted);
+                    // Nearest first; at one distance, coarse first.
+                    self.needed.sort_by_key(|k| {
+                        let ((x, z), size) = (k.origin(), lod::tile_blocks(k.level));
+                        let off = |lo: i32, p: f32| {
+                            (lo as f32 - p).max(p - (lo + size) as f32).max(0.0) as i64
+                        };
+                        let (dx, dz) = (off(x, eye[0]), off(z, eye[2]));
+                        (dx * dx + dz * dz, u8::MAX - k.level)
+                    });
+                }
+                None => {
+                    ring_tiles(pos[0], pos[1], self.inner, self.outer, &mut self.needed);
+                    if let Some(c) = &self.cone {
+                        refine_in_view(pos[0], pos[1], c, &mut self.needed);
+                    }
+                }
             }
-            self.needed_set.clear();
-            self.needed_set.extend(self.needed.iter().copied());
-            let now = Instant::now();
-            let gone: Vec<TileKey> = self
-                .shown
-                .iter()
-                .copied()
-                .filter(|k| !self.needed_set.contains(k))
-                .collect();
-            for k in gone {
-                self.shown.remove(&k);
-                self.retiring.insert(k, now);
-            }
-            // A retiring tile needed again is simply shown again.
-            let back: Vec<TileKey> = self
-                .retiring
-                .keys()
-                .copied()
-                .filter(|k| self.needed_set.contains(k))
-                .collect();
-            for k in back {
-                self.retiring.remove(&k);
-                self.shown.insert(k);
-            }
-            self.pending.retain(|k, _| self.needed_set.contains(k));
-            self.stale.retain(|k| self.shown.contains(k));
-            self.received.retain(|t| self.needed_set.contains(&t.0.key));
-            self.cache_tried.retain(|k| self.needed_set.contains(k));
+            self.apply_needed();
         }
         self.retire();
         // Requests, nearest first, while there is room.
@@ -293,18 +365,62 @@ impl FarView {
         }
     }
 
+    /// Retires the shown tiles that are no longer needed and forgets work
+    /// for them.
+    fn apply_needed(&mut self) {
+        self.needed_set.clear();
+        self.needed_set.extend(self.needed.iter().copied());
+        let now = Instant::now();
+        let gone: Vec<TileKey> = self
+            .shown
+            .iter()
+            .copied()
+            .filter(|k| !self.needed_set.contains(k))
+            .collect();
+        for k in gone {
+            self.shown.remove(&k);
+            self.retiring.insert(k, now);
+        }
+        // A retiring tile needed again is simply shown again.
+        let back: Vec<TileKey> = self
+            .retiring
+            .keys()
+            .copied()
+            .filter(|k| self.needed_set.contains(k))
+            .collect();
+        for k in back {
+            self.retiring.remove(&k);
+            self.shown.insert(k);
+        }
+        self.pending.retain(|k, _| self.needed_set.contains(k));
+        self.stale.retain(|k| self.shown.contains(k));
+        self.received.retain(|t| self.needed_set.contains(&t.0.key));
+        self.cache_tried.retain(|k| self.needed_set.contains(k));
+        self.heights
+            .retain(|k, _| self.shown.contains(k) || self.retiring.contains_key(k));
+    }
+
+    /// A tile has a mesh now: it is drawn, and the walk sees it.
+    fn show(&mut self, key: TileKey, vertices: Vec<LodVertex>, heights: Heights) {
+        self.shown.insert(key);
+        self.heights.insert(key, heights);
+        self.changes.push((key, Some(vertices)));
+        self.meshed += 1;
+        if let Some(s) = &mut self.selecting {
+            s.dirty = true;
+        }
+    }
+
     /// Hands received tiles to background workers and collects finished
     /// meshes of tiles still needed.
     fn mesh_on_workers(&mut self, pool: &JobPool) {
         self.read_cache(pool);
-        while let Ok((generation, key, vertices)) = self.meshed_rx.try_recv() {
+        while let Ok((generation, key, vertices, heights)) = self.meshed_rx.try_recv() {
             if generation != self.generation || !self.meshing.remove(&key) {
                 continue;
             }
             if self.needed_set.contains(&key) {
-                self.shown.insert(key);
-                self.changes.push((key, Some(vertices)));
-                self.meshed += 1;
+                self.show(key, vertices, heights);
             }
         }
         while self.meshing.len() < MAX_MESHING {
@@ -332,7 +448,8 @@ impl FarView {
                 let mut out = Vec::new();
                 mesh_tile(&tile, |b| color_of(&colors, b), &mut out);
                 // The session may be gone: nothing to deliver to then.
-                let _ = tx.send((generation, tile.key, out));
+                let heights = heights_of(&out);
+                let _ = tx.send((generation, tile.key, out, heights));
             });
         }
     }
@@ -388,9 +505,8 @@ impl FarView {
             };
             let colors = &self.colors;
             mesh_tile(&tile, |b| color_of(colors, b), &mut self.scratch);
-            self.shown.insert(tile.key);
-            self.changes.push((tile.key, Some(self.scratch.clone())));
-            self.meshed += 1;
+            let mesh = self.scratch.clone();
+            self.show(tile.key, mesh, heights_of(&self.scratch));
         }
     }
 
@@ -625,6 +741,72 @@ mod tests {
             replaced |= matches!(c, LodChange::Mesh(FarKey::Tile(k), _) if k == key)
         });
         assert!(replaced);
+    }
+
+    /// Answers every request and checks, each frame, that the drawn tiles
+    /// cover each sampled point of `covered` around `pos` exactly once.
+    fn settle(far: &mut FarView, pos: [f64; 2], covered: f64) -> usize {
+        let mut frames = 0;
+        loop {
+            let mut asked = Vec::new();
+            far.update(pos, None, None, |t| asked.extend_from_slice(t));
+            for k in &asked {
+                far.receive(LodTile::sample(*k, |_, _| (64, 1)));
+            }
+            far.take_changes(|_| {});
+            if covered > 0.0 {
+                let draw = far.selection().expect("selecting");
+                for i in -4..4 {
+                    for j in -4..4 {
+                        let x = pos[0] + f64::from(i) * covered / 4.0 + 3.0;
+                        let z = pos[1] + f64::from(j) * covered / 4.0 + 5.0;
+                        let owners = draw
+                            .iter()
+                            .filter(|k| {
+                                let ((ax, az), s) = (k.origin(), lod::tile_blocks(k.level));
+                                let inside =
+                                    |a: i32, p: f64| p >= f64::from(a) && p < f64::from(a + s);
+                                inside(ax, x) && inside(az, z)
+                            })
+                            .count();
+                        assert_eq!(owners, 1, "({x}, {z}) at frame {frames}");
+                        assert!(draw.iter().all(|k| far.shown.contains(k)));
+                    }
+                }
+            }
+            frames += 1;
+            assert!(frames < 1000, "settles");
+            if asked.is_empty() && far.received.is_empty() && far.pending.is_empty() {
+                return frames;
+            }
+        }
+    }
+
+    /// T1-61: tiles held and drawn by screen-space error: the drawn set has
+    /// no holes while finer tiles arrive or the player moves, and going back
+    /// to the rings works.
+    #[test]
+    fn selection_covers_without_holes_while_loading_and_moving() {
+        let detail = Detail {
+            focal_px: 771.0,
+            node_px: 512.0,
+        };
+        let mut far = FarView::new(12);
+        far.set_distance(256);
+        far.set_selection(Some(detail));
+        // The roots first; then there is never a hole.
+        settle(&mut far, [0.0, 0.0], 0.0);
+        let finest = far.selection().expect("selecting");
+        assert!(finest.iter().any(|k| k.level == 1));
+        assert_eq!(far.shown, far.needed_set);
+        for step in 1..6 {
+            settle(&mut far, [f64::from(step) * 300.0, 0.0], 3000.0);
+            assert_eq!(far.shown, far.needed_set);
+        }
+        far.set_selection(None);
+        assert!(far.selection().is_none());
+        settle(&mut far, [1500.0, 0.0], 0.0);
+        assert_eq!(far.shown, far.needed_set);
     }
 
     /// Zooming in swaps the tiles ahead for finer ones, but each coarse tile

@@ -311,6 +311,7 @@ impl WorldView {
             client::far::LodChange::Mesh(k, v) => far.set_mesh(device, queue, k, v),
             client::far::LodChange::Remove(k) => far.remove(k),
         });
+        far.set_selected(session.far_selection());
         if let Some(center) = session.voxel_mask() {
             far.set_owned(queue, center, session.voxel_owned());
         }

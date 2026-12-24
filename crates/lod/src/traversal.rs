@@ -53,6 +53,10 @@ pub struct Selection {
     /// Tiles the rule wants that are not resident. They do not depend on
     /// the view direction, so turning around asks for nothing new.
     pub request: Vec<TileKey>,
+    /// Every tile the rule wants to hold, resident or not: what is drawn,
+    /// its ancestors, `request`, and resident tiles below a parent that
+    /// still waits for a sibling. A tile not listed here can be dropped.
+    pub wanted: Vec<TileKey>,
 }
 
 /// The box of a tile with the heights `(low, high)`.
@@ -103,6 +107,7 @@ pub fn children(key: TileKey) -> [TileKey; 4] {
 pub fn select(eye: [f32; 3], detail: Detail, radius: f32, nodes: &impl Nodes, out: &mut Selection) {
     out.draw.clear();
     out.request.clear();
+    out.wanted.clear();
     if radius <= 0.0 {
         return;
     }
@@ -119,8 +124,9 @@ pub fn select(eye: [f32; 3], detail: Detail, radius: f32, nodes: &impl Nodes, ou
             if !within(eye, radius, bounds(root, nodes.heights(root))) {
                 continue;
             }
+            out.wanted.push(root);
             if nodes.resident(root) {
-                walk(root, eye, detail, radius, nodes, out);
+                walk(root, eye, detail, radius, nodes, true, out);
             } else {
                 out.request.push(root);
             }
@@ -128,14 +134,16 @@ pub fn select(eye: [f32; 3], detail: Detail, radius: f32, nodes: &impl Nodes, ou
     }
 }
 
-/// Selects inside the resident tile `key`. No allocation beyond `out`'s; the
-/// recursion is at most [`MAX_LEVEL`] deep.
+/// Selects inside the resident tile `key`; with `draw` false (an ancestor is
+/// drawn in its place) the walk only records what to keep and ask for. No
+/// allocation beyond `out`'s; the recursion is at most [`MAX_LEVEL`] deep.
 fn walk(
     key: TileKey,
     eye: [f32; 3],
     detail: Detail,
     radius: f32,
     nodes: &impl Nodes,
+    draw: bool,
     out: &mut Selection,
 ) {
     let area = bounds(key, nodes.heights(key));
@@ -144,19 +152,22 @@ fn walk(
             children(key).map(|c| within(eye, radius, bounds(c, nodes.heights(c))).then_some(c));
         let mut ready = true;
         for child in wanted.into_iter().flatten() {
+            out.wanted.push(child);
             if !nodes.resident(child) {
                 out.request.push(child);
                 ready = false;
             }
         }
-        if ready {
-            for child in wanted.into_iter().flatten() {
-                walk(child, eye, detail, radius, nodes, out);
+        for child in wanted.into_iter().flatten() {
+            if nodes.resident(child) {
+                walk(child, eye, detail, radius, nodes, draw && ready, out);
             }
+        }
+        if ready {
             return;
         }
     }
-    if nodes.visible(area) {
+    if draw && nodes.visible(area) {
         out.draw.push(key);
     }
 }
@@ -271,6 +282,30 @@ mod tests {
         };
         assert!(s.draw.contains(&parent));
         assert!(children(parent).iter().all(|c| !s.draw.contains(c)));
+    }
+
+    /// A missing tile draws its parent, but what is resident below the
+    /// parent's other children stays wanted, so it is not loaded twice.
+    #[test]
+    fn a_missing_tile_keeps_the_finer_tiles_beside_it() {
+        let full = run(&all());
+        let coarse = children(TileKey {
+            level: 3,
+            x: 0,
+            z: 0,
+        });
+        let mut nodes = all();
+        nodes.missing.insert(coarse[0]);
+        let s = run(&nodes);
+        covered_once(&s);
+        for k in &full.wanted {
+            let under = k.level == 1 && coarse[1..].iter().any(|&c| children(c).contains(k));
+            if under {
+                assert!(s.wanted.contains(k), "{k:?} dropped");
+                assert!(!s.draw.contains(k), "{k:?} drawn twice");
+            }
+        }
+        assert!(full.draw.iter().all(|k| full.wanted.contains(k)));
     }
 
     #[test]

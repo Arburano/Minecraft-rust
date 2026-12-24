@@ -1212,6 +1212,19 @@ impl Session {
         self.far.distance()
     }
 
+    /// Holds and draws height tiles by screen-space error instead of the
+    /// rings (T1-61); `None` returns to the rings.
+    pub fn set_far_selection(&mut self, detail: Option<lod::traversal::Detail>) {
+        self.far.set_selection(detail);
+    }
+
+    /// The height tiles to draw when they are selected by screen-space error
+    /// (`None`: draw every resident one).
+    #[must_use]
+    pub fn far_selection(&self) -> Option<&[lod::TileKey]> {
+        self.far.selection()
+    }
+
     /// Block colors (RGBA8 by state id) for far-LOD meshes.
     pub fn set_lod_colors(&mut self, colors: Vec<crate::textures::LodColors>) {
         self.far.set_colors(colors.clone());
