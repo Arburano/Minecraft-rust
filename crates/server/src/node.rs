@@ -361,6 +361,11 @@ impl Node {
                             self.tell(&id, &format!("dimensions: {list}"));
                         }
                     }
+                } else if let Some(&place) = self.at.get(&id)
+                    && let Some(w) = self.world_mut(place)
+                {
+                    // The world has commands of its own (test ships).
+                    w.handle(ToWorld::Chat { id, text });
                 }
             }
             msg => {

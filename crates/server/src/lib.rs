@@ -619,7 +619,9 @@ impl Server {
             world
                 .enable_grids(setup(world::dimension::OVERWORLD))
                 .map_err(ServerError::World)?;
+            world.set_test_commands(config.policy.allow_offline);
             for w in &mut others {
+                w.set_test_commands(config.policy.allow_offline);
                 let id = w.dimension().to_owned();
                 w.enable_grids(setup(&id)).map_err(ServerError::World)?;
             }

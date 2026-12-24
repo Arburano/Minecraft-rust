@@ -80,13 +80,15 @@ As implemented in T4-03 part 1 (`sim::grids::GridWorld::step`): drag is `drag ×
 
 Budget: a 1,000-block grid record ≈ 2–6 KB compressed (like a column, measured later); pose updates ≈ 30 bytes per grid per tick when moving, nothing when sleeping.
 
+As implemented (T4-05 replication, protocol 13): a player within its view distance of a grid's center of mass (horizontally) gets `ServerEvent::Grid` with the storage record (at most 60 KiB; a larger grid is not sent), again after its blocks change, and `GridRemoved` when the grid is gone or out of range. Poses of held grids ride in `EntityDatagram` (at most 16, nearest first; moving grids every tick, still ones once a second): position as three `f32` relative to the datagram origin and the rotation as four `i16`, about 21 bytes. The client glides between the last two poses (at most 100 ms). There are no per-grid edit messages, split events or `frame` field yet. Offline servers accept `/grids N` in chat, which drops N 1,000-block test ships above the player.
+
 ## Rendering
 
 - Grid sections are meshed by the normal mesher in local space (ADR-0005), uploaded to their own batch, and drawn with a per-object model matrix (a render-graph feature, ADR-0015).
 - Light: grid sections have their own block light; sky light is taken from the world column at the grid's position (an approximation; shadows from render-graph passes).
 - Far grids are drawn as one LOD mesh (a later task).
 
-As implemented (T4-06): `mesh::grid::mesh_sections` meshes a grid's sections in its own space; `render::grids::GridRenderer` draws them with its own small pipeline (instanced quads, the terrain's block textures, one model matrix per mesh chunk, camera-relative). Each grid has one block light, one sky light and its biome tints, given by the caller; light does not vary across a grid, translucent blocks are drawn solid (with the alpha test), there are no shadows, shader-pack hooks or frustum culling for grids, and the pipeline is not a render-graph pass yet. The client starts drawing grids when they are replicated (T4-05).
+As implemented (T4-06): `mesh::grid::mesh_sections` meshes a grid's sections in its own space; `render::grids::GridRenderer` draws them with its own small pipeline (instanced quads, the terrain's block textures, one model matrix per mesh chunk, camera-relative). Each grid has one block light, one sky light and its biome tints, given by the caller; light does not vary across a grid, translucent blocks are drawn solid (with the alpha test), there are no shadows, shader-pack hooks or frustum culling for grids, and the pipeline is not a render-graph pass yet. The client draws the grids the server replicates, in the built-in look only (a shader pack's render graph does not draw them yet); a grid's light is the world's at its center of mass.
 
 ## Regions and limits
 

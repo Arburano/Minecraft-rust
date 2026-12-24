@@ -1335,6 +1335,8 @@ impl App {
                 aspect,
                 alpha,
             );
+            game.view
+                .sync_grids(&gpu.device, &gpu.queue, &mut game.session);
             game.view.set_ssao(
                 &gpu.device,
                 &gpu.queue,

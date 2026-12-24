@@ -108,6 +108,10 @@ pub enum RemoteEvent {
     /// Edits changed these voxel LOD sections of a dimension (T1-59): the
     /// client asks for the ones it holds again.
     LodSectionsChanged(u8, Vec<lod::SectionKey>),
+    /// A moving grid of a dimension, new or changed (T4-05).
+    Grid(u8, Box<sim::grids::Grid>),
+    /// A grid of a dimension went away or out of range.
+    GridRemoved(u8, u64),
     /// The server's answer to one of our edits.
     EditAck {
         /// Our sequence number.
@@ -273,7 +277,8 @@ impl Remote {
             conn.clone(),
             events_tx.clone(),
             from_server,
-            registry.missing(),
+            Arc::clone(&registry),
+            Arc::clone(&remap),
         ));
         runtime_ref.spawn(receive_datagrams(conn.clone(), events_tx.clone()));
         runtime_ref.spawn(receive_control(ctrl_recv, events_tx.clone()));
@@ -572,10 +577,13 @@ async fn receive_events(
     conn: Connection,
     events: Sender<RemoteEvent>,
     table: Arc<Vec<BlockStateId>>,
-    missing: BlockStateId,
+    registry: Arc<Registry>,
+    remap: Arc<Option<Vec<BlockStateId>>>,
 ) {
+    let missing = registry.missing();
     while let Ok((_, mut recv)) = conn.accept_bi().await {
         let (events, table) = (events.clone(), Arc::clone(&table));
+        let (registry, remap) = (Arc::clone(&registry), Arc::clone(&remap));
         tokio::spawn(async move {
             while let Ok(Some(e)) = read_message::<ServerEvent>(&mut recv).await {
                 let out = match e {
@@ -643,6 +651,21 @@ async fn receive_events(
                             })
                             .collect(),
                     ),
+                    ServerEvent::Grid {
+                        dimension,
+                        id,
+                        record,
+                    } => {
+                        let ids = remap.as_deref().unwrap_or(&[]);
+                        match sim::grids::Grid::decode(&record, &registry, ids) {
+                            Ok(g) if g.id().0 == id => RemoteEvent::Grid(dimension, Box::new(g)),
+                            // A broken record is dropped; the grid stays as it was.
+                            _ => continue,
+                        }
+                    }
+                    ServerEvent::GridRemoved { dimension, id } => {
+                        RemoteEvent::GridRemoved(dimension, id)
+                    }
                     ServerEvent::Chat { .. } => continue,
                 };
                 if events.send(out).is_err() {

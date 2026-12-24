@@ -9,6 +9,7 @@ pub mod edit;
 pub mod embedded;
 pub mod far;
 pub mod far_cache;
+pub mod grids;
 pub mod i18n;
 pub mod lan;
 pub mod loading;

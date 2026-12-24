@@ -30,6 +30,7 @@ use netcode::input::{apply_fly_steps, corrected, intent, physics_input, state_ha
 use protocol::{Correction, InputDatagram, Intent};
 
 use crate::edit::{BatchSync, Editor, Placer, dig, pick, place};
+use crate::grids::ClientGrids;
 use crate::loading::{LoadConfig, Loader, LoaderCost, Viewer};
 use crate::others::{OtherEntity, Others};
 use crate::remote::{ConnectOptions, Focus, Remote, RemoteError, RemoteEvent};
@@ -209,6 +210,7 @@ struct Link {
     offset: DVec3,
     last_frame: Instant,
     others: Others,
+    grids: ClientGrids,
     stats: NetStats,
     next_seq: u32,
     /// Our edits waiting for the server's answer.
@@ -382,6 +384,7 @@ impl Session {
             offset: DVec3::ZERO,
             last_frame: Instant::now(),
             others: Others::default(),
+            grids: ClientGrids::default(),
             stats: NetStats::default(),
             next_seq: 1,
             pending: HashMap::new(),
@@ -728,6 +731,12 @@ impl Session {
                             link.acked_tick = Some(link.acked_tick.map_or(t, |a| a.max(t)));
                         }
                         link.others.apply(&d, now);
+                        let o = d.origin;
+                        link.grids.apply(
+                            &d.grids,
+                            DVec3::new(f64::from(o.x), f64::from(o.y), f64::from(o.z)),
+                            now,
+                        );
                         if let Some(c) = d.correction {
                             corrections.push(c);
                         }
@@ -793,6 +802,16 @@ impl Session {
                                     list.push((pos, id));
                                 }
                             }
+                        }
+                    }
+                    RemoteEvent::Grid(dim, grid) => {
+                        if dim == self.dimension {
+                            link.grids.insert(*grid, now);
+                        }
+                    }
+                    RemoteEvent::GridRemoved(dim, id) => {
+                        if dim == self.dimension {
+                            link.grids.remove(id);
                         }
                     }
                     RemoteEvent::EditAck { seq, accepted } => {
@@ -876,6 +895,7 @@ impl Session {
                         link.last_correction = None;
                         link.offset = DVec3::ZERO;
                         link.others = Others::default();
+                        link.grids.clear();
                         self.loader.clear(&mut self.map, &mut self.light);
                         let mut old = Vec::new();
                         self.loader.take_unloaded(&mut old);
@@ -1412,6 +1432,17 @@ impl Session {
     #[must_use]
     pub fn others(&self) -> Vec<OtherEntity> {
         self.link.others.at(Instant::now()).collect()
+    }
+
+    /// The moving grids the server replicates.
+    #[must_use]
+    pub fn grids(&self) -> &ClientGrids {
+        &self.link.grids
+    }
+
+    /// The grids changed since the last call ([`ClientGrids::take_changed`]).
+    pub fn take_changed_grids(&mut self) -> Vec<u64> {
+        self.link.grids.take_changed()
     }
 
     /// Reconciliation counters on a server.

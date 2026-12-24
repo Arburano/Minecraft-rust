@@ -305,6 +305,12 @@ pub struct TickTimes {
     pub regions: usize,
 }
 
+/// The command offline servers accept in chat to drop test ships above the
+/// player: development and tests; gameplay grids come from mods.
+pub const GRID_COMMAND: &str = "/grids";
+/// Ships one command drops at most.
+const MAX_COMMAND_GRIDS: u32 = 50;
+
 /// The world thread's state.
 pub struct World {
     registry: Arc<Registry>,
@@ -369,6 +375,8 @@ pub struct World {
     /// Block changes made outside the regions' ticks (grid assembly and
     /// disassembly), sent at the next exchange.
     native_changes: Vec<(RegionId, ColumnPos, BlockChange)>,
+    /// Whether players may use [`GRID_COMMAND`] (offline servers).
+    test_commands: bool,
     /// The far-LOD service that learns the surfaces of edited columns
     /// (T1-43); `None` until [`World::set_lod`].
     lod: Option<Arc<crate::lod::LodService>>,
@@ -522,6 +530,7 @@ impl World {
             #[cfg(feature = "moving_grids")]
             grids: None,
             native_changes: Vec::new(),
+            test_commands: false,
             lod: None,
             voxel_lod: None,
             ahead: Ahead::default(),
@@ -529,6 +538,11 @@ impl World {
             lod_unsaved: false,
             modes: GameModeRules::default(),
         })
+    }
+
+    /// Lets players use [`GRID_COMMAND`] (offline servers only).
+    pub fn set_test_commands(&mut self, on: bool) {
+        self.test_commands = on;
     }
 
     /// Sets the game mode rules (T1-58; default: [`GameModeRules::default`]).
@@ -1043,8 +1057,27 @@ impl World {
                     }));
                 }
             }
-            // Routed by the node; a world on its own ignores them.
-            ToWorld::Travel { .. } | ToWorld::Chat { .. } | ToWorld::Instance(_) => {}
+            // The node routes its own commands; the test ships work in any
+            // world.
+            #[cfg(not(feature = "moving_grids"))]
+            ToWorld::Chat { .. } => {}
+            #[cfg(feature = "moving_grids")]
+            ToWorld::Chat { id, text } => {
+                let mut words = text.split_whitespace();
+                if self.test_commands && words.next() == Some(GRID_COMMAND) {
+                    let count = words.next().and_then(|w| w.parse().ok());
+                    if let Err(text) = self.drop_test_ships(&id, count.unwrap_or(1)) {
+                        self.send_to(
+                            &id,
+                            ToConn::Event(ServerEvent::Chat {
+                                from: String::new(),
+                                text,
+                            }),
+                        );
+                    }
+                }
+            }
+            ToWorld::Travel { .. } | ToWorld::Instance(_) => {}
             ToWorld::Leave { id } => {
                 let Some(rid) = self.owner.remove(&id) else {
                     return;
@@ -2047,6 +2080,27 @@ impl World {
         let node =
             crate::grids::NodeGrids::open(setup, &self.dir, &self.dimension.1, &self.registry)?;
         self.grids = Some(node);
+        Ok(())
+    }
+
+    /// Drops `count` test ships ([`sim::grids::ship_fixture`], 1,000 blocks
+    /// each) above a player, ten to a row.
+    fn drop_test_ships(&mut self, id: &str, count: u32) -> Result<(), String> {
+        let at = self.player_pos(id).ok_or("not spawned")?;
+        let registry = Arc::clone(&self.registry);
+        let stone = registry
+            .state_id("core:stone")
+            .ok_or("this build has no core:stone")?;
+        for i in 0..count.min(MAX_COMMAND_GRIDS) {
+            let mut ship = sim::grids::ship_fixture(sim::grids::GridId(0), stone, &registry);
+            ship.pose.position = at
+                + DVec3::new(
+                    f64::from(i % 10) * 28.0 - 12.0,
+                    12.0,
+                    f64::from(i / 10) * 12.0 - 20.0,
+                );
+            self.insert_grid(ship)?;
+        }
         Ok(())
     }
 

@@ -7,13 +7,17 @@ use std::time::{Duration, Instant};
 use client::session::Session;
 use client::textures::BlockTextures;
 use glam::{IVec3, Vec3};
+use mesh::MeshChunkBuilder;
+use mesh::grid::mesh_sections;
 use render::entities::{BoxCamera, BoxInstance, BoxRenderer, player_boxes};
+use render::grids::{GridDraw, GridRenderer};
 use render::ssao::{self, SsaoPass, SsaoQuality, SsaoView};
 use render::terrain::camera::{look_to, perspective};
 use render::terrain::culling::{Frustum, cave_visible};
 use render::terrain::profiles::RenderSettings;
 use render::terrain::renderer::{
-    CameraParams, FrameStats, RelativeView, TerrainPath, TerrainRenderer, TerrainTextures,
+    CameraParams, DEFAULT_FOLIAGE_TINT, DEFAULT_GRASS_TINT, FrameStats, RelativeView, TerrainPath,
+    TerrainRenderer, TerrainTextures,
 };
 
 /// Quads the shared buffer holds (8 bytes each, 96 MiB). Measured need
@@ -42,6 +46,9 @@ const SSAO_STRENGTH: f32 = 0.7;
 /// GPU state of the world being played.
 pub struct WorldView {
     terrain: TerrainRenderer,
+    /// Moving grids (T4-06), and the mesher for their sections.
+    grids: GridRenderer,
+    grid_mesher: MeshChunkBuilder,
     boxes: BoxRenderer,
     /// The targeted block's outline (T1-38).
     outline: render::outline::OutlineRenderer,
@@ -138,6 +145,8 @@ impl WorldView {
         set_far_materials(&mut far, device, queue, textures);
         Self {
             terrain,
+            grids: GridRenderer::new(device, format),
+            grid_mesher: MeshChunkBuilder::new(),
             boxes: BoxRenderer::new(device, format),
             outline: render::outline::OutlineRenderer::new(device, format),
             box_list: Vec::new(),
@@ -560,6 +569,63 @@ impl WorldView {
         stats
     }
 
+    /// Meshes the grids the server changed and places all of them for this
+    /// frame (T4-05). Call after [`Self::prepare`].
+    pub fn sync_grids(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        session: &mut Session,
+    ) {
+        let now = Instant::now();
+        let changed = session.take_changed_grids();
+        let registry = session.registry();
+        for id in changed {
+            let Some(g) = session.grids().get(id) else {
+                self.grids.remove(id);
+                continue;
+            };
+            let sections = g
+                .grid
+                .sections()
+                .map(|(p, s)| (p, s.blocks.clone()))
+                .collect();
+            let meshed = mesh_sections(&mut self.grid_mesher, &sections, |b| {
+                registry.props(b).transparent
+            });
+            let chunks: Vec<_> = meshed.iter().map(|(p, q)| ([p.x, p.y, p.z], q)).collect();
+            self.grids.upload(device, id, &chunks, GridDraw::default());
+        }
+        let tint = |c: [u8; 3]| c.map(|v| (f32::from(v) / 255.0).powf(2.2));
+        for (id, g) in session.grids().iter() {
+            let pose = g.pose(now);
+            // The world's light where the grid's center of mass is.
+            let center = g
+                .grid
+                .mass()
+                .props()
+                .map_or(glam::DVec3::ZERO, |m| m.center);
+            let at = pose.to_world(center).floor().as_ivec3();
+            let (block_light, sky_light) = session
+                .light_at(world::coords::BlockPos::new(at.x, at.y, at.z))
+                .unwrap_or((0, 15));
+            self.grids.set_draw(
+                id,
+                GridDraw {
+                    position: pose.position,
+                    rotation: pose.rotation,
+                    block_light,
+                    sky_light,
+                    grass: tint(DEFAULT_GRASS_TINT),
+                    foliage: tint(DEFAULT_FOLIAGE_TINT),
+                },
+            );
+        }
+        if let Some(camera) = self.last_camera {
+            self.grids.prepare(device, queue, &self.terrain, &camera);
+        }
+    }
+
     /// Where the last [`Self::prepare`] spent its time.
     #[must_use]
     pub fn last_prepare_cost(&self) -> PrepareCost {
@@ -575,6 +641,7 @@ impl WorldView {
     /// The opaque terrain and boxes.
     pub fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.terrain.render(pass);
+        self.grids.render(pass);
         self.boxes.render(pass);
     }
 
