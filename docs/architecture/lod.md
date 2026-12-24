@@ -95,7 +95,12 @@ The voxel rings above are kept for a later step (LOD of the real, edited world).
 - **Zoom.** Holding Alt magnifies the view 4× (the mouse wheel sets 2–16× while held; eased over ≈ 0.15 s; mouse sensitivity divided by the zoom). A tile looks as near as one `zoom` times closer, so tiles that reach into the zoomed view's horizontal cone (half angle × 1.5 for turning) are replaced by their descendants `round(log2 zoom)` levels finer (`lod::refine_in_view`: the descendants cover exactly the parent's square, so nothing new overlaps). Finer tiles are asked for as soon as Alt is down.
 - **No holes on a swap.** `FarView` keeps a tile that is no longer needed (zoom, ring change) drawn until every needed tile over its square is shown, for at most 3 s; a tile no needed tile overlaps goes at once.
 - **Colors.** Linear-light, alpha-weighted averages (a cut-out leaves texture is the leaves' color, not darkened by its holes), with separate side colors for walls: a grass block's walls are its side texture, not its green top.
-- **Not yet:** sampling the block textures in the LOD shader (their mip chain is the multi-level form of each texture; the GPU would pick the level by distance). Per-sample colors are enough at 4+ blocks per sample, and this needs the texture array bound to the far pass and a check on a real GPU.
+- **Textures in the far pass (T1-44, setting "Textures in the far view", off until its look is checked).**
+  - The vertex color stays; its alpha byte, unused before, names a *material* (255: none). Vertices stay 16 bytes, so mesh memory is unchanged.
+  - A material is one block texture: `client::textures::lod_materials` stores, per texel, its linear-light color over the texture's mean (1 stored as 128, clamped at 2×), with mips down to 1 × 1, from the level of at most 16 × 16. Holes of cut-out textures store 1.
+  - The far fragment shader multiplies the face color by the material, one repeat per block, taking the face's axis from the screen derivatives and the mip from the distance. Tint and wall shading stay, because only the ratio is sampled; at distance the ratio is 1 and the picture is the flat-color one.
+  - The far renderer keeps its own small array texture (≤ 255 layers × 16² with mips, at most about 350 KiB).
+  - Limits: more than 255 far textures leaves the rest flat; a partly tinted face (grass sides) is scaled per channel, not per texel tint.
 
 ### Voxel LOD sections (T1-59, design; ADR-0023 accepted 2026-12-11)
 
