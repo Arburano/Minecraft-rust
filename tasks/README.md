@@ -175,6 +175,28 @@ The owner decided on 2026-11-23 to start stage 2 while the T1-15 laptop runs are
 
 Stage 1 work that continues in parallel: T1-25 (frame spikes, proposed high priority), T1-17 part 2, the T1-19 and T1-21 laptop checks, T1-22, the T1-16 follow-ups, and gameplay polish (block highlight, hold to dig, transparent pass, block models, biome tints).
 
+## Stage 3
+
+Mod API v1 and the in-game launcher menu ([roadmap](../docs/process/roadmap.md), PRD §9). Exit: a test data mod and a WASM mod are installed automatically; hook ≤ 1 µs with epoch; a hung mod does not stop the server.
+
+**Proposed backlog (T3-00): the owner approves it before any stage 3 code.**
+
+| Task | Name | Depends on | Owner | Status |
+| --- | --- | --- | --- | --- |
+| [T3-01](stage-3/T3-01-hook-cost.md) | Mod hook cost: ≤ 1 µs with epoch | T0-07, T0-13 | agent (cloud) + laptop | todo |
+| [T3-02](stage-3/T3-02-production-host.md) | Production mod host: manifest, permissions, budgets, cache | T3-01, T1-24 | agent (cloud) | todo |
+| [T3-03](stage-3/T3-03-host-in-server.md) | Mods in the server tick | T3-02, T2-06 | agent (cloud) | todo |
+| [T3-04](stage-3/T3-04-sdk-and-api.md) | Mod SDK for Rust and API 0.2 | T3-03 | agent (cloud) | todo |
+| [T3-05](stage-3/T3-05-engine-cli.md) | engine-cli: new, dev, test, bench, publish | T3-04 | agent (cloud) | todo |
+| [T3-06](stage-3/T3-06-client-mods.md) | Client-side mods and component replication | T3-03 | agent (cloud) | todo |
+| [T3-07](stage-3/T3-07-mod-sync.md) | Mod sync | T3-02, T2-08 | agent (cloud) + owner check | todo |
+| [T3-08](stage-3/T3-08-updater.md) | Updater: signed updates with rollback | T1-13 | agent (cloud) + owner | todo |
+| [T3-09](stage-3/T3-09-registry.md) | Mod registry | T3-05, T3-07, open question 28 | owner decides first | blocked |
+| [T3-10](stage-3/T3-10-microsoft-login.md) | Microsoft login and session tokens | T0-10 | agent (cloud) after T0-10 | blocked |
+| [T3-11](stage-3/T3-11-stage-3-exit.md) | Stage 3 exit measurement | T3-01 … T3-08 | agent + owner | todo |
+
+Order: T3-01 first; then T3-02 → T3-03 → T3-04 → T3-05; T3-06 after T3-03; T3-07 after T3-02; T3-08 any time. T4-10 and the WIT part of T4-04 wait for T3-04.
+
 ## Stage 4: engine capabilities for the planned builds (early backlog)
 
 Engine work behind [ADR-0018](../docs/adr/0018-engine-capabilities-per-build.md) and [ADR-0019](../docs/adr/0019-moving-block-structures.md) (both accepted by the owner 2026-11-27, with the defaults of open questions 19–22). Gameplay modules (`contraptions`, `rocketry`, `machines`, `dungeons`, `skills`, …) are mods on top of these and get their own tasks with the mod API (stage 3). The rest of stage 4 (blocks, items, crafting, mobs) is planned later.
