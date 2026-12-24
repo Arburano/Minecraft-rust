@@ -178,6 +178,37 @@ pub struct DimensionDef {
     /// Approach zones into other dimensions (T4-07; capability `space`).
     #[serde(default, rename = "transition")]
     pub transitions: Vec<Transition>,
+    /// Present: this is a template for private instances (T4-09; capability
+    /// `instances`), and no world of it runs on its own.
+    #[serde(default)]
+    pub instance: Option<InstanceDef>,
+}
+
+/// The `[instance]` table of a dimension definition (T4-09).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct InstanceDef {
+    /// Folder under the defining module's `data/` holding the saved columns
+    /// every instance starts from (a dimension's storage folder). Absent:
+    /// instances are generated only.
+    pub template: Option<String>,
+    /// Most live instances of this dimension on a server.
+    pub limit: u32,
+    /// Seconds an instance stays without players before it is removed.
+    pub idle_seconds: u32,
+    /// Where players arrive (absent: at their x and z, high above ground).
+    pub spawn: Option<[f64; 3]>,
+}
+
+impl Default for InstanceDef {
+    fn default() -> Self {
+        Self {
+            template: None,
+            limit: 4,
+            idle_seconds: 60,
+            spawn: None,
+        }
+    }
 }
 
 fn default_height() -> [i32; 2] {
@@ -252,6 +283,26 @@ impl DimensionDef {
         if self.generator.contains("..") || !self.generator.ends_with(".toml") {
             return bad("generator must be a .toml file inside the module".into());
         }
+        if let Some(i) = &self.instance {
+            if !self.transitions.is_empty() {
+                return bad("an instance template cannot have transitions".into());
+            }
+            if i.limit == 0 {
+                return bad("instance limit must be at least 1".into());
+            }
+            if i.spawn.is_some_and(|p| p.iter().any(|c| !c.is_finite())) {
+                return bad("instance spawn must be finite".into());
+            }
+            if i.template.as_deref().is_some_and(|t| {
+                t.is_empty()
+                    || t.contains("..")
+                    || t.starts_with('/')
+                    || t.starts_with('\\')
+                    || t.contains(':')
+            }) {
+                return bad("instance template must be a folder inside the module".into());
+            }
+        }
         Ok(())
     }
 
@@ -311,6 +362,12 @@ pub fn from_mods(mods: &ModSet) -> Result<BTreeMap<String, DimensionDef>, Dimens
                     t.to
                 )));
             };
+            if target.instance.is_some() {
+                return Err(DimensionError(format!(
+                    "dimension {id}: a transition cannot lead into the instance template {}",
+                    t.to
+                )));
+            }
             if target.transitions.iter().any(|z| z.contains(t.at)) {
                 return Err(DimensionError(format!(
                     "dimension {id}: the transition to {} arrives inside one of {}'s own transitions",
@@ -332,6 +389,20 @@ pub fn from_mods(mods: &ModSet) -> Result<BTreeMap<String, DimensionDef>, Dimens
                 provider.id,
                 d.slot(),
                 d.generator
+            )));
+        }
+    }
+    for (id, (d, owner)) in &out {
+        let Some(template) = d.instance.as_ref().and_then(|i| i.template.as_deref()) else {
+            continue;
+        };
+        let found = mods
+            .mods()
+            .iter()
+            .any(|m| &m.id == owner && m.data_dir().join(template).is_dir());
+        if !found {
+            return Err(DimensionError(format!(
+                "dimension {id}: {owner} has no folder data/{template}"
             )));
         }
     }
@@ -383,6 +454,15 @@ fluid_density = 1.0
             DimensionDef::from_toml("id = \"Mars\"\ngenerator = \"worldgen/m.toml\"\n").is_err()
         );
         assert!(DimensionDef::from_toml("id = \"m\"\ngenerator = \"../x.toml\"\n").is_err());
+        // Instance templates (T4-09).
+        assert!(bad("[instance]\nlimit = 0\n"));
+        assert!(bad("[instance]\ntemplate = \"../x\"\n"));
+        assert!(bad("[instance]\ntemplate = \"/x\"\n"));
+        assert!(bad(
+            "[instance]\n[[transition]]\nmin = [0.0, 0.0, 0.0]\nmax = [1.0, 1.0, 1.0]\nto = \"x\"\nat = [0.0, 0.0, 0.0]\n"
+        ));
+        let d = DimensionDef::from_toml(&format!("{base}[instance]\n")).expect("ok");
+        assert_eq!(d.instance, Some(InstanceDef::default()));
         // Defaults: Earth-like physics.
         let d = DimensionDef::from_toml(base).expect("ok");
         assert_eq!(d.physics, DimensionPhysics::default());

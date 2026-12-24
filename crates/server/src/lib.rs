@@ -19,6 +19,7 @@ pub mod entities;
 pub mod game;
 #[cfg(feature = "moving_grids")]
 pub mod grids;
+pub mod instances;
 pub mod lod;
 pub mod metrics;
 pub mod node;
@@ -111,6 +112,9 @@ pub struct ServerConfig {
     /// least recently requested saved sections are dropped and read back
     /// from `lod_voxels/` when asked for (ADR-0023 decision 6).
     pub voxel_lod_memory: usize,
+    /// Most live instances of all templates together (T4-09; each template
+    /// also has its own limit).
+    pub max_instances: usize,
 }
 
 impl ServerConfig {
@@ -143,6 +147,7 @@ impl ServerConfig {
             game_modes: game::GameModeRules::default(),
             voxel_lod_ahead: VOXEL_LOD_AHEAD_AUTO,
             voxel_lod_memory: voxel_lod::VoxelLodStorage::DEFAULT_MEMORY_LIMIT,
+            max_instances: 16,
         }
     }
 }
@@ -325,6 +330,8 @@ pub struct Server {
     control: crossbeam_channel::Sender<game::ToWorld>,
     /// The build's dimensions, sorted by id (their indices on the wire).
     dimensions: Vec<String>,
+    /// The instance API, when the build has templates (T4-09).
+    instances: Option<instances::InstanceControl>,
 }
 
 impl Server {
@@ -381,13 +388,37 @@ impl Server {
             .map_err(|e| ServerError::World(e.to_string()))?;
         // Dimension indices: the build's dimensions sorted by id (T4-02).
         let dim_index = |id: &str| dimensions.keys().position(|k| k == id).unwrap_or(0) as u8;
-        if dimensions.len() > 1 && !mods.capabilities().contains(world::Capability::Dimensions) {
+        // Instance templates (T4-09) are not worlds of their own.
+        let (templates, permanent): (Vec<_>, Vec<_>) =
+            dimensions.values().partition(|d| d.instance.is_some());
+        if permanent.len() > 1 && !mods.capabilities().contains(world::Capability::Dimensions) {
             return Err(data(&format!(
                 "build {} defines {} dimensions ({}); a mod must require the `dimensions` capability",
                 mods.build(),
-                dimensions.len(),
-                dimensions.keys().cloned().collect::<Vec<_>>().join(", ")
+                permanent.len(),
+                permanent
+                    .iter()
+                    .map(|d| d.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
+        }
+        if !templates.is_empty() && !mods.capabilities().contains(world::Capability::Instances) {
+            return Err(data(&format!(
+                "build {}: dimensions {} are instance templates; a mod must require the `instances` capability",
+                mods.build(),
+                templates
+                    .iter()
+                    .map(|d| d.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        if templates
+            .iter()
+            .any(|d| d.id == world::dimension::OVERWORLD)
+        {
+            return Err(data(&"the overworld cannot be an instance template"));
         }
         // Gravity sources and approach zones are the `space` capability (T4-07).
         let spatial: Vec<&str> = dimensions
@@ -441,7 +472,7 @@ impl Server {
         let mut others = Vec::new();
         for (id, def) in dimensions
             .iter()
-            .filter(|(id, _)| id.as_str() != world::dimension::OVERWORLD)
+            .filter(|(id, d)| id.as_str() != world::dimension::OVERWORLD && d.instance.is_none())
         {
             let src = mods
                 .read_slot(&def.slot(), &def.generator)
@@ -484,6 +515,95 @@ impl Server {
                 .map_err(ServerError::World)?,
             );
         }
+        let (world_tx, world_rx) = crossbeam_channel::unbounded();
+        let control = world_tx.clone();
+        // Instance templates (T4-09): each builds a world over a copy of its
+        // template's columns, with one thread of each kind and no LOD.
+        let instance_dir = config.world_dir.join(instances::INSTANCES_DIR);
+        if instance_dir.exists() {
+            // Left by a crash: instances do not outlive their server.
+            std::fs::remove_dir_all(&instance_dir)
+                .map_err(|e| ServerError::World(e.to_string()))?;
+        }
+        let mut host = instances::InstanceHost {
+            templates: Default::default(),
+            max: config.max_instances,
+            dir: instance_dir,
+        };
+        for (id, def) in &dimensions {
+            let Some(instance) = def.instance.clone() else {
+                continue;
+            };
+            let src = mods
+                .read_slot(&def.slot(), &def.generator)
+                .map_err(|e| data(&e))?;
+            let dim_gen = WorldgenConfig::from_toml(&src, &registry)
+                .map_err(|e| data(&format!("dimension {id}: {e}")))?;
+            let template = match &instance.template {
+                Some(folder) => Some(
+                    mods.provider(&format!("dimensions/{id}.toml"))
+                        .ok_or_else(|| data(&format!("dimension {id}: no module defines it")))?
+                        .data_dir()
+                        .join(folder),
+                ),
+                None => None,
+            };
+            let dim_bounds = def.bounds();
+            let dim_seed = id.bytes().fold(seed ^ 0x9e37_79b9_7f4a_7c15, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            let context = Arc::new(GenContext::new(dim_seed, dim_gen, dim_bounds));
+            let dim_physics = PhysicsConfig::from_toml(&physics_src)
+                .map_err(|e| data(&e))?
+                .with_gravity_scale(def.physics.player_gravity_scale);
+            let dimension = (dim_index(id), id.clone());
+            let registry = Arc::clone(&registry);
+            let dir = config.world_dir.clone();
+            let entity_limits = entity_limits.clone();
+            let (view_distance, sim_distance) = (config.view_distance.max(2), config.sim_distance);
+            let modes = config.game_modes;
+            let factory: instances::InstanceFactory = Box::new(move |folder| {
+                if let Some(template) = &template {
+                    instances::copy_template(template, folder)
+                        .map_err(|e| format!("copying the template: {e}"))?;
+                } else {
+                    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+                }
+                let store =
+                    WorldStore::open(folder, &registry, dim_bounds).map_err(|e| e.to_string())?;
+                let storage = Storage::start(store, Arc::clone(&registry), dimension.0)
+                    .map_err(|e| e.to_string())?;
+                let mut world = World::new(
+                    WorldSetup {
+                        registry: Arc::clone(&registry),
+                        context: Arc::clone(&context),
+                        physics: dim_physics.clone(),
+                        dir: dir.clone(),
+                        view_distance,
+                        sim_distance,
+                        threads: 1,
+                        region_threads: 1,
+                        entity_limits: entity_limits.clone(),
+                        subsystems: capabilities::Subsystems::default(),
+                        dimension: dimension.clone(),
+                    },
+                    storage,
+                )?;
+                world.set_game_modes(modes);
+                Ok(world)
+            });
+            host.templates.insert(
+                id.clone(),
+                instances::InstanceTemplate {
+                    limit: instance.limit as usize,
+                    idle_ticks: u64::from(instance.idle_seconds) * u64::from(game::TICK_RATE),
+                    spawn: instance.spawn,
+                    factory,
+                },
+            );
+        }
+        let instance_control =
+            (!host.templates.is_empty()).then(|| instances::InstanceControl::new(control.clone()));
         // Moving grids (ADR-0019, T4-03): every dimension runs them with its
         // own physics when the build requires the capability.
         #[cfg(feature = "moving_grids")]
@@ -566,8 +686,6 @@ impl Server {
             w.set_lod(Arc::clone(&lod_service));
             w.set_game_modes(config.game_modes);
         }
-        let (world_tx, world_rx) = crossbeam_channel::unbounded();
-        let control = world_tx.clone();
         let dimension_ids: Vec<String> = dimensions.keys().cloned().collect();
         let ctx = Arc::new(ConnContext {
             world: world_tx,
@@ -595,13 +713,14 @@ impl Server {
         let world = std::thread::Builder::new()
             .name("world".into())
             .spawn(move || {
-                if others.is_empty() {
+                if others.is_empty() && host.templates.is_empty() {
                     world.run(world_rx, world_stop);
                 } else {
                     let mut worlds = vec![world];
                     worlds.extend(others);
                     node::Node::new(worlds, dir, commands)
                         .with_transitions(&dimensions)
+                        .with_instances(host)
                         .run(world_rx, world_stop);
                 }
             })
@@ -618,7 +737,14 @@ impl Server {
             zones: zone_control,
             control,
             dimensions: dimension_ids,
+            instances: instance_control,
         })
+    }
+
+    /// The instance API (T4-09), when the build has instance templates.
+    #[must_use]
+    pub fn instances(&self) -> Option<&instances::InstanceControl> {
+        self.instances.as_ref()
     }
 
     /// The build's dimensions, sorted by id: a dimension's position here is

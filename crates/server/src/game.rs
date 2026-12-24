@@ -189,6 +189,9 @@ pub enum ToWorld {
         /// Where to arrive; `None`: the same x and z, high above the ground.
         pos: Option<[f64; 3]>,
     },
+    /// An instance request (T4-09); handled by the node, answered on its
+    /// reply channel.
+    Instance(crate::instances::InstanceCommand),
     /// The player's client asked for this streamed radius in columns
     /// (`ClientEvent::ViewDistance`, T1-30).
     ViewDistance {
@@ -405,6 +408,15 @@ const LOD_CHANGED_TICKS: u64 = TICK_RATE as u64;
 /// A player's saved state in dimension `dim` (T4-02).
 fn saved_in(p: &Player, dim: &str, registry: &Registry) -> players::SavedPlayer {
     let mut s = p.saved(registry);
+    // In an instance the player is saved where it will return to: the
+    // instance does not outlive the server.
+    let dim = match &p.return_to {
+        Some((from, pos)) => {
+            s.pos = *pos;
+            from.as_str()
+        }
+        None => dim,
+    };
     if dim != world::dimension::OVERWORLD {
         s.dimension = Some(dim.to_owned());
     }
@@ -811,6 +823,13 @@ impl World {
         self.owner.contains_key(id)
     }
 
+    /// Where a player in an instance returns to (T4-09).
+    pub(crate) fn return_point(&self, id: &str) -> Option<(String, [f64; 3])> {
+        let rid = self.owner.get(id)?;
+        let r = self.regions.iter().find(|r| r.id == *rid)?;
+        r.player(id)?.return_to.clone()
+    }
+
     /// Takes a player out for a travel: its queued intents are applied
     /// first (as when leaving). `None` if it is not here or not spawned.
     pub(crate) fn take_player(&mut self, id: &str) -> Option<Player> {
@@ -901,6 +920,7 @@ impl World {
                     inventory: Inventory::new(),
                     inv_ack: 0,
                     inv_dirty: false,
+                    return_to: None,
                 };
                 if let Some(s) = players::load(&self.dir, &id) {
                     p.mode = s
@@ -1015,7 +1035,7 @@ impl World {
                 }
             }
             // Routed by the node; a world on its own ignores them.
-            ToWorld::Travel { .. } | ToWorld::Chat { .. } => {}
+            ToWorld::Travel { .. } | ToWorld::Chat { .. } | ToWorld::Instance(_) => {}
             ToWorld::Leave { id } => {
                 let Some(rid) = self.owner.remove(&id) else {
                     return;
@@ -1946,6 +1966,7 @@ impl World {
             inventory: Inventory::new(),
             inv_ack: 0,
             inv_dirty: false,
+            return_to: None,
         };
         self.next_net_id += 1;
         let anchor = self.anchor_region;

@@ -78,6 +78,9 @@ pub struct Player {
     pub(crate) inv_ack: u32,
     /// The inventory (or its ack) changed since it was last sent.
     pub(crate) inv_dirty: bool,
+    /// Inside an instance (T4-09): the dimension and position it came from,
+    /// which is what is saved and where it returns.
+    pub(crate) return_to: Option<(String, [f64; 3])>,
 }
 
 /// The intent as the server applies it: no flight toggle in a mode without

@@ -46,6 +46,7 @@ fn mods_root(tag: &str) -> PathBuf {
         ("grids_test", "\"moving_grids\""),
         ("dims_test", "\"dimensions\""),
         ("inst_test", "\"instances\""),
+        ("prog_test", "\"progression\""),
     ] {
         let dir = root.join(id);
         std::fs::create_dir_all(dir.join("data")).expect("mkdir");
@@ -266,19 +267,19 @@ fn a_required_capability_starts_its_subsystem() {
 #[test]
 fn an_unimplemented_capability_is_a_clear_error() {
     let root = mods_root("missing");
-    // `instances` has no subsystem in this engine version (T4-09).
+    // `progression` has no subsystem in this engine version (T4-10).
     let Err(e) = Server::start(config(
-        build(&root, "space_test", &["inst_test"]),
+        build(&root, "space_test", &["prog_test"]),
         temp("missing-world"),
         SubsystemRegistry::builtin(),
     )) else {
-        panic!("instances has no subsystem in this engine version");
+        panic!("progression has no subsystem in this engine version");
     };
     let e = e.to_string();
     assert!(
         e.contains("build space_test")
-            && e.contains("capability instances")
-            && e.contains("mod inst_test")
+            && e.contains("capability progression")
+            && e.contains("mod prog_test")
             && e.contains("does not implement"),
         "{e}"
     );

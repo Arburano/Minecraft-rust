@@ -27,6 +27,7 @@ Reading order for a new developer or agent:
 | Server regions | [architecture/server-regions.md](architecture/server-regions.md) | `sim`, `server` |
 | Moving structures (grids, planned) | [architecture/moving-structures.md](architecture/moving-structures.md) | `sim`, `server`, `render` |
 | Dimensions and space (planned) | [architecture/dimensions.md](architecture/dimensions.md) | `server`, `worldgen`, `protocol` |
+| Instances (private temporary dimensions) | [architecture/instances.md](architecture/instances.md) | `server`, `world` |
 | Sharding | [architecture/sharding.md](architecture/sharding.md) | `server` (+ future `gateway`) |
 | In-game launcher menu and updater | [architecture/client-menu-and-updater.md](architecture/client-menu-and-updater.md) | `client`, `updater`, `launcher` |
 | Login and assets | [architecture/auth-and-assets.md](architecture/auth-and-assets.md) | `auth`, `assets` |

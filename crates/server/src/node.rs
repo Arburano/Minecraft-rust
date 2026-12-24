@@ -15,9 +15,13 @@
 //! center at the zone's `at`, keeping velocity and orientation. A grid gets
 //! a new id in the target world ([`Node::grid_travels`] records both).
 //!
-//! A build with one dimension runs the world directly, without the node.
+//! Instances (T4-09, capability `instances`, [`crate::instances`]) are
+//! worlds the node creates and drops while it runs.
+//!
+//! A build with one dimension and no instance template runs the world
+//! directly, without the node.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,17 +32,39 @@ use crossbeam_channel::Receiver;
 use world::dimension::{DimensionDef, Transition};
 
 use crate::game::{TICK_RATE, ToConn, ToWorld, World};
+use crate::instances::{INSTANCE_COMMAND, InstanceCommand, InstanceHost, InstanceInfo};
 use crate::players;
 
 /// The command offline servers accept in chat to travel (development and
 /// tests; gameplay travel comes from mods, e.g. portals).
 pub const TRAVEL_COMMAND: &str = "/dimension";
 
+/// The world a player is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// A permanent dimension: index into `worlds`.
+    Fixed(usize),
+    /// An instance by id.
+    Instance(u64),
+}
+
+/// A live instance.
+struct Instance {
+    template: String,
+    party: Vec<String>,
+    world: World,
+    dir: PathBuf,
+    idle: u64,
+}
+
 /// Worlds by dimension, and where each player is.
 pub struct Node {
     worlds: Vec<World>,
-    /// Player id → index into `worlds`.
-    at: HashMap<String, usize>,
+    /// Player id → the world it is in.
+    at: HashMap<String, Place>,
+    host: InstanceHost,
+    instances: BTreeMap<u64, Instance>,
+    next_instance: u64,
     /// Where player files live (the world folder).
     dir: PathBuf,
     /// Whether players may travel with [`TRAVEL_COMMAND`].
@@ -65,6 +91,9 @@ impl Node {
         Self {
             worlds,
             at: HashMap::new(),
+            host: InstanceHost::default(),
+            instances: BTreeMap::new(),
+            next_instance: 1,
             dir,
             commands,
             travels: 0,
@@ -93,6 +122,13 @@ impl Node {
         self
     }
 
+    /// Lets the node make instances from `host`'s templates (T4-09).
+    #[must_use]
+    pub fn with_instances(mut self, host: InstanceHost) -> Self {
+        self.host = host;
+        self
+    }
+
     /// Grids moved through approach zones so far.
     #[must_use]
     pub fn grid_travels(&self) -> &[GridTravel] {
@@ -116,7 +152,7 @@ impl Node {
     ) {
         if let Some(i) = self.index_of(dimension) {
             self.worlds[i].insert_player_for_test(id, pos, out);
-            self.at.insert(id.to_owned(), i);
+            self.at.insert(id.to_owned(), Place::Fixed(i));
         }
     }
 
@@ -129,10 +165,27 @@ impl Node {
             .collect()
     }
 
-    /// The dimension a player is in.
+    /// The dimension a player is in (an instance: its template's id).
     #[must_use]
     pub fn player_dimension(&self, id: &str) -> Option<&str> {
-        self.at.get(id).map(|&i| self.worlds[i].dimension())
+        self.at
+            .get(id)
+            .and_then(|&p| self.world(p))
+            .map(World::dimension)
+    }
+
+    fn world(&self, place: Place) -> Option<&World> {
+        match place {
+            Place::Fixed(i) => self.worlds.get(i),
+            Place::Instance(n) => self.instances.get(&n).map(|x| &x.world),
+        }
+    }
+
+    fn world_mut(&mut self, place: Place) -> Option<&mut World> {
+        match place {
+            Place::Fixed(i) => self.worlds.get_mut(i),
+            Place::Instance(n) => self.instances.get_mut(&n).map(|x| &mut x.world),
+        }
     }
 
     /// Travels done so far.
@@ -170,6 +223,10 @@ impl Node {
         for w in &mut self.worlds {
             w.stop();
         }
+        for (_, mut x) in std::mem::take(&mut self.instances) {
+            x.world.stop();
+            drop_folder(x);
+        }
     }
 
     /// One tick of every dimension. Returns `false` once no connection can
@@ -186,6 +243,10 @@ impl Node {
         for w in &mut self.worlds {
             w.step(start);
         }
+        for x in self.instances.values_mut() {
+            x.world.step(start);
+        }
+        self.expire_instances();
         self.cross_transitions();
         true
     }
@@ -196,7 +257,8 @@ impl Node {
             return;
         }
         let mut players = Vec::new();
-        for (id, &i) in &self.at {
+        for (id, &place) in &self.at {
+            let Place::Fixed(i) = place else { continue };
             let Some(pos) = self.worlds[i].player_pos(id) else {
                 continue;
             };
@@ -249,23 +311,25 @@ impl Node {
     fn route(&mut self, msg: ToWorld) {
         match msg {
             ToWorld::Join { id, name, out } => {
-                // A returning player joins the dimension it left in.
-                let saved = players::load(&self.dir, &id).and_then(|s| s.dimension);
-                let i = saved.and_then(|d| self.index_of(&d)).unwrap_or(0);
-                if self.at.contains_key(&id) {
-                    // The world kicks a second session of the same player.
-                    let i = self.at[&id];
-                    self.worlds[i].handle(ToWorld::Join { id, name, out });
-                    return;
+                // The world kicks a second session of the same player.
+                let place = self.at.get(&id).copied().unwrap_or_else(|| {
+                    // A returning player joins the dimension it left in.
+                    let saved = players::load(&self.dir, &id).and_then(|s| s.dimension);
+                    Place::Fixed(saved.and_then(|d| self.index_of(&d)).unwrap_or(0))
+                });
+                self.at.insert(id.clone(), place);
+                if let Some(w) = self.world_mut(place) {
+                    w.handle(ToWorld::Join { id, name, out });
                 }
-                self.at.insert(id.clone(), i);
-                self.worlds[i].handle(ToWorld::Join { id, name, out });
             }
             ToWorld::Leave { id } => {
-                if let Some(i) = self.at.remove(&id) {
-                    self.worlds[i].handle(ToWorld::Leave { id });
+                if let Some(place) = self.at.remove(&id)
+                    && let Some(w) = self.world_mut(place)
+                {
+                    w.handle(ToWorld::Leave { id });
                 }
             }
+            ToWorld::Instance(command) => self.instance_command(command),
             ToWorld::Travel { id, dimension, pos } => {
                 if let Err(e) = self.travel(&id, &dimension, pos) {
                     self.tell(&id, &e);
@@ -273,7 +337,19 @@ impl Node {
             }
             ToWorld::Chat { id, text } => {
                 let mut words = text.split_whitespace();
-                if self.commands && words.next() == Some(TRAVEL_COMMAND) {
+                let command = words.next();
+                if self.commands && command == Some(INSTANCE_COMMAND) {
+                    let result = match words.next() {
+                        Some("leave") => self.leave_instance(&id),
+                        Some(template) => self
+                            .create_instance(template, vec![id.clone()])
+                            .and_then(|n| self.enter_instance(&id, n)),
+                        None => Err(format!("{INSTANCE_COMMAND} <template>|leave")),
+                    };
+                    if let Err(e) = result {
+                        self.tell(&id, &e);
+                    }
+                } else if self.commands && command == Some(TRAVEL_COMMAND) {
                     match words.next() {
                         Some(d) => {
                             if let Err(e) = self.travel(&id, d, None) {
@@ -296,8 +372,10 @@ impl Node {
                     | ToWorld::SetGameMode { id, .. } => id.clone(),
                     _ => return,
                 };
-                if let Some(&i) = self.at.get(&id) {
-                    self.worlds[i].handle(msg);
+                if let Some(&place) = self.at.get(&id)
+                    && let Some(w) = self.world_mut(place)
+                {
+                    w.handle(msg);
                 }
             }
         }
@@ -309,8 +387,8 @@ impl Node {
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        if let Some(&i) = self.at.get(id) {
-            self.worlds[i].send_to(
+        if let Some(w) = self.at.get(id).and_then(|&p| self.world(p)) {
+            w.send_to(
                 id,
                 ToConn::Event(protocol::ServerEvent::Chat {
                     from: String::new(),
@@ -320,7 +398,9 @@ impl Node {
         }
     }
 
-    /// Moves a player to `dimension`. The player must be spawned.
+    /// Moves a player to the permanent dimension `dimension`, from any
+    /// world (leaving an instance this way forgets the way back). The player
+    /// must be spawned.
     pub fn travel(
         &mut self,
         id: &str,
@@ -336,15 +416,237 @@ impl Node {
         let Some(&from) = self.at.get(id) else {
             return Err("not playing".into());
         };
-        if from == to {
+        if from == Place::Fixed(to) {
             return Err(format!("already in {dimension}"));
         }
-        let Some(p) = self.worlds[from].take_player(id) else {
+        self.move_player(id, from, Place::Fixed(to), pos, None)
+    }
+
+    /// Takes a player out of `from` into `to`; `return_to` is what an
+    /// instance remembers.
+    fn move_player(
+        &mut self,
+        id: &str,
+        from: Place,
+        to: Place,
+        pos: Option<[f64; 3]>,
+        return_to: Option<(String, [f64; 3])>,
+    ) -> Result<(), String> {
+        if self.world(to).is_none() {
+            return Err("that world is gone".into());
+        }
+        let Some(mut p) = self.world_mut(from).and_then(|w| w.take_player(id)) else {
             return Err("not spawned yet".into());
         };
-        self.worlds[to].insert_traveler(p, pos);
+        p.return_to = return_to;
+        if let Some(w) = self.world_mut(to) {
+            w.insert_traveler(p, pos);
+        }
         self.at.insert(id.to_owned(), to);
         self.travels += 1;
         Ok(())
+    }
+
+    /// Makes an instance of `template` for `party` (empty: anyone).
+    pub fn create_instance(&mut self, template: &str, party: Vec<String>) -> Result<u64, String> {
+        let Some(t) = self.host.templates.get(template) else {
+            let known: Vec<&str> = self.host.templates.keys().map(String::as_str).collect();
+            return Err(format!(
+                "no instance template {template:?} ({})",
+                known.join(", ")
+            ));
+        };
+        if self.instances.len() >= self.host.max {
+            return Err(format!(
+                "the server runs its limit of {} instances",
+                self.host.max
+            ));
+        }
+        let live = self
+            .instances
+            .values()
+            .filter(|x| x.template == template)
+            .count();
+        if live >= t.limit {
+            return Err(format!(
+                "{template} is at its limit of {} instances",
+                t.limit
+            ));
+        }
+        let n = self.next_instance;
+        let dir = self.host.dir.join(n.to_string());
+        let world = match (t.factory)(&dir) {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(format!("instance of {template}: {e}"));
+            }
+        };
+        self.next_instance += 1;
+        self.instances.insert(
+            n,
+            Instance {
+                template: template.to_owned(),
+                party,
+                world,
+                dir,
+                idle: 0,
+            },
+        );
+        Ok(n)
+    }
+
+    /// Moves a spawned player into instance `n`, remembering where it was.
+    pub fn enter_instance(&mut self, id: &str, n: u64) -> Result<(), String> {
+        let Some(x) = self.instances.get(&n) else {
+            return Err(format!("no instance {n}"));
+        };
+        if !x.party.is_empty() && !x.party.iter().any(|p| p == id) {
+            return Err("not in that instance's party".into());
+        }
+        let spawn = self.host.templates.get(&x.template).and_then(|t| t.spawn);
+        let from = match self.at.get(id) {
+            // The client tells worlds apart by dimension, and two instances
+            // of one template share it.
+            Some(Place::Instance(_)) => return Err("leave this instance first".into()),
+            Some(&place) => place,
+            None => return Err("not playing".into()),
+        };
+        let back = self
+            .world(from)
+            .and_then(|w| Some((w.dimension().to_owned(), w.player_pos(id)?.to_array())));
+        self.move_player(id, from, Place::Instance(n), spawn, back)
+    }
+
+    /// Returns a player from its instance.
+    pub fn leave_instance(&mut self, id: &str) -> Result<(), String> {
+        let Some(&place @ Place::Instance(n)) = self.at.get(id) else {
+            return Err("not in an instance".into());
+        };
+        let back = self
+            .instances
+            .get(&n)
+            .and_then(|x| x.world.return_point(id));
+        let Some((dimension, pos)) = back else {
+            return Err("not spawned yet".into());
+        };
+        let to = Place::Fixed(self.index_of(&dimension).unwrap_or(0));
+        self.move_player(id, place, to, Some(pos), None)
+    }
+
+    /// Returns everyone in instance `n`, stops its world and deletes its
+    /// folder. A player that cannot leave yet (not spawned) is disconnected
+    /// with the world, saved at its way back.
+    pub fn remove_instance(&mut self, n: u64) -> Result<(), String> {
+        if !self.instances.contains_key(&n) {
+            return Err(format!("no instance {n}"));
+        }
+        for id in self.players_in(n) {
+            let _ = self.leave_instance(&id);
+        }
+        for id in self.players_in(n) {
+            self.at.remove(&id);
+        }
+        if let Some(mut x) = self.instances.remove(&n) {
+            x.world.stop();
+            drop_folder(x);
+        }
+        Ok(())
+    }
+
+    fn players_in(&self, n: u64) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .at
+            .iter()
+            .filter(|&(_, &p)| p == Place::Instance(n))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// The live instances, oldest first.
+    #[must_use]
+    pub fn instances(&self) -> Vec<InstanceInfo> {
+        self.instances
+            .iter()
+            .map(|(&id, x)| InstanceInfo {
+                id,
+                template: x.template.clone(),
+                players: self.players_in(id),
+            })
+            .collect()
+    }
+
+    /// Removes instances nobody has been in for their idle time.
+    fn expire_instances(&mut self) {
+        if self.instances.is_empty() {
+            return;
+        }
+        let occupied: std::collections::HashSet<u64> = self
+            .at
+            .values()
+            .filter_map(|p| match p {
+                Place::Instance(n) => Some(*n),
+                Place::Fixed(_) => None,
+            })
+            .collect();
+        let mut expired = Vec::new();
+        for (&n, x) in &mut self.instances {
+            if occupied.contains(&n) {
+                x.idle = 0;
+                continue;
+            }
+            x.idle += 1;
+            let limit = self
+                .host
+                .templates
+                .get(&x.template)
+                .map_or(0, |t| t.idle_ticks);
+            if x.idle > limit {
+                expired.push(n);
+            }
+        }
+        for n in expired {
+            let _ = self.remove_instance(n);
+        }
+    }
+
+    fn instance_command(&mut self, command: InstanceCommand) {
+        // A caller that stopped waiting is not an error.
+        match command {
+            InstanceCommand::Create {
+                template,
+                party,
+                reply,
+            } => {
+                let _ = reply.send(self.create_instance(&template, party));
+            }
+            InstanceCommand::Enter {
+                player,
+                instance,
+                reply,
+            } => {
+                let _ = reply.send(self.enter_instance(&player, instance));
+            }
+            InstanceCommand::Leave { player, reply } => {
+                let _ = reply.send(self.leave_instance(&player));
+            }
+            InstanceCommand::Remove { instance, reply } => {
+                let _ = reply.send(self.remove_instance(instance));
+            }
+            InstanceCommand::List { reply } => {
+                let _ = reply.send(self.instances());
+            }
+        }
+    }
+}
+
+/// Drops a stopped instance's world (closing its store) and its folder.
+fn drop_folder(x: Instance) {
+    let Instance { world, dir, .. } = x;
+    drop(world);
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        eprintln!("server: removing {}: {e}", dir.display());
     }
 }

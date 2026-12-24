@@ -211,7 +211,7 @@ Engine work behind [ADR-0018](../docs/adr/0018-engine-capabilities-per-build.md)
 | [T4-06](stage-4/T4-06-grid-rendering.md) | Grid rendering | T4-03, T1-22 | agent (cloud) + laptop | todo |
 | [T4-07](stage-4/T4-07-space.md) | Space and planets | T4-02, T4-03 | agent (cloud) | needs-owner (cloud part done; owner check left) |
 | [T4-08](stage-4/T4-08-zones.md) | Zones | T4-01 | agent (cloud) | done |
-| [T4-09](stage-4/T4-09-instances.md) | Instances | T4-02, T4-08 | agent (cloud) | todo |
+| [T4-09](stage-4/T4-09-instances.md) | Instances | T4-02, T4-08 | agent (cloud) | done |
 | [T4-10](stage-4/T4-10-progression.md) | Progression | T4-01, stage 3 mod API | agent (cloud) | todo |
 
 Order: T4-01 first (can start now); then T4-02; then T4-03 and T4-08 in parallel; then T4-04, T4-05, T4-06, T4-07, T4-09; T4-10 with the stage 3 mod API.

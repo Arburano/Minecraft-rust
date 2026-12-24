@@ -1,6 +1,6 @@
 # T4-09. Instances
 
-- **Status:** todo
+- **Status:** done ([report](../../task-reports/t4-09-instances.md))
 - **Depends on:** T4-02, T4-08
 - **Owner:** agent (cloud)
 
@@ -14,4 +14,4 @@ The `instances` capability: private temporary dimensions per party, created from
 
 ## Acceptance criteria
 
-- [ ] An instance is created, played and removed without leaks (memory measured).
+- [x] An instance is created, played and removed without leaks (memory measured).

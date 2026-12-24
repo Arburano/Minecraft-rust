@@ -1,6 +1,6 @@
 # Dimensions and space
 
-Capabilities: `dimensions`, `space` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md), accepted 2026-11-27). Status: implemented (T4-02): dimension definitions in module data, several dimensions on one server, player travel, the dimension id in the protocol (version 6). Entities other than players do not travel yet (that needs the mod API, stage 3).
+Capabilities: `dimensions`, `space` ([ADR-0018](../adr/0018-engine-capabilities-per-build.md), accepted 2026-11-27). Status: implemented (T4-02): dimension definitions in module data, several dimensions on one server, player travel, the dimension id in the protocol (version 6). Private temporary dimensions made from a template: [instances.md](instances.md). Entities other than players do not travel yet (that needs the mod API, stage 3).
 
 ## Dimensions
 

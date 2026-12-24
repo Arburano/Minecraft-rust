@@ -61,7 +61,7 @@ pub type SubsystemFactory =
     Arc<dyn Fn(&SubsystemContext<'_>) -> Result<Box<dyn Subsystem>, String> + Send + Sync>;
 
 /// The subsystem of a structural capability (`dimensions`, `space`,
-/// `moving_grids`):
+/// `instances`, `moving_grids`):
 /// the node and the regions do the work; nothing ticks here.
 struct DimensionsMarker;
 
@@ -93,6 +93,11 @@ impl SubsystemRegistry {
         // zones in the node; structural too.
         r.register(
             Capability::Space,
+            Arc::new(|_| Ok(Box::new(DimensionsMarker) as Box<dyn Subsystem>)),
+        );
+        // Instances (T4-09) are worlds the node creates and drops.
+        r.register(
+            Capability::Instances,
             Arc::new(|_| Ok(Box::new(DimensionsMarker) as Box<dyn Subsystem>)),
         );
         // Moving grids (T4-03) run inside the regions' ticks and the node
