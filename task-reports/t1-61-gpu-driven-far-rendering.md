@@ -12,6 +12,12 @@ Second session (2026-12-23):
 - `far_preview` with `SELECT=1` draws the selection; no holes or visible level borders at two cameras (seed 2026, far view 256). Not checked while moving.
 - `render` far tests: 5 pass.
 
+Third session (2026-12-24):
+
+- `Selection::wanted` and the client's selection mode (`FarView::set_selection`, `Session::set_far_selection`; `view` passes the selection to `set_selected`). Off: nothing calls `set_far_selection` yet.
+- Tests (cloud VM): `lod` 38 pass, `client` lib 61 pass; clippy `-D warnings` on `lod`, `client`, `render` clean. A new client test checks no holes or overlaps at sampled points while tiles arrive and the player moves. No new timings; no in-game look.
+- Known: while one child of a tile is missing, the whole tile is drawn coarse again, although finer tiles under its other children stay loaded.
+
 ## What went wrong
 
 `far_preview` passed a normal projection to a pass that needs reversed depth, so the farthest surface won and tile skirts showed as dark walls on flat water (in the ring picture too). Fixed; the game was not affected.

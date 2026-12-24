@@ -158,7 +158,8 @@ The goal is a CPU cost of the far view that does not grow with the number of far
 - **Default "detail".** `node_px` ≈ 512 at 1080p and 70° reproduces today's rings at 12 chunks of full data (`128 · focal_px / D0`, `D0` = 192 blocks), that is, a sample spacing of about 16 px.
 - **No holes, one owner.** A split happens only when every child within the far view is resident; otherwise the parent is drawn and the missing children are requested.
 - **Requests do not depend on the view direction** (turning the camera asks for nothing); only the drawn set is frustum-culled.
-- **Reference and fallback:** `lod::traversal::select` (CPU). The GPU walk must choose the same set. `LodRenderer::set_selected` draws only a selection (the game does not call it yet).
+- **Reference and fallback:** `lod::traversal::select` (CPU). The GPU walk must choose the same set. `LodRenderer::set_selected` draws only a selection.
+- **Client (selection mode).** `Session::set_far_selection` switches `client::far::FarView` from the rings to this rule: it holds `Selection::wanted` (drawn tiles, their ancestors, missing ones, and finer tiles under a parent that waits for a sibling), asks for missing ones nearest first, drops the rest, and hands `draw` to the renderer. The walk runs again only when the player's cell or the resident set changes, from the middle of the cell at height 64. The zoom cone is not used: `focal_px` follows the field of view. No setting turns the mode on yet, so the game still uses the rings.
 
 ### Consequences
 
