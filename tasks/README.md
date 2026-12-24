@@ -114,6 +114,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-55](stage-1/T1-55-gamma-setting.md) | Gamma setting | — | agent (cloud) | done |
 | [T1-54](stage-1/T1-54-dynamic-light-settings.md) | Dynamic light settings page (design and switches) | T1-53 | agent (cloud) | done |
 | [T1-56](stage-1/T1-56-visual-only-switches.md) | A switch for every look-only feature | T1-53 | agent (cloud) | done |
+| [T1-45](stage-1/T1-45-rgb-block-light.md) | RGB block light: proposal (ADR-0025) | T1-36 | agent (cloud) + owner | needs-owner (decision) |
 | [T1-63](stage-1/T1-63-ssao.md) | Screen-space ambient occlusion, a visual-only setting | — | agent (cloud autopilot) | needs-owner (laptop: look, GPU ms per mode) |
 | [T1-64](stage-1/T1-64-developer-launcher.md) | Developer launcher window: check for updates, pull and build, play (ADR-0022 Proposed) | — | agent (cloud) | done |
 | [T1-65](stage-1/T1-65-launcher-tests-logs-reports.md) | Launcher: run tests, log every action, push reports and logs to the `test-reports` branch | T1-64 | agent (cloud) | needs-owner (check: first real report push) |
