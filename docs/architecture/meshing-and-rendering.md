@@ -119,3 +119,7 @@ Accepted (2026-11-27), not implemented yet: a programmable render graph that sha
 - 60 FPS on an iGPU / GTX 1050 at 12 chunks; GPU frame ≤ 8 ms for geometry (T0-06).
 - Command recording CPU ≤ 1 ms per frame.
 - The main unmeasured risk: vertex throughput on an iGPU (≈ 0.5 million quads = 3 million vertices per frame, estimate).
+
+## Gamma (T1-55)
+
+The "Gamma" setting (50–150 %) is a last pass over the finished image, built-in and shader-pack output alike, before the UI (`render::gamma`). At 100 % the pass and its off-screen image are not used.
