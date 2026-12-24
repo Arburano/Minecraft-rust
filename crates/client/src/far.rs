@@ -776,7 +776,9 @@ mod tests {
             }
             frames += 1;
             assert!(frames < 1000, "settles");
-            if asked.is_empty() && far.received.is_empty() && far.pending.is_empty() {
+            // The tiles meshed in this frame are walked in the next one.
+            let walked = far.selecting.as_ref().is_none_or(|s| !s.dirty);
+            if walked && asked.is_empty() && far.received.is_empty() && far.pending.is_empty() {
                 return frames;
             }
         }
