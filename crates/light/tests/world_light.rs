@@ -602,3 +602,135 @@ fn window_edits_equal_fresh_lighting_and_the_snapshot_path() {
         }
     }
 }
+
+/// T1-70: an edit that is pending while the window loads its column (the
+/// window holds the old properties), then relit by the snapshot path without
+/// changing any light, must not leave the window with the old opacity.
+#[test]
+fn window_drops_old_opacity_after_a_lightless_snapshot_edit() {
+    let reg = registry();
+    let props = props_from_registry(&reg);
+    let torch = reg.state_id("core:torch").expect("torch");
+    let mut map = world(&reg, 5, 11);
+    let mut light = light_area(&map, 4, &reg);
+    let mut updates = LightUpdates::new();
+    // Deep in solid rock: no light before the edit, none after it.
+    let cave = BlockPos::new(8, 3, 8);
+    let old = map.get_block(cave).expect("loaded");
+    assert!(props(old).opacity >= 15);
+    map.set_block(cave, BlockStateId::AIR).expect("valid");
+    updates.record(cave, props(old));
+    // Load columns 0..15 of the window (the edited one is number 12), then
+    // relight while it is still not ready: the snapshot path.
+    for _ in 0..5 {
+        updates.process(&map, &mut light, &props, 0).expect("lit");
+    }
+    assert!(!updates.window_ready(&light));
+    updates.process(&map, &mut light, &props, 1).expect("lit");
+    assert_eq!((updates.len(), updates.window_passes()), (0, 0));
+    for _ in 0..20 {
+        updates.process(&map, &mut light, &props, 0).expect("lit");
+    }
+    assert!(updates.window_ready(&light));
+    // A torch next to the cave: its light must enter it.
+    let next = BlockPos::new(9, 3, 8);
+    let old = map.get_block(next).expect("loaded");
+    map.set_block(next, torch).expect("valid");
+    updates.record(next, props(old));
+    updates.process(&map, &mut light, &props, 1).expect("lit");
+    assert_eq!(updates.window_passes(), 1);
+    let fresh = light_area(&map, 3, &reg);
+    assert!(
+        fresh.at(cave).expect("lit").0 > 0,
+        "torch light reaches the cave"
+    );
+    assert_eq!(light.at(cave), fresh.at(cave));
+    let sp = cave.section();
+    assert_eq!(light.get(sp), fresh.get(sp));
+}
+
+fn assert_equal_light(light: &WorldLight, fresh: &WorldLight, xs: std::ops::RangeInclusive<i32>) {
+    for x in xs {
+        for z in -1..=1 {
+            for y in 0..8 {
+                let sp = SectionPos { x, y, z };
+                assert_eq!(light.get(sp), fresh.get(sp), "section {sp:?}");
+            }
+        }
+    }
+}
+
+/// T1-70: a pass that fails keeps its edits, holds back only the edits near
+/// it, and relights them once the missing light is there.
+#[test]
+fn a_failed_relight_is_retried_and_does_not_block_far_edits() {
+    let reg = registry();
+    let props = props_from_registry(&reg);
+    let torch = reg.state_id("core:torch").expect("torch");
+    for windowed in [true, false] {
+        let mut map = world(&reg, 5, 1);
+        let mut light = light_area(&map, 4, &reg);
+        light.remove_column(ColumnPos { x: 1, z: 0 });
+        let mut updates = if windowed {
+            LightUpdates::new()
+        } else {
+            LightUpdates::without_window()
+        };
+        // One next to the unlit column, one three columns away from it.
+        for x in [15, -40] {
+            let pos = BlockPos::new(x, map.height(x, 8).expect("loaded"), 8);
+            let old = map.get_block(pos).expect("loaded");
+            map.set_block(pos, torch).expect("valid");
+            updates.record(pos, props(old));
+        }
+        let e = updates
+            .process(&map, &mut light, &props, 8)
+            .expect_err("a column is unlit");
+        assert!(matches!(e, WorldLightError::NotLit(s) if s.x == 1), "{e}");
+        assert_eq!(updates.len(), 1, "only the far edit was relit");
+        for _ in 0..3 {
+            let _ = updates.process(&map, &mut light, &props, 8);
+        }
+        assert_eq!(updates.len(), 1, "the failed edit is kept");
+        light_column(&map, &mut light, ColumnPos { x: 1, z: 0 }, &props).expect("lit");
+        updates
+            .process(&map, &mut light, &props, 8)
+            .expect("retried");
+        assert!(updates.is_empty());
+        assert_equal_light(&light, &light_area(&map, 4, &reg), -3..=1);
+    }
+}
+
+/// T1-70: a pass that fails after storing part of its light (the recompute
+/// below reads columns two away) ends in the right light when retried.
+#[test]
+fn a_partly_stored_relight_is_completed_by_the_retry() {
+    let reg = registry();
+    let props = props_from_registry(&reg);
+    let stone = reg.state_id("core:stone").expect("stone");
+    let mut map = world(&reg, 5, 1);
+    let mut light = light_area(&map, 3, &reg);
+    // High above the ground: the direct-sky run changes all the way down.
+    let pos = BlockPos::new(8, 100, 8);
+    for block in [stone, BlockStateId::AIR] {
+        let old = map.get_block(pos).expect("loaded");
+        map.set_block(pos, block).expect("valid");
+        let mut updates = LightUpdates::without_window();
+        updates.record(pos, props(old));
+        let far = ColumnPos { x: 2, z: 0 };
+        let column = map.remove_column(far).expect("loaded");
+        let e = updates
+            .process(&map, &mut light, &props, 1)
+            .expect_err("a column two away is missing");
+        assert_eq!(e, WorldLightError::NotLoaded(far));
+        assert_eq!(updates.len(), 1);
+        map.insert_column(column).expect("bounds");
+        // Any stored light starts the retry.
+        light_column(&map, &mut light, ColumnPos { x: -3, z: -3 }, &props).expect("lit");
+        updates
+            .process(&map, &mut light, &props, 1)
+            .expect("retried");
+        assert!(updates.is_empty());
+        assert_equal_light(&light, &light_area(&map, 3, &reg), -1..=1);
+    }
+}

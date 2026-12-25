@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use engine_core::jobs::JobPool;
 use glam::{DVec3, IVec3};
-use light::{SectionLight, WorldLight};
+use light::{SectionLight, WorldLight, WorldLightError};
 use mesh::PackedBatch;
 use sim::grids::ride;
 use sim::inventory::{Action, GameMode, Inventory, ItemStack};
@@ -260,6 +260,8 @@ pub struct Session {
     light: WorldLight,
     loader: Loader,
     editor: Editor,
+    /// The relight error last logged, until the queue empties (T1-70).
+    light_error: Option<WorldLightError>,
     sync: BatchSync,
     pool: Option<JobPool>,
     physics: PhysicsConfig,
@@ -513,6 +515,7 @@ impl Session {
             light,
             loader,
             editor,
+            light_error: None,
             sync: BatchSync::new(),
             pool,
             physics,
@@ -722,6 +725,25 @@ impl Session {
     /// on this side — the server checks).
     pub fn edit_cell(&mut self, pos: BlockPos, state: Option<BlockStateId>) -> bool {
         self.edit_for_test(pos, state)
+    }
+
+    /// Relights a capped number of edited sections. A failed pass keeps its
+    /// edits for a later frame and is logged, once per kind of error until
+    /// the queue empties.
+    fn relight_edits(&mut self) {
+        let result = self.editor.process_light(
+            &self.map,
+            &mut self.light,
+            self.config.light_sections_per_frame,
+        );
+        match result {
+            Err(e) if self.light_error.as_ref() != Some(&e) => {
+                eprintln!("warning: relight failed, will retry: {e}");
+                self.light_error = Some(e);
+            }
+            Ok(_) if self.editor.pending_light() == 0 => self.light_error = None,
+            _ => {}
+        }
     }
 
     /// One frame: stream the world around the player, place a new player on
@@ -1089,13 +1111,7 @@ impl Session {
             self.prev = self.body;
             self.spawned = true;
         }
-        self.editor
-            .process_light(
-                &self.map,
-                &mut self.light,
-                self.config.light_sections_per_frame,
-            )
-            .ok();
+        self.relight_edits();
         let t2 = Instant::now();
         cost.light = t2 - t1;
         let gone = self.gone.len();

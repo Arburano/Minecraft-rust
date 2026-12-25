@@ -720,6 +720,9 @@ pub struct LightUpdates {
     recenter: Option<ColumnPos>,
     /// Sections' worth of edits relit on the window so far.
     window_passes: u64,
+    /// Sections whose last pass failed, with the light clock at that moment:
+    /// retried once something was lit since (their edits stay in `pending`).
+    failed: Vec<(SectionPos, u64)>,
 }
 
 impl Default for LightUpdates {
@@ -743,6 +746,7 @@ impl LightUpdates {
             window: None,
             recenter: None,
             window_passes: 0,
+            failed: Vec::new(),
         }
     }
 
@@ -781,7 +785,7 @@ impl LightUpdates {
         self.window_passes
     }
 
-    /// Edits still waiting.
+    /// Edits still waiting (those of failed passes included).
     #[must_use]
     pub fn len(&self) -> usize {
         self.pending.len()
@@ -808,6 +812,14 @@ impl LightUpdates {
     /// snapshot. Then the 3×3 sections at each level from the snapshot's
     /// bottom ring downwards are recomputed exactly (full snapshot BFS, center
     /// section) until a whole level is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// A pass fails if a column it needs is not loaded or not lit yet. Its
+    /// edits stay queued and are retried by a later call, once any light was
+    /// stored or dropped since; until then they, and the edits within two
+    /// columns (whose passes would overlap them), wait while the others are
+    /// relit. The first error of the call is returned.
     pub fn process(
         &mut self,
         map: &WorldMap,
@@ -824,14 +836,27 @@ impl LightUpdates {
         if let Some(w) = &mut self.window {
             w.warm(map, light, &self.pending, props, WINDOW_COLUMNS_PER_CALL);
         }
+        // Retry the failed sections once the light has changed.
+        let clock = light.clock;
+        self.failed.retain(|&(_, at)| at == clock);
+        let mut error = None;
         let mut done = 0;
-        while done < max_sections && !self.pending.is_empty() {
-            let center = self
+        while done < max_sections {
+            // The highest section that does not overlap a failed one.
+            let Some(center) = self
                 .pending
                 .iter()
                 .map(|(p, _)| p.section())
+                .filter(|s| {
+                    !self
+                        .failed
+                        .iter()
+                        .any(|(f, _)| (f.x - s.x).abs() <= 2 && (f.z - s.z).abs() <= 2)
+                })
                 .max_by_key(|s| s.y)
-                .unwrap_or(SectionPos::default());
+            else {
+                break;
+            };
             // This section's edits, each once, in edit order.
             let mut applied: Vec<(BlockPos, LightProps)> = Vec::new();
             let mut rest = Vec::with_capacity(self.pending.len());
@@ -859,36 +884,64 @@ impl LightUpdates {
                 done += 1;
                 continue;
             }
-            // Light changes from an edit reach at most 14 cells, so only a box
-            // of ±15 cells around the edits is loaded, with the layer around
-            // it frozen. An edit that may move a column's direct-sky run
-            // (opacity flips at or above the column's sky height) extends the
-            // box down to the snapshot's bottom.
-            let origin = BlockPos::new(
-                (center.x - 1) * SECTION_SIZE,
-                (center.y - 1) * SECTION_SIZE,
-                (center.z - 1) * SECTION_SIZE,
-            );
-            let (mut lo, mut hi) = ([EDGE; 3], [0; 3]);
-            for &(pos, before) in &applied {
-                let l = [pos.x - origin.x, pos.y - origin.y, pos.z - origin.z].map(|v| v as usize);
-                for a in 0..3 {
-                    lo[a] = lo[a].min(l[a].saturating_sub(15));
-                    hi[a] = hi[a].max((l[a] + 16).min(EDGE));
-                }
-                let now = map.get_block(pos).map_or(LightProps::AIR, props);
-                let at_top = map.height(pos.x, pos.z).is_none_or(|h| pos.y + 1 >= h);
-                if at_top && (before.opacity > 0) != (now.opacity > 0) {
-                    lo[1] = 0;
+            match self.relight_snapshot(map, light, props, center, &applied) {
+                Ok(()) => done += 1,
+                Err(e) => {
+                    // Back into the queue: nothing may be lost. Parts of the
+                    // light may already be stored; applying the same edits
+                    // again from there gives the same result.
+                    self.pending.splice(0..0, applied);
+                    self.failed.push((center, light.clock));
+                    error.get_or_insert(e);
                 }
             }
-            // Empty, not loaded from the world: a whole snapshot with its
-            // frozen layer reads columns two away, which need not be lit
-            // (T1-69). The box below stays within the 3×3 columns.
-            let mut snap = self
-                .scratch
-                .take()
-                .map_or_else(|| empty_snapshot().map(Box::new), Ok)?;
+        }
+        error.map_or(Ok(done), Err)
+    }
+
+    /// One section's edits (`applied`, no longer in `pending`) through a
+    /// snapshot.
+    fn relight_snapshot(
+        &mut self,
+        map: &WorldMap,
+        light: &mut WorldLight,
+        props: &(impl Fn(BlockStateId) -> LightProps + Sync),
+        center: SectionPos,
+        applied: &[(BlockPos, LightProps)],
+    ) -> Result<(), WorldLightError> {
+        let bounds = map.bounds();
+        // Light changes from an edit reach at most 14 cells, so only a box
+        // of ±15 cells around the edits is loaded, with the layer around
+        // it frozen. An edit that may move a column's direct-sky run
+        // (opacity flips at or above the column's sky height) extends the
+        // box down to the snapshot's bottom.
+        let origin = BlockPos::new(
+            (center.x - 1) * SECTION_SIZE,
+            (center.y - 1) * SECTION_SIZE,
+            (center.z - 1) * SECTION_SIZE,
+        );
+        let (mut lo, mut hi) = ([EDGE; 3], [0; 3]);
+        for &(pos, before) in applied {
+            let l = [pos.x - origin.x, pos.y - origin.y, pos.z - origin.z].map(|v| v as usize);
+            for a in 0..3 {
+                lo[a] = lo[a].min(l[a].saturating_sub(15));
+                hi[a] = hi[a].max((l[a] + 16).min(EDGE));
+            }
+            let now = map.get_block(pos).map_or(LightProps::AIR, props);
+            let at_top = map.height(pos.x, pos.z).is_none_or(|h| pos.y + 1 >= h);
+            if at_top && (before.opacity > 0) != (now.opacity > 0) {
+                lo[1] = 0;
+            }
+        }
+        // Empty, not loaded from the world: a whole snapshot with its
+        // frozen layer reads columns two away, which need not be lit
+        // (T1-69). The box below stays within the 3×3 columns.
+        let mut snap = self
+            .scratch
+            .take()
+            .map_or_else(|| empty_snapshot().map(Box::new), Ok)?;
+        // A closure, so the snapshot is kept for reuse after an error too.
+        let result = (|| {
             for attempt in 0..2 {
                 if attempt == 1 {
                     // A sky run moved although the box did not reach the
@@ -899,13 +952,13 @@ impl LightUpdates {
                 }
                 reload_region(&mut snap, map, light, center, props, true, lo, hi)?;
                 self.revert_pending_raw(&mut snap);
-                for &(pos, before) in &applied {
+                for &(pos, before) in applied {
                     let _ = snap.set_props_raw(pos, before);
                 }
                 snap.rebuild_sky_runs();
                 let _ = snap.take_touched();
                 let _ = snap.take_sky_low();
-                for &(pos, _) in &applied {
+                for &(pos, _) in applied {
                     let now = map.get_block(pos).map_or(LightProps::AIR, props);
                     let _ = snap.relight_remove(pos, now);
                 }
@@ -944,10 +997,10 @@ impl LightUpdates {
             } else if sky_low < MAX_LIGHT as usize {
                 self.relight_slab(map, light, props, center, &mut snap, lo, hi)?;
             }
-            self.scratch = Some(snap);
-            done += 1;
-        }
-        Ok(done)
+            Ok(())
+        })();
+        self.scratch = Some(snap);
+        result
     }
 
     /// Recomputes direct sky exactly in the slab ±15 cells around the bottom
