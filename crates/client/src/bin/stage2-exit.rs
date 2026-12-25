@@ -155,6 +155,20 @@ struct LoadRun {
 }
 
 impl LoadRun {
+    /// Bots that received no column while measuring: the criterion's steady
+    /// state is "no chunk streaming".
+    fn steady(&self) -> Vec<f64> {
+        let mut v: Vec<f64> = self
+            .bots
+            .bots
+            .iter()
+            .filter(|b| b.error.is_none() && b.columns == 0)
+            .map(|b| b.rx_wire_kbit)
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v
+    }
+
     fn over_bots(&self, f: impl Fn(&client::bots::BotReport) -> f64) -> Vec<f64> {
         let mut v: Vec<f64> = self
             .bots
@@ -194,7 +208,13 @@ fn checks(runs: &[LoadRun], count: usize) -> Vec<Check> {
     });
     let players = runs.iter().map(|r| r.server.players_min).min().unwrap_or(0);
     let p99 = worst(&|r| r.server.p99);
-    let wire = worst(&|r| pct(&r.over_bots(|b| b.rx_wire_kbit), 1.0));
+    let wire = worst(&|r| pct(&r.steady(), 1.0));
+    // Too few bots without streaming say nothing about the steady state.
+    let steady = runs
+        .iter()
+        .map(|r| r.steady().len() * 100 / r.bots.bots.len().max(1))
+        .min()
+        .unwrap_or(0);
     let nearby = worst(&|r| pct(&r.over_bots(|b| b.others as f64), 1.0));
     let away = worst(&|r| pct(&r.over_bots(|b| b.from_home), 1.0));
     let rate = runs
@@ -219,9 +239,11 @@ fn checks(runs: &[LoadRun], count: usize) -> Vec<Check> {
             p99 <= MAX_TICK_P99_MS,
         ),
         check(
-            format!("received per player <= {MAX_KBIT} kbit/s (with UDP/IP headers)"),
-            format!("{wire:.1} kbit/s (busiest bot)"),
-            wire <= MAX_KBIT,
+            format!(
+                "received per player <= {MAX_KBIT} kbit/s in steady state (with UDP/IP headers)"
+            ),
+            format!("{wire:.1} kbit/s (busiest of the {steady}% of bots without chunk streaming)"),
+            steady >= 50 && wire <= MAX_KBIT,
         ),
         check(
             format!("<= {MAX_NEARBY} other players and entities in view"),
@@ -620,7 +642,7 @@ fn summary(args: &Args, runs: &[LoadRun], steps: &[Step], started: u64) -> Strin
         let _ = writeln!(
             s,
             "| Run | Tick p50 / p95 / p99 / max, ms | Ticks | Regions | Received p50 / p95 / max, kbit/s (payload) \
-             | With headers, max | Sent p50, kbit/s | Columns while measuring, total | Server memory idle / end, MB \
+             | With headers, max, all / without streaming | Sent p50, kbit/s | Columns while measuring, total | Server memory idle / end, MB \
              | Server cores | Bot memory, MB |"
         );
         let _ = writeln!(s, "|{}", " --- |".repeat(11));
@@ -629,7 +651,7 @@ fn summary(args: &Args, runs: &[LoadRun], steps: &[Step], started: u64) -> Strin
             let w = &r.server;
             let _ = writeln!(
                 s,
-                "| {} | {:.2} / {:.2} / {:.2} / {:.2} | {} | {} | {:.1} / {:.1} / {:.1} | {:.1} | {:.1} \
+                "| {} | {:.2} / {:.2} / {:.2} / {:.2} | {} | {} | {:.1} / {:.1} / {:.1} | {:.1} / {:.1} | {:.1} \
                  | {} | {} / {} | {} | {} |",
                 i + 1,
                 w.p50,
@@ -642,6 +664,7 @@ fn summary(args: &Args, runs: &[LoadRun], steps: &[Step], started: u64) -> Strin
                 pct(&rx, 0.95),
                 pct(&rx, 1.0),
                 pct(&r.over_bots(|b| b.rx_wire_kbit), 1.0),
+                pct(&r.steady(), 1.0),
                 pct(&r.over_bots(|b| b.tx_kbit), 0.5),
                 r.bots.bots.iter().map(|b| b.columns).sum::<u64>(),
                 w.idle_mb,

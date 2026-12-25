@@ -40,7 +40,7 @@ The verdict is `PASS` or `FAIL` only for the exit shape (≥ 200 bots, 3 runs, �
 | every bot joined and stayed | see `run-N-bots.txt` (errors) |
 | all players in every measured tick | the server lost players |
 | server tick p99 ≤ 25 ms | the criterion itself; look at p50 against p99 (steady load or spikes) and at "server cores" |
-| received per player ≤ 50 kbit/s | the criterion itself. The busiest bot, QUIC UDP payload plus 28 bytes of IPv4/UDP header per datagram (computed, not captured; loopback). "Columns while measuring" shows how much chunk streaming is included: walkers that cross a column border stream new columns, and the figure is not filtered for that |
+| received per player ≤ 50 kbit/s in steady state | the criterion itself. The busiest bot among those that received no column while measuring (the criterion excludes chunk streaming), QUIC UDP payload plus 28 bytes of IPv4/UDP header per datagram (computed, not captured; loopback). Fails also if fewer than half of the bots were free of streaming. The table of load runs gives the figure with streaming bots too |
 | ≤ 20 other players and entities in view | the groups overlap: use more groups |
 | groups apart (within 100 blocks of home) | the warm-up was too short: raise `--warmup` |
 | bot loop kept up (≥ 19 ticks/s) | the bots were the bottleneck and the server was under-loaded: the run does not count; use a second machine |

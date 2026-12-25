@@ -1,0 +1,10 @@
+bots load run
+bots: 200 joined, 0 failed to join, 0 stopped early
+mix: walk 160, fly 0, build 40
+measured: 60 s, bot tick rate 20.0/s
+received per bot: p50 20.5 kbit/s, p95 46.2, max 75.7, mean 22.9
+sent per bot: p50 12.7 kbit/s, p95 12.8, max 13.0
+others in view per bot: p50 19, max 19
+distance from home: p50 46 blocks, max 72
+corrections: 4; edits: 448 sent, 98 refused
+bot process memory: 995 MB
