@@ -315,6 +315,14 @@ impl Remote {
         (s.udp_rx.bytes, s.udp_tx.bytes)
     }
 
+    /// UDP datagrams received and sent so far (for the size of the UDP/IP
+    /// headers on top of [`Self::bytes`]).
+    #[must_use]
+    pub fn datagrams(&self) -> (u64, u64) {
+        let s = self.conn.stats();
+        (s.udp_rx.datagrams, s.udp_tx.datagrams)
+    }
+
     /// Decodes a column kept compressed ([`RemoteEvent::Packed`]).
     #[must_use]
     pub fn unpack(&self, payload: &protocol::ColumnPayload) -> Option<Column> {

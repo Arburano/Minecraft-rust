@@ -197,6 +197,8 @@ pub struct NetStats {
     pub others: usize,
     /// UDP payload bytes received and sent so far.
     pub bytes: (u64, u64),
+    /// UDP datagrams received and sent so far.
+    pub datagrams: (u64, u64),
     /// Own edits the server refused (rolled back).
     pub rejected_edits: u64,
     /// Own edits still waiting for the server's answer.
@@ -1513,6 +1515,7 @@ impl Session {
         let link = &self.link;
         Some(NetStats {
             bytes: link.remote.bytes(),
+            datagrams: link.remote.datagrams(),
             pending_edits: link.pending.len(),
             ..link.stats
         })

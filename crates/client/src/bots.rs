@@ -101,6 +101,9 @@ pub struct BotReport {
     pub rx_kbit: f64,
     /// Sent kbit/s during the measurement.
     pub tx_kbit: f64,
+    /// Received kbit/s including 28 bytes of IPv4 + UDP headers per
+    /// datagram (computed from the datagram count, not captured on the wire).
+    pub rx_wire_kbit: f64,
     /// Corrections applied by the bot's prediction.
     pub corrections: u64,
     /// Edits sent.
@@ -126,6 +129,9 @@ pub struct Report {
     pub join_errors: Vec<String>,
     /// Measured time.
     pub measured: Duration,
+    /// Bot ticks per second while measuring (20 when the bot loop keeps up;
+    /// lower means the bots themselves were the bottleneck).
+    pub tick_rate: f64,
     /// Process memory at the end, bytes.
     pub memory: Option<u64>,
 }
@@ -162,7 +168,12 @@ impl Report {
             );
         }
         let _ = writeln!(s);
-        let _ = writeln!(s, "measured: {:.0} s", self.measured.as_secs_f64());
+        let _ = writeln!(
+            s,
+            "measured: {:.0} s, bot tick rate {:.1}/s",
+            self.measured.as_secs_f64(),
+            self.tick_rate
+        );
         let _ = writeln!(
             s,
             "received per bot: p50 {:.1} kbit/s, p95 {:.1}, max {:.1}, mean {:.1}",
@@ -218,16 +229,17 @@ impl Report {
     #[must_use]
     pub fn csv(&self) -> String {
         let mut s = String::from(
-            "name,behavior,rx_kbit,tx_kbit,corrections,edits,refused,others,from_home,columns,error\n",
+            "name,behavior,rx_kbit,tx_kbit,rx_wire_kbit,corrections,edits,refused,others,from_home,columns,error\n",
         );
         for b in &self.bots {
             let _ = writeln!(
                 s,
-                "{},{},{:.2},{:.2},{},{},{},{},{:.1},{},{}",
+                "{},{},{:.2},{:.2},{:.2},{},{},{},{},{:.1},{},{}",
                 b.name,
                 b.behavior,
                 b.rx_kbit,
                 b.tx_kbit,
+                b.rx_wire_kbit,
                 b.corrections,
                 b.edits,
                 b.rejected,
@@ -278,6 +290,7 @@ struct Bot {
     detour_until: u64,
     bytes_at_start: Option<(u64, u64)>,
     columns_at_start: u64,
+    datagrams_at_start: u64,
 }
 
 impl Bot {
@@ -384,7 +397,8 @@ impl Bot {
 }
 
 /// Runs the harness. `progress` is called about once a second with the
-/// number of bots playing.
+/// number of bots playing and the phase (`joining`, `warm-up`, `measuring`),
+/// and once with `done` when the measurement ends, before the bots leave.
 pub fn run(config: &BotConfig, mut progress: impl FnMut(usize, &str)) -> Report {
     let mut report = Report::default();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -419,6 +433,7 @@ pub fn run(config: &BotConfig, mut progress: impl FnMut(usize, &str)) -> Report 
     let mut joined_all: Option<Instant> = None;
     let mut measure_start: Option<Instant> = None;
     let mut last_progress = start;
+    let mut tick_at_start = 0;
     loop {
         let now = Instant::now();
         // Join the next bot.
@@ -452,6 +467,7 @@ pub fn run(config: &BotConfig, mut progress: impl FnMut(usize, &str)) -> Report 
                         detour_until: 0,
                         bytes_at_start: None,
                         columns_at_start: 0,
+                        datagrams_at_start: 0,
                     });
                 }
                 Err(e) => report.join_errors.push(format!("{name}: {e}")),
@@ -481,15 +497,20 @@ pub fn run(config: &BotConfig, mut progress: impl FnMut(usize, &str)) -> Report 
         if let Some(all) = joined_all {
             if measure_start.is_none() && now >= all + config.warmup {
                 measure_start = Some(now);
+                tick_at_start = tick;
                 for b in &mut bots {
                     b.bytes_at_start = b.session.net_stats().map(|n| n.bytes);
                     b.columns_at_start = b.session.net_stats().map_or(0, |n| n.columns);
+                    b.datagrams_at_start = b.session.net_stats().map_or(0, |n| n.datagrams.0);
                 }
             }
             if let Some(m) = measure_start
                 && now >= m + config.measure
             {
                 report.measured = now - m;
+                report.tick_rate = (tick - tick_at_start) as f64 / report.measured.as_secs_f64();
+                let playing = bots.iter().filter(|b| b.session.is_playing()).count();
+                progress(playing, "done");
                 break;
             }
         }
@@ -510,6 +531,8 @@ pub fn run(config: &BotConfig, mut progress: impl FnMut(usize, &str)) -> Report 
         if let (Some(n), Some(start)) = (b.session.net_stats(), b.bytes_at_start) {
             b.report.rx_kbit = (n.bytes.0 - start.0) as f64 * 8.0 / secs / 1000.0;
             b.report.tx_kbit = (n.bytes.1 - start.1) as f64 * 8.0 / secs / 1000.0;
+            let headers = (n.datagrams.0 - b.datagrams_at_start) * 28;
+            b.report.rx_wire_kbit = b.report.rx_kbit + headers as f64 * 8.0 / secs / 1000.0;
             b.report.corrections = n.corrections;
             b.report.rejected = n.rejected_edits;
             b.report.others = n.others;

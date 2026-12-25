@@ -67,3 +67,9 @@ name = "bots"
 path = "src/bin/bots.rs"
 # `--embedded` runs a server in the process.
 required-features = ["singleplayer"]
+
+[[bin]]
+name = "stage2-exit"
+path = "src/bin/stage2-exit.rs"
+# The load run starts a server.
+required-features = ["singleplayer"]

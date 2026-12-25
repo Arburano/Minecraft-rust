@@ -64,8 +64,10 @@ The speed is set through the fly-speed notches (×1.25 each), so the real speed 
 
 The `bots` binary (`crates/client/src/bin/bots.rs`, library `client::bots`) runs N headless game clients: real `Session`s in headless mode (prediction, reconciliation, edits; no light, meshes or rendering; columns around the bot decoded, the rest kept compressed). All bots share one network runtime and one loop. Behaviors: **walk** (turns now and then, jumps, steps around walls), **fly** (circles at a varying height, sprinting — this streams columns constantly, like a real fast flyer), **build** (places and digs a stone next to itself every half second). With `--groups G` the bots first fly to G homes on a square grid `--group-spacing` blocks apart (default 400: farther than the view and simulation radii, so groups are separate regions and do not see each other), then land and start their behavior.
 
+The stage 2 exit measurement is one command, `cargo run -p client --release --bin stage2-exit` ([how to run and read it](../research/stage-2-exit-harness.md)). The separate binaries:
+
 ```text
-# On the server machine (the stage 2 exit run, T2-09):
+# On the server machine:
 server --offline --bind <LAN address> --stats-out server-stats.txt     # Enter stops it and writes the file
 # On the bot machine (or the same one):
 bots --connect <address>:47777 --count 200 --groups 10 --mix 8,0,2 --warmup 200 --seconds 120 --out results/
