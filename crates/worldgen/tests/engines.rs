@@ -560,3 +560,46 @@ fn biome_tints_are_read_and_checked() {
         assert!(err.to_string().contains("grass_tint"), "{bad}: {err}");
     }
 }
+
+/// T1-70: the `climate` engine gives the same world on every platform: a
+/// golden hash over the blocks of a few columns (river valleys among them)
+/// and the bits of their climate samples.
+#[test]
+fn climate_columns_match_the_golden_hash() {
+    let reg = registry();
+    let ctx = context(&reg, 2026);
+    let pipeline = Pipeline::overworld();
+    // The first columns along a diagonal with a river, and two without one.
+    let river = |p: &ColumnPos| ctx.climate(p.x * 16 + 8, p.z * 16 + 8).1.river > 0.0;
+    let mut positions: Vec<ColumnPos> = (0..4000)
+        .map(|i| ColumnPos { x: i, z: i / 3 })
+        .filter(river)
+        .take(4)
+        .collect();
+    assert_eq!(positions.len(), 4, "river columns found");
+    positions.extend([ColumnPos { x: -7, z: 3 }, ColumnPos { x: 250, z: -90 }]);
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |v: u64| {
+        for byte in v.to_le_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for p in positions {
+        add(pipeline.generate(&ctx, p).hash());
+        for i in 0..256 {
+            let (height, k) = ctx.climate(p.x * 16 + i % 16, p.z * 16 + i / 16);
+            add(height as u64);
+            for v in [
+                k.continentalness,
+                k.erosion,
+                k.ridges,
+                k.temperature,
+                k.humidity,
+                k.river,
+            ] {
+                add(v.to_bits());
+            }
+        }
+    }
+    assert_eq!(hash, 0x390f_ae6c_c16c_8ec5, "got {hash:#018x}");
+}

@@ -10,10 +10,11 @@
 use std::sync::Arc;
 
 use engine_core::jobs::{CancelToken, JobPool, Priority};
-use noise::{NoiseFn, Perlin, SuperSimplex};
+use noise::{NoiseFn, Perlin};
 use world::{BlockStateId, Column, ColumnPos, Registry, SECTION_VOLUME, Section, WorldBounds};
 
 use crate::config::{Climate, Engine, WorldgenConfig};
+use crate::river_noise::RiverNoise;
 #[cfg(feature = "builtin-overworld")]
 use crate::stages;
 
@@ -36,7 +37,7 @@ pub struct GenContext {
     pub(crate) humidity: Perlin,
     /// SuperSimplex: Perlin's few gradient directions draw straight river
     /// lines along cell diagonals.
-    pub(crate) rivers: SuperSimplex,
+    pub(crate) rivers: RiverNoise,
     pub(crate) meander: Perlin,
     #[cfg_attr(not(feature = "builtin-overworld"), allow(dead_code))]
     pub(crate) tunnels: [Perlin; 2],
@@ -107,7 +108,7 @@ impl GenContext {
             erosion: p(6),
             ridges: p(7),
             humidity: p(8),
-            rivers: SuperSimplex::new(mix(seed ^ 9) as u32),
+            rivers: RiverNoise::new(mix(seed ^ 9) as u32),
             meander: p(12),
             tunnels: [p(10), p(11)],
         }
