@@ -20,6 +20,7 @@ use super::arena::RangeArena;
 use super::culling::{Frustum, visible_face_mask};
 use super::light_atlas::{ATLAS_BRICKS, INDIRECTION, LightAtlas, SectionLightData};
 use crate::RenderPath;
+use crate::entities::{BoxInstance, BoxRenderer};
 
 /// Terrain drawing variant: the two T0-06 paths plus the indexed form of B
 /// (open question 13 compares all three on real terrain).
@@ -269,6 +270,9 @@ pub struct TerrainRenderer {
     /// Block texture views (shadow cascades bind them too).
     block_view: wgpu::TextureView,
     layers_view: wgpu::TextureView,
+    layers_tex: wgpu::Texture,
+    /// The pack's block id per state (kept to survive a texture reload).
+    pack_block_ids: Vec<u32>,
     /// Shadow cascades: their camera, bindings and draw lists (T1-22).
     shadows: Vec<ShadowCascade>,
 }
@@ -306,7 +310,7 @@ fn create_block_textures(
     queue: &wgpu::Queue,
     textures: &TerrainTextures<'_>,
     layer_table: &[u32],
-) -> (wgpu::TextureView, wgpu::TextureView) {
+) -> (wgpu::TextureView, wgpu::TextureView, wgpu::Texture) {
     let mips = textures.levels.len() as u32;
     let block_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("block textures"),
@@ -347,12 +351,13 @@ fn create_block_textures(
             },
         );
     }
-    // State × direction → layer.
+    // State × direction → layer; column 6 holds the pack's block id of the
+    // state (hook version 2, zero until `set_pack_block_ids`).
     let states = (layer_table.len() / 6) as u32;
     let layers_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("block layers"),
         size: wgpu::Extent3d {
-            width: 6,
+            width: LAYERS_WIDTH,
             height: states,
             depth_or_array_layers: 1,
         },
@@ -386,7 +391,39 @@ fn create_block_textures(
     (
         view(&block_tex, wgpu::TextureViewDimension::D2Array),
         view(&layers_tex, wgpu::TextureViewDimension::D2),
+        layers_tex,
     )
+}
+
+/// Columns of the layer texture: six face layers and the pack's block id.
+const LAYERS_WIDTH: u32 = 7;
+
+/// Writes `ids[state]` into the block id column of the layer texture; states
+/// past the texture's height are ignored.
+fn write_pack_block_ids(queue: &wgpu::Queue, layers: &wgpu::Texture, ids: &[u32]) {
+    let states = (ids.len() as u32).min(layers.height());
+    if states == 0 {
+        return;
+    }
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: layers,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: 6, y: 0, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&ids[..states as usize]),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(states),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: states,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 /// Edge of the biome tint atlas in block columns (T1-46): toroidal over world
@@ -674,7 +711,8 @@ impl TerrainRenderer {
             mapped_at_creation: false,
         });
 
-        let (block_view, layers_view) = create_block_textures(device, queue, textures, layer_table);
+        let (block_view, layers_view, layers_tex) =
+            create_block_textures(device, queue, textures, layer_table);
         let sampler = create_block_sampler(device, true);
         let pack_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shader pack params"),
@@ -908,6 +946,8 @@ impl TerrainRenderer {
             stats: FrameStats::default(),
             block_view,
             layers_view,
+            layers_tex,
+            pack_block_ids: Vec::new(),
             shadows: Vec::new(),
         }
     }
@@ -974,7 +1014,8 @@ impl TerrainRenderer {
         layer_table: &[u32],
     ) {
         assert!(!layer_table.is_empty() && layer_table.len() % 6 == 0);
-        let (block_view, layers_view) = create_block_textures(device, queue, textures, layer_table);
+        let (block_view, layers_view, layers_tex) =
+            create_block_textures(device, queue, textures, layer_table);
         self.bind0 = make_bind0(
             device,
             &self.layout0,
@@ -990,8 +1031,22 @@ impl TerrainRenderer {
         );
         self.block_view = block_view;
         self.layers_view = layers_view;
+        write_pack_block_ids(queue, &layers_tex, &self.pack_block_ids);
+        self.layers_tex = layers_tex;
         // Rebuilt with the new textures on the next `prepare_shadows`.
         self.shadows.clear();
+    }
+
+    /// Sets the `block_id` a version 2 vertex hook gets for each block
+    /// state (`ids[state]`; missing states get 0). The built-in look does
+    /// not read it.
+    pub fn set_pack_block_ids(&mut self, queue: &wgpu::Queue, ids: &[u32]) {
+        let mut all = vec![0u32; self.layers_tex.height() as usize];
+        for (slot, id) in all.iter_mut().zip(ids) {
+            *slot = *id;
+        }
+        write_pack_block_ids(queue, &self.layers_tex, &all);
+        self.pack_block_ids = all;
     }
 
     /// Switches to a shader pack's hooks (`None` = built-in look). The
@@ -1185,6 +1240,95 @@ impl TerrainRenderer {
             "fs_pack",
             !blend,
         ))
+    }
+
+    /// Entity boxes in a graph pass writing `targets`: through the pack's
+    /// `pack_vertex` / `pack_fragment`, or (`pack` is `None`) with the
+    /// built-in look into one `colortex0`. The composed shader is validated
+    /// first.
+    pub fn entity_pipeline(
+        &self,
+        device: &wgpu::Device,
+        pack: Option<&str>,
+        targets: &[(String, wgpu::TextureFormat)],
+    ) -> Result<wgpu::RenderPipeline, String> {
+        let names: Vec<&str> = targets.iter().map(|(n, _)| n.as_str()).collect();
+        let source = super::hooks::compose_entities(pack, &names);
+        super::hooks::validate(&source)?;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("graph entity boxes"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("graph entity boxes"),
+            bind_group_layouts: &[Some(&self.layout0)],
+            immediate_size: 0,
+        });
+        let states: Vec<Option<wgpu::ColorTargetState>> = targets
+            .iter()
+            .map(|(_, f)| {
+                Some(wgpu::ColorTargetState {
+                    format: *f,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })
+            })
+            .collect();
+        Ok(
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("graph entity boxes"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_box"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<BoxInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x3, 2 => Float32x4
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_box"),
+                    compilation_options: Default::default(),
+                    targets: &states,
+                }),
+                multiview_mask: None,
+                cache: None,
+            }),
+        )
+    }
+
+    /// Draws the boxes `boxes` holds with a pipeline of
+    /// [`Self::entity_pipeline`], in a pass with the terrain's depth.
+    pub fn render_entities(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        boxes: &BoxRenderer,
+    ) {
+        let Some((instances, count)) = boxes.instances() else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.bind0, &[]);
+        pass.set_vertex_buffer(0, instances.slice(..));
+        pass.draw(0..36, 0..count);
     }
 
     /// Draws what the last `prepare` selected with another pipeline (render

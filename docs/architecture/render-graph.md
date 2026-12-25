@@ -97,7 +97,7 @@ fn pack_compute(pixel: vec2<u32>)
 fn pack_setup(cell: vec3<u32>)                        // writes the pack's lookup textures
 ```
 
-- `PackVertex`: world position, normal, tangent, UV, layer (texture), block id, bucket, block and sky light, ambient occlusion corner value.
+- `PackVertex`: world position, normal, tangent, UV, layer (texture), block id (from the manifest's `block_ids`), bucket, block and sky light, ambient occlusion corner value. Implemented: world, normal, layer, block id.
 - `PackVaryings`: displaced world position (the engine projects it), plus up to 8 `vec4` values for the fragment hook.
 - Version 1 hooks (`pack_surface`, `pack_light_curve`, `pack_fog`, `pack_post`) are still accepted in a version 2 pack and run where they did before.
 
@@ -275,10 +275,20 @@ The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "L
 
 - `setup`: the manifest cannot declare lookup textures yet (question for the owner in T1-41);
 - colored shadows;
-- more than 4 varyings, block ids and tags in `PackVertex`;
-- GPU timestamps per stage and the over-budget notice;
-- entity boxes through a graph;
+- shadows cast by entities, motion vectors, moving grids and the block outline through a graph;
 - laptop numbers for the frame budget and the CPU recording time with the shadow pass.
+
+## Implementation (T1-22 part 2b: the budget notice and block ids)
+
+**Over-budget notice:** `render::graph::timing::BudgetWatch` takes the summed stage time of every measured frame. It reports over budget after 120 measured frames in a row above 16.7 ms (`GPU_BUDGET_MS`) and stops after 60 in a row within it (`GraphRenderer::over_budget`). The client shows one notice per applied pack, and the shader-pack tab (Settings over the game) shows the time per stage, the total, the warning and a button for the built-in look. Nothing switches by itself. The time covers the graph's passes only, not the far view, the gamma pass or the menu. Without timestamp queries nothing is shown.
+
+**Varyings:** `PackVaryings` and `PackFragment` carry `v0`–`v7` (locations 4–7 and 9–12).
+
+**Block ids (`PackVertex.block_id`):** the manifest's top-level `block_ids` (at most 64 entries, `namespace:path` or `#namespace:path`) maps block names and tags to numbers from 1 (`render::graph::pack_block_ids`; first match wins, 0 = not named). The engine keeps no list of blocks of its own: names and tags come from the session's registry (`Registry::tags`). The number of each state sits in a seventh column of the layer texture (`TerrainRenderer::set_pack_block_ids`), which the built-in look does not read. The base game's leaves have the tag `render:leaves`.
+
+**Example `breeze`:** `sunlit-shadows` plus swaying leaves (`pack_vertex`, also in the shadow pass) and a water tint (`gbuffer_translucent`). Golden images of `overview`, `material_stand` and `underwater` (software Vulkan, B, Bi and C); without the block ids only the leaves' pixels differ (244 of 57,600 on `material_stand`). Only quad corners move, so a small crack can show where a small face meets the middle of a large one.
+
+**Entity boxes:** every `gbuffer_opaque` pass draws them after the terrain (`GraphRenderer::render_with_entities`), with the same depth. In a pack's pass they go through its `pack_vertex` and `pack_fragment` (`hooks::compose_entities`): `layer` is `0xffffffff`, `block_id` is 0, `albedo` is the box color, the light is the world's at the face, `uv` is zero. The built-in opaque pass draws them with the forward look (fixed face shade and fog). They cast no shadows. Test `entity_boxes_are_drawn_through_graphs` (software Vulkan, B, Bi and C).
 
 ## Screen-space ambient occlusion (T1-63)
 

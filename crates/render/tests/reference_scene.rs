@@ -31,6 +31,7 @@ use glam::{IVec3, Mat4, Vec3};
 use light::{WorldLight, light_column, props_from_registry};
 use mesh::batch::{RenderBatch, slot};
 use mesh::{MeshChunkBuilder, PackedBatch, SectionNeighborhood};
+use render::entities::{BoxCamera, BoxInstance, BoxRenderer};
 use render::graph::exec::{FrameParams, GraphPack, GraphRenderer};
 use render::graph::{
     BUILTIN_DEFAULT, GraphLimits, GraphManifest, PackSetting, PackSettings, SUPPORTED_STAGES, Stage,
@@ -1073,13 +1074,28 @@ fn shoot_graph(
     terrain: &mut TerrainRenderer,
     graph: &mut GraphRenderer,
     t: &Target,
+    camera: (Vec3, Vec3),
+    options: [f32; 32],
+) -> Vec<u8> {
+    shoot_graph_with(device, queue, terrain, graph, t, camera, options, None)
+}
+
+/// [`shoot_graph`] with entity boxes.
+#[allow(clippy::too_many_arguments)]
+fn shoot_graph_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    terrain: &mut TerrainRenderer,
+    graph: &mut GraphRenderer,
+    t: &Target,
     (eye, dir): (Vec3, Vec3),
     options: [f32; 32],
+    boxes: Option<&BoxRenderer>,
 ) -> Vec<u8> {
     let camera = camera_params(eye, dir);
     terrain.prepare(queue, &camera, None);
     let mut enc = device.create_command_encoder(&Default::default());
-    graph.render(
+    graph.render_with_entities(
         device,
         queue,
         &mut enc,
@@ -1090,6 +1106,7 @@ fn shoot_graph(
             sun: SUN,
             options,
         },
+        boxes,
         &t.color_view,
     );
     enc.copy_texture_to_buffer(
@@ -1379,6 +1396,210 @@ fn shadows_and_taa_pack_has_its_own_golden_images() {
                 check(&golden, &format!("{golden}-{path:?}"), &rgb),
                 &mut failures,
             );
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// T1-22 part 2b: entity boxes are drawn through graphs, both by the
+/// built-in Default graph and by a pack's G-buffer pass, where they go
+/// through the pack's vertex and fragment hooks.
+#[test]
+fn entity_boxes_are_drawn_through_graphs() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let (_, eye, dir) = cameras()
+        .into_iter()
+        .find(|c| c.0 == "chunk_border")
+        .expect("camera");
+    // A red box in front of the camera, above the checker.
+    let mut boxes = BoxRenderer::new(&device, FORMAT);
+    let camera = camera_params(eye, dir);
+    boxes.prepare(
+        &queue,
+        &BoxCamera {
+            view_proj: camera.view_proj,
+            eye,
+            fog: camera.fog,
+            sky: SKY,
+        },
+        &[BoxInstance {
+            min: [1.5, 66.5, 1.5],
+            size: [1.0, 1.0, 1.0],
+            color: [1.0, 0.0, 0.0, 1.0],
+        }],
+    );
+    let red_pixels = |img: &[u8]| {
+        img.chunks_exact(3)
+            .filter(|p| p[0] > 90 && p[1] < 20 && p[2] < 20)
+            .count()
+    };
+    // The pack writes the albedo as it is, and lifts the entities (their
+    // layer is 0xffffffff) out of view when option 0 says so.
+    let manifest = "hook_version = 2\nmax_displacement = 4.0\n[targets]\ncolortex0 = { format = \"rgba16f\" }\n[[pass]]\nstage = \"gbuffer_opaque\"\nfile = \"g.wgsl\"\nbuckets = [\"voxel_quads\"]\nwrites = [\"colortex0\"]\n";
+    let code = "
+fn pack_vertex(v: PackVertex) -> PackVaryings {
+    var o: PackVaryings;
+    o.world = v.world;
+    if (v.layer == 0xffffffffu) {
+        o.world.y += pack_option(0u);
+    }
+    return o;
+}
+fn pack_fragment(f: PackFragment) -> PackTargets {
+    var t: PackTargets;
+    t.colortex0 = vec4<f32>(f.albedo.rgb, 1.0);
+    return t;
+}
+";
+    let builtin = GraphPack {
+        manifest: GraphManifest::from_toml(BUILTIN_DEFAULT).expect("manifest"),
+        files: Default::default(),
+    };
+    let custom = inline_pack(manifest, &[("g.wgsl", code)]);
+    for path in [
+        TerrainPath::PullingIndexed,
+        TerrainPath::Pulling,
+        TerrainPath::Instanced,
+    ] {
+        let mut terrain = renderer(&device, &queue, path, &scene);
+        for (pack, name) in [(&builtin, "built-in"), (&custom, "pack")] {
+            let mut graph = GraphRenderer::new(
+                &device,
+                &mut terrain,
+                pack,
+                FORMAT,
+                (WIDTH, HEIGHT),
+                &GRAPH_LIMITS,
+            )
+            .unwrap_or_else(|e| panic!("{path:?} {name}: {e}"));
+            let mut shoot = |terrain: &mut TerrainRenderer, boxes| {
+                shoot_graph_with(
+                    &device,
+                    &queue,
+                    terrain,
+                    &mut graph,
+                    &t,
+                    (eye, dir),
+                    [0.0; 32],
+                    boxes,
+                )
+            };
+            let without = shoot(&mut terrain, None);
+            let with = shoot(&mut terrain, Some(&boxes));
+            assert_eq!(red_pixels(&without), 0, "{path:?} {name}");
+            let red = red_pixels(&with);
+            println!("{path:?} {name}: the box covers {red} pixels");
+            assert!(red > 100, "{path:?} {name}: {red}");
+            // Nothing but the box changes the picture.
+            let changed = with
+                .chunks_exact(3)
+                .zip(without.chunks_exact(3))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(changed, red, "{path:?} {name}");
+            if name == "pack" {
+                // The pack's vertex hook moves entities.
+                terrain.set_pack_params_v2(&queue, &std::array::from_fn(|_| 4.0), 0.0);
+                let lifted = shoot(&mut terrain, Some(&boxes));
+                terrain.set_pack_params_v2(&queue, &[0.0; 32], 0.0);
+                assert_ne!(lifted, with, "{path:?}");
+                assert!(red_pixels(&lifted) < red, "{path:?}");
+            }
+        }
+    }
+}
+
+/// The `block_id` of every state of the scene's registry for a pack's
+/// `block_ids`.
+fn scene_block_ids(entries: &[String]) -> Vec<u32> {
+    let reg = registry();
+    let states = (0..reg.len() as u16).map(|i| {
+        let id = BlockStateId(i);
+        (reg.name(id).unwrap_or(""), reg.tags(id))
+    });
+    render::graph::pack_block_ids(entries, states)
+}
+
+/// T1-22 part 2b: the example pack `breeze` (waving leaves through
+/// `block_ids`, tinted water through `gbuffer_translucent`, shadows, TAA)
+/// has golden images, the same on every path; without the leaves' block ids
+/// the picture of the material stand differs (only the leaves move).
+#[test]
+fn breeze_pack_has_golden_images_and_only_named_blocks_wave() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let (pack, options) = example_pack("breeze");
+    let ids = scene_block_ids(&pack.manifest.block_ids);
+    assert!(ids.contains(&1), "the scene has leaves");
+    let mut failures = Vec::new();
+    for path in [
+        TerrainPath::PullingIndexed,
+        TerrainPath::Pulling,
+        TerrainPath::Instanced,
+    ] {
+        if path != TerrainPath::PullingIndexed && std::env::var_os("UPDATE_GOLDEN").is_some() {
+            continue;
+        }
+        let mut terrain = renderer(&device, &queue, path, &scene);
+        terrain.set_pack_block_ids(&queue, &ids);
+        terrain.set_pack_params_v2(&queue, &options, 0.0);
+        for (name, eye, dir) in cameras()
+            .into_iter()
+            .filter(|c| ["overview", "material_stand", "underwater"].contains(&c.0))
+        {
+            let shoot = |terrain: &mut TerrainRenderer| {
+                let mut graph = GraphRenderer::new(
+                    &device,
+                    terrain,
+                    &pack,
+                    FORMAT,
+                    (WIDTH, HEIGHT),
+                    &GRAPH_LIMITS,
+                )
+                .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+                let mut rgb = Vec::new();
+                for _ in 0..4 {
+                    rgb = shoot_graph(
+                        &device,
+                        &queue,
+                        terrain,
+                        &mut graph,
+                        &t,
+                        (eye, dir),
+                        options,
+                    );
+                }
+                rgb
+            };
+            let rgb = shoot(&mut terrain);
+            let golden = format!("breeze-{name}");
+            record(
+                check(&golden, &format!("{golden}-{path:?}"), &rgb),
+                &mut failures,
+            );
+            if name == "material_stand" && path == TerrainPath::PullingIndexed {
+                terrain.set_pack_block_ids(&queue, &[]);
+                let still = shoot(&mut terrain);
+                terrain.set_pack_block_ids(&queue, &ids);
+                let changed = rgb
+                    .chunks_exact(3)
+                    .zip(still.chunks_exact(3))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                println!(
+                    "leaves waving changes {changed} of {} pixels",
+                    rgb.len() / 3
+                );
+                // Three leaf blocks in view: some pixels, not most.
+                assert!(changed > 0 && changed < rgb.len() / 3 / 4, "{changed}");
+            }
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));

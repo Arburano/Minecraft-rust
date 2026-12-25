@@ -218,6 +218,8 @@ struct Game {
     post: Option<render::terrain::post::PostPass>,
     /// A hook version 2 pack's render graph, if one is active (T1-22).
     graph: Option<render::graph::exec::GraphRenderer>,
+    /// The over-budget notice was shown for this graph.
+    budget_warned: bool,
     /// Shader pack option values (`pack_option(i)`).
     pack_options: [f32; 32],
     started: Instant,
@@ -607,6 +609,7 @@ impl App {
                     frame_ms: 16.7,
                     post: None,
                     graph: None,
+                    budget_warned: false,
                     pack_options: [0.0; 32],
                     started: Instant::now(),
                     notice: None,
@@ -670,6 +673,11 @@ impl App {
                             // GPU time per stage in the F3 overlay, when the
                             // device has timestamp queries.
                             r.enable_timestamps(&gpu.device, &gpu.queue);
+                            game.view.set_pack_block_ids(
+                                &gpu.queue,
+                                game.session.registry(),
+                                &g.manifest.block_ids,
+                            );
                             graph = Some(r);
                         }
                         Err(e) => error = Some(format!("{}: {e}", pack.name)),
@@ -714,7 +722,9 @@ impl App {
         gpu.scene = post.as_ref().map(|_| scene_view(&gpu.device, &gpu.config));
         game.post = post;
         game.graph = graph;
+        game.budget_warned = false;
         game.pack_options = options;
+        self.menu.pack_gpu = None;
     }
 
     /// Writes the run's folder and deletes the route's world; then exits,
@@ -1083,6 +1093,32 @@ impl App {
             _ => None,
         }
         .unwrap_or_default();
+        // The running pack's cost for its settings tab, and one notice per
+        // pack when the frames stay over the GPU budget (ADR-0015).
+        self.menu.pack_gpu = None;
+        if let Some(g) = &mut self.game
+            && let Some(r) = &mut g.graph
+        {
+            let over_budget = r.over_budget();
+            if over_budget && !g.budget_warned && g.session.is_playing() {
+                g.budget_warned = true;
+                g.notice = Some((
+                    self.menu.strings().get("hud.pack_over_budget").to_owned(),
+                    Instant::now(),
+                ));
+            }
+            if g.paused && self.menu.in_game_screen() {
+                self.menu.pack_gpu = self.settings.shader_pack.clone().map(|pack| menu::PackGpu {
+                    pack,
+                    stages: r
+                        .stage_times()
+                        .iter()
+                        .map(|t| (t.stage.name(), t.ms))
+                        .collect(),
+                    over_budget,
+                });
+            }
+        }
         if let Some(g) = &mut self.game
             && g.name_shown.0 != g.selected
         {

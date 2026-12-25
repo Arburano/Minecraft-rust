@@ -33,6 +33,8 @@ pub const MAX_TARGETS: usize = 16;
 pub const MAX_OPTIONS_V2: usize = 32;
 /// Largest vertex displacement a pack may declare, in blocks.
 pub const MAX_DISPLACEMENT: f32 = 4.0;
+/// Entries of `block_ids` at most.
+pub const MAX_BLOCK_IDS: usize = 64;
 /// Passes per pack at most.
 pub const MAX_PASSES: usize = 32;
 
@@ -307,12 +309,41 @@ pub struct GraphManifest {
     /// temporal anti-aliasing pass; `pack_frame.jitter` holds the offsets).
     #[serde(default)]
     pub jitter: bool,
+    /// The blocks the pack wants to tell apart in `PackVertex.block_id`:
+    /// block names (`namespace:path`) or tags (`#namespace:path`). A block
+    /// gets the number (from 1) of the first entry that matches, 0 if none.
+    #[serde(default)]
+    pub block_ids: Vec<String>,
     /// Passes in file order.
     #[serde(default, rename = "pass")]
     pub passes: Vec<PassDecl>,
     /// Sliders.
     #[serde(default, rename = "option")]
     pub options: Vec<OptionDecl>,
+}
+
+/// The `block_id` of every block state for a pack's `block_ids` entries:
+/// `states` yields each state's canonical name (`namespace:path[...]`) and
+/// the tags of its block, in state order. An entry matches a block name
+/// (with or without the state's properties) or, with `#`, a tag; the id is
+/// the 1-based position of the first matching entry, 0 if none.
+#[must_use]
+pub fn pack_block_ids<'a>(
+    entries: &[String],
+    states: impl Iterator<Item = (&'a str, &'a [String])>,
+) -> Vec<u32> {
+    states
+        .map(|(name, tags)| {
+            let block = name.split_once('[').map_or(name, |(b, _)| b);
+            entries
+                .iter()
+                .position(|e| match e.strip_prefix('#') {
+                    Some(tag) => tags.iter().any(|t| t == tag),
+                    None => e == block || e == name,
+                })
+                .map_or(0, |i| i as u32 + 1)
+        })
+        .collect()
 }
 
 /// Why a graph was refused: the pass it concerns (if any) and what is wrong.
@@ -565,6 +596,24 @@ impl GraphManifest {
                 None,
                 format!("at most {MAX_PASSES} passes"),
             ));
+        }
+        if self.block_ids.len() > MAX_BLOCK_IDS {
+            return Err(GraphError::new(
+                None,
+                format!("at most {MAX_BLOCK_IDS} block_ids"),
+            ));
+        }
+        for e in &self.block_ids {
+            let name = e.strip_prefix('#').unwrap_or(e);
+            let valid = name.split_once(':').is_some_and(|(ns, path)| {
+                !ns.is_empty() && !path.is_empty() && !path.contains([':', '#', ' '])
+            });
+            if !valid {
+                return Err(GraphError::new(
+                    None,
+                    format!("block_ids entry {e:?}: expected namespace:path or #namespace:path"),
+                ));
+            }
         }
         for o in &self.options {
             if !(o.min <= o.default && o.default <= o.max) {
@@ -1361,5 +1410,44 @@ writes = ["colortex0"]
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn block_ids_follow_names_and_tags_in_order() {
+        let entries: Vec<String> = ["core:water", "#render:leaves", "core:pipe[open=true]"]
+            .map(String::from)
+            .to_vec();
+        let leaves = ["render:leaves".to_owned()];
+        let states: [(&str, &[String]); 5] = [
+            ("engine:air", &[]),
+            ("core:oak_leaves", &leaves),
+            ("core:water", &leaves),
+            ("core:pipe[open=false]", &[]),
+            ("core:pipe[open=true]", &[]),
+        ];
+        assert_eq!(
+            pack_block_ids(&entries, states.into_iter()),
+            [0, 2, 1, 0, 3]
+        );
+    }
+
+    #[test]
+    fn block_ids_must_be_names_or_tags() {
+        let manifest = |e: &str| {
+            GraphManifest::from_toml(&format!("hook_version = 2\nblock_ids = [\"{e}\"]\n"))
+                .expect("toml")
+        };
+        let limits = GraphLimits {
+            width: 64,
+            height: 64,
+            max_target_bytes: 1 << 20,
+            max_color_attachments: 8,
+            supported: &SUPPORTED_STAGES,
+        };
+        assert!(manifest("#render:leaves").validate(&limits).is_ok());
+        for bad in ["leaves", "#leaves", "a:", "a:b c"] {
+            let e = manifest(bad).validate(&limits).expect_err(bad);
+            assert!(e.message.contains("block_ids"), "{e:?}");
+        }
     }
 }

@@ -287,14 +287,31 @@ impl WorldView {
         result
     }
 
+    /// The `block_id` of every state for a version 2 pack's `block_ids`
+    /// (from the session's block names and tags).
+    pub fn set_pack_block_ids(
+        &mut self,
+        queue: &wgpu::Queue,
+        registry: &world::Registry,
+        entries: &[String],
+    ) {
+        let states = (0..registry.len())
+            .filter_map(|i| u16::try_from(i).ok())
+            .map(|i| {
+                let id = world::BlockStateId(i);
+                (registry.name(id).unwrap_or_default(), registry.tags(id))
+            });
+        let ids = render::graph::pack_block_ids(entries, states);
+        self.terrain.set_pack_block_ids(queue, &ids);
+    }
+
     /// Back to the built-in look's culling (no vertex displacement).
     pub fn drop_graph(&mut self) {
         self.terrain.set_cull_margin(0.0);
     }
 
     /// Records the frame through a render graph into `output`, after
-    /// [`Self::prepare`], then the far LOD behind it. Entity boxes are not
-    /// drawn through graphs yet.
+    /// [`Self::prepare`], with the entity boxes, then the far LOD behind it.
     pub fn render_graph(
         &mut self,
         graph: &mut render::graph::exec::GraphRenderer,
@@ -309,7 +326,7 @@ impl WorldView {
         };
         let ssao = self.ssao.as_ref().map(|(q, ..)| *q).zip(self.ssao_view);
         graph.set_ssao(device, queue, ssao);
-        graph.render(
+        graph.render_with_entities(
             device,
             queue,
             encoder,
@@ -320,6 +337,7 @@ impl WorldView {
                 sun: glam::Vec3::new(0.45, 0.8, 0.35),
                 options,
             },
+            Some(&self.boxes),
             output,
         );
         // The far LOD where the pack drew nothing (T1-31): graphs clear

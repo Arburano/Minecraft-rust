@@ -58,6 +58,18 @@ pub enum MenuAction {
     Quit,
 }
 
+/// GPU cost of the applied version 2 shader pack, shown on its settings tab
+/// (ADR-0015, decision 5).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PackGpu {
+    /// The applied pack's id.
+    pub pack: String,
+    /// Stage name and GPU milliseconds of the last measured frame.
+    pub stages: Vec<(&'static str, f32)>,
+    /// The frames stay over the GPU budget.
+    pub over_budget: bool,
+}
+
 /// Menu state.
 pub struct Menu {
     /// Open screen.
@@ -83,6 +95,8 @@ pub struct Menu {
     strings: std::sync::Arc<client::i18n::Strings>,
     packs_root: PathBuf,
     shader_cache: Option<(String, Result<ShaderPack, String>)>,
+    /// Measured cost of the running pack (`None`: none or no timestamps).
+    pub pack_gpu: Option<PackGpu>,
     /// The settings screen was opened from the pause screen.
     settings_from_game: bool,
     /// The open settings tab.
@@ -210,6 +224,7 @@ impl Menu {
         Self {
             packs_root,
             shader_cache: None,
+            pack_gpu: None,
             settings_from_game: false,
             tab: SettingsTab::Graphics,
             search: String::new(),
@@ -1486,6 +1501,40 @@ impl Menu {
                     ui.colored_label(Color32::from_rgb(255, 160, 120), e);
                 }
                 None => {}
+            }
+        }
+        self.pack_gpu_section(ui, &t);
+    }
+
+    /// The running pack's GPU time per stage and, over budget, the offer of
+    /// the built-in look. Nothing is switched without the player.
+    fn pack_gpu_section(&mut self, ui: &mut Ui, t: &client::i18n::Strings) {
+        let Some(gpu) = &self.pack_gpu else { return };
+        if self.draft.shader_pack.as_ref() != Some(&gpu.pack) || gpu.stages.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new(t.get("shaders.gpu_heading")).strong());
+        egui::Grid::new("shader_gpu").num_columns(2).show(ui, |ui| {
+            for (stage, ms) in &gpu.stages {
+                ui.label(*stage);
+                ui.label(format!("{ms:.2} ms"));
+                ui.end_row();
+            }
+        });
+        let total: f32 = gpu.stages.iter().map(|s| s.1).sum();
+        let budget = render::graph::timing::GPU_BUDGET_MS;
+        ui.label(t.fmt(
+            "shaders.gpu_total",
+            &[&format!("{total:.1}"), &format!("{budget:.1}")],
+        ));
+        if gpu.over_budget {
+            ui.colored_label(
+                Color32::from_rgb(255, 160, 120),
+                t.get("shaders.over_budget"),
+            );
+            if ui.button(t.get("shaders.use_builtin")).clicked() {
+                self.draft.shader_pack = None;
             }
         }
     }
@@ -2855,6 +2904,45 @@ mod tests {
         menu.choose_scenario(walk);
         menu.test_speed = 10_000.0;
         assert!(menu.test_run().is_ok());
+    }
+
+    #[test]
+    fn the_shader_tab_shows_the_pack_cost_and_offers_the_built_in_look() {
+        let dir = std::env::temp_dir().join(format!("client-menu-gpu-{}", std::process::id()));
+        let worlds = dir.join("worlds");
+        std::fs::create_dir_all(&worlds).expect("dir");
+        let settings = Settings {
+            shader_pack: Some("heavy".into()),
+            ..Settings::default()
+        };
+        let mut menu = Menu::new(worlds, &settings);
+        menu.set_strings(english());
+        menu.open_settings_from_game(&settings, SettingsTab::Shaders);
+        menu.pack_gpu = Some(PackGpu {
+            pack: "heavy".into(),
+            stages: vec![("shadow", 12.0), ("composite", 9.0)],
+            over_budget: true,
+        });
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let full = frame(&ctx, |ui| {
+                let _ = menu.show(&mut layer(ui), &settings);
+            });
+            texts = visible_texts(&full);
+        }
+        for want in [
+            "shadow",
+            "12.00 ms",
+            "Total 21.0 ms per frame (budget 16.7 ms at 60 FPS)",
+            "Use the built-in look",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == want),
+                "{want} not visible in {texts:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
