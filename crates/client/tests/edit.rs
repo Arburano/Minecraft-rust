@@ -111,6 +111,14 @@ fn assert_light_fresh(w: &World, around: ColumnPos) {
     }
 }
 
+/// The columns around the edits that have light (diagnostics, T1-69).
+fn lit_columns(w: &World) -> Vec<(i32, i32)> {
+    (-4..=4)
+        .flat_map(|x| (-4..=4).map(move |z| (x, z)))
+        .filter(|&(x, z)| w.light.get(SectionPos { x, y: 0, z }).is_some())
+        .collect()
+}
+
 /// The topmost block (the heightmap gives the first open cell above it).
 fn surface(map: &WorldMap, x: i32, z: i32) -> BlockPos {
     BlockPos::new(x, map.height(x, z).expect("loaded") - 1, z)
@@ -142,9 +150,13 @@ fn dig_and_place_keep_meshes_and_light_exact() {
         assert_meshes_fresh(&w, lamp);
     }
     while editor.pending_light() > 0 {
-        editor
-            .process_light(&w.map, &mut w.light, 1)
-            .expect("relight");
+        if let Err(e) = editor.process_light(&w.map, &mut w.light, 1) {
+            panic!(
+                "relight: {e}; {} edits pending; columns lit: {:?}",
+                editor.pending_light(),
+                lit_columns(&w)
+            );
+        }
     }
     for (x, z) in spots {
         assert_light_fresh(&w, ColumnPos::of_block(BlockPos::new(x, 0, z)));

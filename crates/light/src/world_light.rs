@@ -327,14 +327,19 @@ pub fn snapshot_from_world(
     props: &impl Fn(BlockStateId) -> LightProps,
     import: bool,
 ) -> Result<LightNeighborhood, WorldLightError> {
-    let mut snap = LightNeighborhood::from_props(
+    let mut snap = empty_snapshot()?;
+    reload_from_world(&mut snap, map, light, center, props, import)?;
+    Ok(snap)
+}
+
+/// A snapshot with nothing loaded yet (`reload_region` fills it).
+fn empty_snapshot() -> Result<LightNeighborhood, WorldLightError> {
+    LightNeighborhood::from_props(
         BlockPos::new(0, 0, 0),
         &vec![LightProps::AIR; VOLUME],
         &vec![false; EDGE * EDGE],
     )
-    .map_err(|_| WorldLightError::Corrupt("snapshot size"))?;
-    reload_from_world(&mut snap, map, light, center, props, import)?;
-    Ok(snap)
+    .map_err(|_| WorldLightError::Corrupt("snapshot size"))
 }
 
 /// [`snapshot_from_world`] into an existing snapshot, without allocating.
@@ -877,15 +882,20 @@ impl LightUpdates {
                     lo[1] = 0;
                 }
             }
-            let mut snap = self.scratch.take().map_or_else(
-                || snapshot_from_world(map, light, center, props, true).map(Box::new),
-                Ok,
-            )?;
+            // Empty, not loaded from the world: a whole snapshot with its
+            // frozen layer reads columns two away, which need not be lit
+            // (T1-69). The box below stays within the 3×3 columns.
+            let mut snap = self
+                .scratch
+                .take()
+                .map_or_else(|| empty_snapshot().map(Box::new), Ok)?;
             for attempt in 0..2 {
                 if attempt == 1 {
                     // A sky run moved although the box did not reach the
-                    // bottom (should not happen): redo with the whole snapshot.
-                    (lo, hi) = ([0; 3], [EDGE; 3]);
+                    // bottom (should not happen): redo down to the bottom.
+                    // Horizontally the box already covers the light's reach,
+                    // and a wider one would read columns two away (T1-69).
+                    lo[1] = 0;
                 }
                 reload_region(&mut snap, map, light, center, props, true, lo, hi)?;
                 self.revert_pending_raw(&mut snap);
