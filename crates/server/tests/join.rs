@@ -431,6 +431,16 @@ fn voxel_lod_sections_are_announced_and_served() {
         let deadline = Instant::now() + Duration::from_secs(60);
         let left = || deadline.saturating_duration_since(Instant::now());
         let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
+        // An empty request subscribes to the changes (T2-12).
+        let (mut send, _recv) = j.conn.open_bi().await?;
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: Vec::new(),
+            },
+        )
+        .await?;
         let announced = loop {
             let e =
                 tokio::time::timeout(left(), read_message::<ServerEvent>(&mut events)).await??;
@@ -451,7 +461,6 @@ fn voxel_lod_sections_are_announced_and_served() {
             .copied()
             .take(protocol::MAX_LOD_SECTION_REQUEST)
             .collect();
-        let (mut send, _recv) = j.conn.open_bi().await?;
         write_message(
             &mut send,
             &protocol::ClientEvent::LodSectionRequest {
@@ -544,6 +553,16 @@ fn voxel_lod_rings_are_generated_ahead() {
         let deadline = Instant::now() + Duration::from_secs(120);
         let left = || deadline.saturating_duration_since(Instant::now());
         let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
+        // An empty request subscribes to the changes (T2-12).
+        let (mut send, _recv) = j.conn.open_bi().await?;
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: Vec::new(),
+            },
+        )
+        .await?;
         // The footprint under the player: the one an edit there touches.
         let c = column_of(j.spawn.position);
         let under = (c.x.div_euclid(16), c.z.div_euclid(16));
@@ -600,6 +619,15 @@ fn voxel_lod_rings_are_generated_ahead() {
         let left = || deadline.saturating_duration_since(Instant::now());
         let (_, mut events) = tokio::time::timeout(left(), j.conn.accept_bi()).await??;
         let (mut send, _recv) = j.conn.open_bi().await?;
+        // An empty request subscribes to the changes (T2-12).
+        write_message(
+            &mut send,
+            &protocol::ClientEvent::LodSectionRequest {
+                dimension: j.spawn.dimension,
+                sections: Vec::new(),
+            },
+        )
+        .await?;
         write_message(
             &mut send,
             &protocol::ClientEvent::LodSectionRequest {

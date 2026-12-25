@@ -57,6 +57,11 @@ pub struct Player {
     /// The grid the player rides and its body in grid coordinates
     /// (`body` is then its place in the world).
     pub(crate) ride: Option<Ride>,
+    /// The client asked for far-LOD tiles, so it is told when they change
+    /// (T2-12).
+    pub(crate) wants_lod_tiles: bool,
+    /// The same for voxel LOD sections.
+    pub(crate) wants_lod_sections: bool,
     /// Grids the client holds, with the block revision it was sent.
     pub(crate) grids_known: BTreeMap<u64, u64>,
     pub(crate) out: UnboundedSender<ToConn>,

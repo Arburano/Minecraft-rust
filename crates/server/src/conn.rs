@@ -355,6 +355,12 @@ async fn read_client_events(
                         None
                     }
                     ClientEvent::LodRequest { dimension, tiles } => {
+                        // Only a player that asks for far LOD is told when
+                        // it changes (T2-12). Sent before the lookup.
+                        let _ = world.send(ToWorld::WantsLod {
+                            id: id.clone(),
+                            voxel: false,
+                        });
                         for tile in tiles {
                             let rx = lod.request(dimension, tile);
                             let (conn, slots) = (conn.clone(), Arc::clone(&slots));
@@ -374,6 +380,10 @@ async fn read_client_events(
                         dimension,
                         sections,
                     } => {
+                        let _ = world.send(ToWorld::WantsLod {
+                            id: id.clone(),
+                            voxel: true,
+                        });
                         // Sections dropped from memory are read from disk:
                         // off the async workers.
                         let (vl, conn, slots, section_slots) = (

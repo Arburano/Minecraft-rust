@@ -374,7 +374,8 @@ impl Node {
                     | ToWorld::ViewDistance { id, .. }
                     | ToWorld::Delivered { id, .. }
                     | ToWorld::Edit { id, .. }
-                    | ToWorld::SetGameMode { id, .. } => id.clone(),
+                    | ToWorld::SetGameMode { id, .. }
+                    | ToWorld::WantsLod { id, .. } => id.clone(),
                     _ => return,
                 };
                 if let Some(&place) = self.at.get(&id)

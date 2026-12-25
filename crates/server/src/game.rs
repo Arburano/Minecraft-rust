@@ -132,6 +132,14 @@ fn spawn_column() -> ColumnPos {
 
 /// A message from a connection to the world thread.
 pub enum ToWorld {
+    /// The player's client asked for far-LOD data: it is told from now on
+    /// when that data changes (T2-12).
+    WantsLod {
+        /// The player.
+        id: String,
+        /// Voxel LOD sections (T1-59); otherwise far-LOD tiles (T1-43).
+        voxel: bool,
+    },
     /// A player passed the handshake.
     Join {
         /// Stable player ID (hex, also the save-file name).
@@ -924,6 +932,8 @@ impl World {
                     correction: None,
                     replicator: Replicator::default(),
                     grids_known: BTreeMap::new(),
+                    wants_lod_tiles: false,
+                    wants_lod_sections: false,
                     ride: None,
                     out,
                     body: PlayerBody {
@@ -1089,6 +1099,17 @@ impl World {
                 }
             }
             ToWorld::Travel { .. } | ToWorld::Instance(_) => {}
+            ToWorld::WantsLod { id, voxel } => {
+                if let Some(r) = self.player_region(&id)
+                    && let Some(mut p) = r.player_mut(&id)
+                {
+                    if voxel {
+                        p.wants_lod_sections = true;
+                    } else {
+                        p.wants_lod_tiles = true;
+                    }
+                }
+            }
             ToWorld::Leave { id } => {
                 let Some(rid) = self.owner.remove(&id) else {
                     return;
@@ -1701,7 +1722,9 @@ impl World {
             let tiles: Vec<protocol::LodTileXz> = self.lod_dirty.drain().collect();
             for r in &self.regions {
                 for id in r.player_ids() {
-                    let Some(p) = r.player(id) else { continue };
+                    let Some(p) = r.player(id).filter(|p| p.wants_lod_tiles) else {
+                        continue;
+                    };
                     for chunk in tiles.chunks(protocol::MAX_LOD_CHANGED) {
                         let _ = p.out.send(ToConn::Event(ServerEvent::LodChanged {
                             dimension: self.dimension.0,
@@ -1724,7 +1747,9 @@ impl World {
             if !sections.is_empty() {
                 for r in &self.regions {
                     for id in r.player_ids() {
-                        let Some(p) = r.player(id) else { continue };
+                        let Some(p) = r.player(id).filter(|p| p.wants_lod_sections) else {
+                            continue;
+                        };
                         for chunk in sections.chunks(protocol::MAX_LOD_SECTIONS_CHANGED) {
                             let _ = p.out.send(ToConn::Event(ServerEvent::LodSectionsChanged {
                                 dimension: self.dimension.0,
@@ -2022,6 +2047,8 @@ impl World {
             correction: None,
             replicator: Replicator::default(),
             grids_known: BTreeMap::new(),
+            wants_lod_tiles: false,
+            wants_lod_sections: false,
             ride: None,
             out,
             body: PlayerBody {
