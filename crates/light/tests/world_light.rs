@@ -123,6 +123,40 @@ impl Rng {
     }
 }
 
+/// T1-69: relighting an edit needs only the 3×3 columns around it lit, also
+/// on the first pass of a queue (the client may not have lit further yet).
+#[test]
+fn edits_need_only_the_neighbor_columns_lit() {
+    let reg = registry();
+    let props = props_from_registry(&reg);
+    let torch = reg.state_id("core:torch").expect("torch");
+    let mut map = world(&reg, 2, 1);
+    // Cells at the corners and the middle of column (0, 0).
+    for (x, z) in [(0, 0), (15, 15), (8, 8)] {
+        let mut light = light_area(&map, 1, &reg);
+        let h = map.height(x, z).expect("loaded");
+        for (pos, id) in [
+            (BlockPos::new(x, h - 1, z), BlockStateId::AIR),
+            (BlockPos::new(x, h + 2, z), torch),
+        ] {
+            let old = map.get_block(pos).expect("loaded");
+            map.set_block(pos, id).expect("valid");
+            let mut updates = LightUpdates::new();
+            updates.record(pos, props(old));
+            while !updates.is_empty() {
+                updates
+                    .process(&map, &mut light, &props, 1)
+                    .expect("relit with 3x3 columns lit");
+            }
+        }
+        let fresh = light_area(&map, 1, &reg);
+        for sy in 0..8 {
+            let sp = SectionPos { x: 0, y: sy, z: 0 };
+            assert_eq!(light.get(sp), fresh.get(sp), "({x}, {z}), section {sp:?}");
+        }
+    }
+}
+
 #[test]
 fn queued_edits_equal_fresh_lighting() {
     let reg = registry();

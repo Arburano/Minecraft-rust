@@ -1613,7 +1613,11 @@ impl World {
             // A deterministic spread (golden angle spiral).
             let a = i as f64 * 2.399_963;
             let d = radius * ((i as f64 + 0.5) / count.max(1) as f64).sqrt();
-            let pos = DVec3::new(center.x + d * a.cos(), center.y, center.z + d * a.sin());
+            let pos = DVec3::new(
+                center.x + d * libm::cos(a),
+                center.y,
+                center.z + d * libm::sin(a),
+            );
             self.dormant.insert(id, Walker::new(id, pos, false));
             ids.push(id);
         }
@@ -2274,7 +2278,7 @@ impl World {
                 let range = f64::from(p.view * 16);
                 let near = |c: DVec3| {
                     let d = c - p.body.pos;
-                    d.x.hypot(d.z) <= range
+                    libm::hypot(d.x, d.z) <= range
                 };
                 let send: Vec<u64> = grids
                     .iter()

@@ -13,6 +13,7 @@ world = { path = "../world" }
 bevy_ecs = { workspace = true }
 rayon = { workspace = true }
 glam = { workspace = true }
+libm = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }

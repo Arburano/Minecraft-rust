@@ -8,7 +8,9 @@
 //!
 //! The same code runs on the client (prediction) and later on the server
 //! (authority); it is deterministic: the same inputs from the same state give
-//! bit-identical positions (plain `f64` arithmetic, fixed evaluation order).
+//! bit-identical positions on every platform (IEEE `f64` arithmetic in a
+//! fixed evaluation order; trigonometry from the `libm` crate, never the
+//! system's).
 
 use glam::DVec3;
 use serde::Deserialize;
@@ -479,7 +481,9 @@ pub fn step(
     body.in_fluid = touches_fluid(world, b);
 
     // Intent: horizontal acceleration along the view yaw.
-    let (s, c) = input.yaw.sin_cos();
+    // `libm`, not `f64::sin_cos`: the system libm differs between platforms
+    // and both ends must compute the same bits (T1-68).
+    let (s, c) = libm::sincos(input.yaw);
     let forward = DVec3::new(-s, 0.0, -c);
     let right = DVec3::new(c, 0.0, -s);
     let mut wish = forward * input.forward.clamp(-1.0, 1.0) + right * input.strafe.clamp(-1.0, 1.0);
@@ -991,7 +995,8 @@ mod tests {
         assert_eq!(h, GOLDEN_TRACE, "got {h:#018x}");
     }
 
-    const GOLDEN_TRACE: u64 = 0x1b52_92d4_94de_dd96;
+    // T1-68 changed it: `libm` sine and cosine instead of the system's.
+    const GOLDEN_TRACE: u64 = 0x72fc_3c0f_c148_78a1;
 
     /// A test-only profile: the default numbers plus five abilities.
     const AGILE: &str = r#"

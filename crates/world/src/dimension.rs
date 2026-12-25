@@ -78,7 +78,8 @@ impl GravitySource {
         let g = if r < self.radius {
             self.surface_gravity * r / self.radius
         } else {
-            self.surface_gravity * (self.radius / r).powi(2)
+            let q = self.radius / r;
+            self.surface_gravity * (q * q)
         };
         [d[0] / r * g, d[1] / r * g, d[2] / r * g]
     }

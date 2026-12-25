@@ -18,7 +18,8 @@ use worldgen::{GenContext, Pipeline, WorldgenConfig};
 
 /// FNV-1a of all 600 per-tick state hashes. Changing physics, the intent
 /// conversion or world generation changes it: update it deliberately.
-const GOLDEN: u32 = 0x170d_4d5d;
+/// T1-68 changed it (`libm` sine and cosine instead of the system's).
+const GOLDEN: u32 = 0xcc2f_134a;
 
 fn route(t: u32) -> (PlayerInput, f64, i32) {
     let yaw = f64::from(t) * 0.013;

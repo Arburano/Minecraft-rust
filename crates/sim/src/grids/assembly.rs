@@ -300,7 +300,9 @@ fn center_world(grid: &Grid) -> DVec3 {
     grid.pose.to_world(c)
 }
 
+// Test setup only: nothing here has to agree across platforms (T1-68).
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::super::tests::registry;
     use super::*;

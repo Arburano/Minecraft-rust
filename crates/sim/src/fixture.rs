@@ -71,7 +71,11 @@ pub fn bot_intents(ids: &[NetId], tick: Tick, out: &mut Vec<(NetId, Vec3)>) {
 
 fn direction(net_id: NetId, epoch: u64) -> Vec3 {
     let angle = (fnv_mix(net_id.0, epoch) % 10_000) as f32 / 10_000.0 * std::f32::consts::TAU;
-    Vec3::new(angle.cos() * BOT_SPEED, 0.0, angle.sin() * BOT_SPEED)
+    Vec3::new(
+        libm::cosf(angle) * BOT_SPEED,
+        0.0,
+        libm::sinf(angle) * BOT_SPEED,
+    )
 }
 
 #[cfg(test)]

@@ -824,7 +824,7 @@ impl GridWorld {
             }
             let pressure = dim.pressure_at(com_world.y) as f32;
             // Quadratic drag on the cross-section ≈ blocks^(2/3).
-            let area = (mass.solid as f32).powf(2.0 / 3.0);
+            let area = libm::powf(mass.solid as f32, 2.0 / 3.0);
             let k = dim.drag as f32 * pressure * area;
             let v = gv(body.linvel());
             body.add_force(rv(-v * v.length() * k), false);

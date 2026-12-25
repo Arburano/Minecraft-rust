@@ -162,7 +162,7 @@ pub fn apply_fly_steps(fly_speed: f64, steps: i8, range: [f64; 2]) -> f64 {
     if steps == 0 {
         return fly_speed;
     }
-    (fly_speed * 1.25f64.powi(i32::from(steps))).clamp(range[0], range[1])
+    (fly_speed * libm::pow(1.25, f64::from(steps))).clamp(range[0], range[1])
 }
 
 #[cfg(test)]

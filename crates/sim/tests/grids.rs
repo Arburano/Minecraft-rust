@@ -322,7 +322,10 @@ fn golden_run(reg: &Registry) -> Vec<GridPose> {
     let mut ship = ship_fixture(GridId(1), id(reg, "t:stone"), reg);
     ship.pose = GridPose {
         position: DVec3::new(-4.0, 24.0, 8.0),
-        rotation: Quat::from_rotation_z(0.2) * Quat::from_rotation_x(0.1),
+        // About z by 0.2 rad, about x by 0.1 rad, from `libm` so that every
+        // platform starts the golden scenario from the same bits (T1-68).
+        rotation: Quat::from_xyzw(0.0, 0.0, libm::sinf(0.1), libm::cosf(0.1))
+            * Quat::from_xyzw(libm::sinf(0.05), 0.0, 0.0, libm::cosf(0.05)),
     };
     w.insert(ship).expect("ship");
     w.insert(cube(reg, 2, "t:balloon", 2, DVec3::new(30.0, 20.0, 30.0)))
