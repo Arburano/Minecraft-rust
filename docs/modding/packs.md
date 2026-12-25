@@ -91,9 +91,18 @@ The hook interface has a version (`hook_version`). A change that breaks packs ra
 
 The player can turn optional effects off (T1-53, [ADR-0021](../adr/0021-optional-pack-passes.md)). Mark a `deferred` or `composite` pass with `when = "shadows"`, `"anti_aliasing"`, `"blur"`, `"light_rays"` or `"dynamic_light"` and it does not run with that setting off. Such a pass must write only targets it also reads, and nothing else may read a history target it writes. `pack_frame.settings` has one bit per setting that is on (1, 2, 4, 8, 16 in that order). With shadows off, `pack_shadow` returns 1 without any `when`. Shader packs change only the picture, never mechanics.
 
-Translucent passes, `setup` and colored shadows come later; a pack that declares them is refused with a message naming the pass and the built-in look stays. Examples:
+Part 2b adds blended water, block ids and the GPU cost on the settings tab:
+
+- a `gbuffer_translucent` pass draws the water, blended onto targets written earlier; `depth1` is readable after it (details in [render-graph.md](../architecture/render-graph.md));
+- `PackVertex` is `world`, `normal`, `layer` (texture layer) and `block_id`; `PackVaryings` and `PackFragment` carry eight `vec4` values, `v0` to `v7`;
+- the manifest's `block_ids` lists the blocks the pack wants to tell apart, as block names (`"core:water"`) or block tags (`"#render:leaves"`, on the leaves of the base game), at most 64. `v.block_id` is the number of the first entry that matches the block, counting from 1, and 0 for every other block. Numbers of block states differ between builds, so there is no other way to name a block;
+- a moving vertex must stay within `max_displacement`, and should depend only on its world position, so corners that neighbor faces share stay together. Faces are merged into large quads, so only their corners move; a small crack can show where a small face meets the middle of a large one;
+- while the pack runs, its settings tab shows the GPU time per stage (when the GPU can measure it). If the frames stay over 16.7 ms (the 60 FPS frame budget) for about two seconds, the game says so once and the tab offers the built-in look. It never switches by itself.
+
+`setup` and colored shadows come later; a pack that declares them is refused with a message naming the pass and the built-in look stays. Examples:
 
 - [`docs/examples/shaderpacks/sunlit-deferred/`](../examples/shaderpacks/sunlit-deferred/): G-buffer, deferred sun lighting with fog from depth, tone mapping and a vignette;
-- [`docs/examples/shaderpacks/sunlit-shadows/`](../examples/shaderpacks/sunlit-shadows/): the same with sun shadows in three cascades and temporal anti-aliasing.
+- [`docs/examples/shaderpacks/sunlit-shadows/`](../examples/shaderpacks/sunlit-shadows/): the same with sun shadows in three cascades and temporal anti-aliasing;
+- [`docs/examples/shaderpacks/breeze/`](../examples/shaderpacks/breeze/): the same with waving leaves (`block_ids`) and tinted water (`gbuffer_translucent`).
 
 Version 1 packs work unchanged.

@@ -287,6 +287,24 @@ impl WorldView {
         result
     }
 
+    /// The `block_id` of every state for a version 2 pack's `block_ids`
+    /// (from the session's block names and tags).
+    pub fn set_pack_block_ids(
+        &mut self,
+        queue: &wgpu::Queue,
+        registry: &world::Registry,
+        entries: &[String],
+    ) {
+        let states = (0..registry.len())
+            .filter_map(|i| u16::try_from(i).ok())
+            .map(|i| {
+                let id = world::BlockStateId(i);
+                (registry.name(id).unwrap_or_default(), registry.tags(id))
+            });
+        let ids = render::graph::pack_block_ids(entries, states);
+        self.terrain.set_pack_block_ids(queue, &ids);
+    }
+
     /// Back to the built-in look's culling (no vertex displacement).
     pub fn drop_graph(&mut self) {
         self.terrain.set_cull_margin(0.0);

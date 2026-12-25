@@ -58,6 +58,8 @@ fluid = false                           # grids float in it; needs collision = "
 
 Physics tags are presets applied before `[physics]`: `physics:light` (mass × ¼), `physics:heavy` (× 4), `physics:slippery` (friction 0.05), `physics:bouncy` (restitution 0.8), `physics:structural` (connects for assembly). An unknown `physics:*` tag is an error.
 
+Other tags are free for mods and packs: shader packs can name blocks by them (`block_ids`, [packs.md](packs.md)). The base game tags its leaves `render:leaves`.
+
 Every combination of `states` is a separate `BlockStateId`. Keep the number of states small: it multiplies.
 
 ## Zone (PRD §14, no. 11)

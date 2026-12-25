@@ -673,6 +673,11 @@ impl App {
                             // GPU time per stage in the F3 overlay, when the
                             // device has timestamp queries.
                             r.enable_timestamps(&gpu.device, &gpu.queue);
+                            game.view.set_pack_block_ids(
+                                &gpu.queue,
+                                game.session.registry(),
+                                &g.manifest.block_ids,
+                            );
                             graph = Some(r);
                         }
                         Err(e) => error = Some(format!("{}: {e}", pack.name)),

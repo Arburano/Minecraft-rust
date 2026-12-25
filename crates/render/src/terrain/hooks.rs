@@ -81,7 +81,7 @@ pub fn compose(path: TerrainPath, pack: Option<&str>) -> String {
 }
 
 /// Varyings a version 2 vertex hook can pass to its fragment hook.
-pub const PACK_VARYINGS: usize = 4;
+pub const PACK_VARYINGS: usize = 8;
 
 const V2_GEOMETRY_PRELUDE: &str = "
 // ---- hook version 2: geometry pass (render-graph.md) ----
@@ -90,15 +90,22 @@ struct PackVertex {
     world: vec3<f32>,
     normal: vec3<f32>,
     layer: u32,
+    // The pack's number for the block (the manifest's `block_ids`), 0 for
+    // blocks it does not name.
+    block_id: u32,
 }
 /// What it returns: the displaced world position (the engine projects it)
-/// and up to four values for the fragment hook.
+/// and up to eight values for the fragment hook.
 struct PackVaryings {
     world: vec3<f32>,
     v0: vec4<f32>,
     v1: vec4<f32>,
     v2: vec4<f32>,
     v3: vec4<f32>,
+    v4: vec4<f32>,
+    v5: vec4<f32>,
+    v6: vec4<f32>,
+    v7: vec4<f32>,
 }
 /// What the fragment hook gets.
 struct PackFragment {
@@ -113,6 +120,10 @@ struct PackFragment {
     v1: vec4<f32>,
     v2: vec4<f32>,
     v3: vec4<f32>,
+    v4: vec4<f32>,
+    v5: vec4<f32>,
+    v6: vec4<f32>,
+    v7: vec4<f32>,
 }
 ";
 
@@ -130,6 +141,7 @@ fn pack_vertex_stage(input: VertexOutput) -> VertexOutput {
     v.world = input.world;
     v.normal = input.normal;
     v.layer = input.layer;
+    v.block_id = textureLoad(layers, vec2<u32>(6u, vertex_state), 0).r;
     let r = pack_vertex(v);
     var o = input;
     o.world = r.world;
@@ -139,6 +151,10 @@ fn pack_vertex_stage(input: VertexOutput) -> VertexOutput {
     o.pack1 = r.v1;
     o.pack2 = r.v2;
     o.pack3 = r.v3;
+    o.pack4 = r.v4;
+    o.pack5 = r.v5;
+    o.pack6 = r.v6;
+    o.pack7 = r.v7;
     return o;
 }
 
@@ -173,6 +189,10 @@ fn fs_pack(in: VertexOutput) -> PackTargets {
     f.v1 = in.pack1;
     f.v2 = in.pack2;
     f.v3 = in.pack3;
+    f.v4 = in.pack4;
+    f.v5 = in.pack5;
+    f.v6 = in.pack6;
+    f.v7 = in.pack7;
     return pack_fragment(f);
 }
 ";
@@ -216,7 +236,7 @@ fn v2_pack_params(common: &str) -> String {
 fn v2_common(common: &str) -> String {
     v2_pack_params(&lf(common)).replace(
         "    @location(3) @interpolate(flat) tint: u32,\n}",
-        "    @location(3) @interpolate(flat) tint: u32,\n    @location(4) pack0: vec4<f32>,\n    @location(5) pack1: vec4<f32>,\n    @location(6) pack2: vec4<f32>,\n    @location(7) pack3: vec4<f32>,\n}",
+        "    @location(3) @interpolate(flat) tint: u32,\n    @location(4) pack0: vec4<f32>,\n    @location(5) pack1: vec4<f32>,\n    @location(6) pack2: vec4<f32>,\n    @location(7) pack3: vec4<f32>,\n    @location(9) pack4: vec4<f32>,\n    @location(10) pack5: vec4<f32>,\n    @location(11) pack6: vec4<f32>,\n    @location(12) pack7: vec4<f32>,\n}",
     )
 }
 

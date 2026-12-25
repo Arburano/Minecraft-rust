@@ -1384,6 +1384,98 @@ fn shadows_and_taa_pack_has_its_own_golden_images() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// The `block_id` of every state of the scene's registry for a pack's
+/// `block_ids`.
+fn scene_block_ids(entries: &[String]) -> Vec<u32> {
+    let reg = registry();
+    let states = (0..reg.len() as u16).map(|i| {
+        let id = BlockStateId(i);
+        (reg.name(id).unwrap_or(""), reg.tags(id))
+    });
+    render::graph::pack_block_ids(entries, states)
+}
+
+/// T1-22 part 2b: the example pack `breeze` (waving leaves through
+/// `block_ids`, tinted water through `gbuffer_translucent`, shadows, TAA)
+/// has golden images, the same on every path; without the leaves' block ids
+/// the picture of the material stand differs (only the leaves move).
+#[test]
+fn breeze_pack_has_golden_images_and_only_named_blocks_wave() {
+    let Some((_gpu, device, queue, _)) = gpu_or_skip() else {
+        return;
+    };
+    let scene = prepare_scene();
+    let t = target(&device);
+    let (pack, options) = example_pack("breeze");
+    let ids = scene_block_ids(&pack.manifest.block_ids);
+    assert!(ids.contains(&1), "the scene has leaves");
+    let mut failures = Vec::new();
+    for path in [
+        TerrainPath::PullingIndexed,
+        TerrainPath::Pulling,
+        TerrainPath::Instanced,
+    ] {
+        if path != TerrainPath::PullingIndexed && std::env::var_os("UPDATE_GOLDEN").is_some() {
+            continue;
+        }
+        let mut terrain = renderer(&device, &queue, path, &scene);
+        terrain.set_pack_block_ids(&queue, &ids);
+        terrain.set_pack_params_v2(&queue, &options, 0.0);
+        for (name, eye, dir) in cameras()
+            .into_iter()
+            .filter(|c| ["overview", "material_stand", "underwater"].contains(&c.0))
+        {
+            let shoot = |terrain: &mut TerrainRenderer| {
+                let mut graph = GraphRenderer::new(
+                    &device,
+                    terrain,
+                    &pack,
+                    FORMAT,
+                    (WIDTH, HEIGHT),
+                    &GRAPH_LIMITS,
+                )
+                .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+                let mut rgb = Vec::new();
+                for _ in 0..4 {
+                    rgb = shoot_graph(
+                        &device,
+                        &queue,
+                        terrain,
+                        &mut graph,
+                        &t,
+                        (eye, dir),
+                        options,
+                    );
+                }
+                rgb
+            };
+            let rgb = shoot(&mut terrain);
+            let golden = format!("breeze-{name}");
+            record(
+                check(&golden, &format!("{golden}-{path:?}"), &rgb),
+                &mut failures,
+            );
+            if name == "material_stand" && path == TerrainPath::PullingIndexed {
+                terrain.set_pack_block_ids(&queue, &[]);
+                let still = shoot(&mut terrain);
+                terrain.set_pack_block_ids(&queue, &ids);
+                let changed = rgb
+                    .chunks_exact(3)
+                    .zip(still.chunks_exact(3))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                println!(
+                    "leaves waving changes {changed} of {} pixels",
+                    rgb.len() / 3
+                );
+                // Three leaf blocks in view: some pixels, not most.
+                assert!(changed > 0 && changed < rgb.len() / 3 / 4, "{changed}");
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 /// The cascades are drawn and the shadows darken part of the picture:
 /// the same pack with `pack_shadow` replaced by full light differs.
 #[test]

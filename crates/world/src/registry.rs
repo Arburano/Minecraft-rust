@@ -414,6 +414,7 @@ impl RegistryBuilder {
             props: Vec::new(),
             physics: Vec::new(),
             hardness: Vec::new(),
+            tags: Vec::new(),
             by_name: HashMap::new(),
             drops: Vec::new(),
             items: Vec::new(),
@@ -464,6 +465,8 @@ pub struct Registry {
     props: Vec<BlockProps>,
     physics: Vec<BlockPhysics>,
     hardness: Vec<Option<f32>>,
+    /// The block's tags per state (shared between its states).
+    tags: Vec<std::sync::Arc<[String]>>,
     by_name: HashMap<String, BlockStateId>,
     /// What digging each state gives (air = nothing), T1-58.
     drops: Vec<BlockStateId>,
@@ -531,6 +534,7 @@ impl Registry {
             .try_fold(1usize, |acc, (_, values)| acc.checked_mul(values.len()))
             .filter(|&t| self.entries.len() + t <= usize::from(u16::MAX) + 1)
             .ok_or(RegistryError::TooManyStates)?;
+        let tags: std::sync::Arc<[String]> = def.tags.clone().into();
         for n in 0..total {
             let name = if def.states.is_empty() {
                 def.id.clone()
@@ -550,6 +554,7 @@ impl Registry {
             self.props.push(def.props);
             self.physics.push(def.physics);
             self.hardness.push(def.hardness);
+            self.tags.push(std::sync::Arc::clone(&tags));
         }
         Ok(())
     }
@@ -598,6 +603,12 @@ impl Registry {
     #[must_use]
     pub fn hardness(&self, id: BlockStateId) -> Option<f32> {
         self.hardness.get(usize::from(id.0)).copied().flatten()
+    }
+
+    /// The tags of the state's block (empty for unknown IDs).
+    #[must_use]
+    pub fn tags(&self, id: BlockStateId) -> &[String] {
+        self.tags.get(usize::from(id.0)).map_or(&[], |t| t)
     }
 
     /// Canonical string ID of a state, e.g. `mod:pipe[facing=north,waterlogged=false]`.

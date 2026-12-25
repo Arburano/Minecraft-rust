@@ -47,8 +47,13 @@ struct VertexOutput {
     @location(3) @interpolate(flat) tint: u32,
 }
 
+// The block state of the vertex being decoded (hook version 2 reads its
+// pack block id).
+var<private> vertex_state: u32;
+
 fn terrain_vertex(quad: vec2<u32>, corner: u32, slot: u32) -> VertexOutput {
     let dir = quad.y >> 29u;
+    vertex_state = quad.y & 65535u;
     let p = quad_position(quad, corner);
     let world = vec3<f32>(batches[slot].xyz) + vec3<f32>(p);
     let rel = vec3<f32>(batches[slot].xyz - camera.origin.xyz) + vec3<f32>(p);
