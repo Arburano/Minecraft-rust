@@ -1,0 +1,6 @@
+warm-up 9.2 s: 452 live columns, 753 cached; 1 regions with players
+100 players, 1 clusters, 3 region threads (4 logical CPUs), 598 ticks:
+            tick: p50 3.32 ms, p95 7.23 ms, p99 8.67 ms, max 9.58 ms
+        simulate: p50 3.12 ms, p95 7.01 ms, p99 8.43 ms, max 9.32 ms
+  slowest region: p50 2.96 ms, p95 3.88 ms, p99 7.05 ms, max 7.43 ms
+      sequential: p50 0.17 ms, p95 0.30 ms, p99 0.42 ms, max 2.56 ms

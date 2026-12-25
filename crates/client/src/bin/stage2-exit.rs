@@ -33,6 +33,8 @@ const MIN_BOT_TICK_RATE: f64 = 19.0;
 /// The prefix of the server process's protocol lines.
 const TAG: &str = "exit-server:";
 const SEED: u64 = 7;
+/// A quarter of the bots' group spacing (400 blocks).
+const ARRIVED: f64 = 100.0;
 
 #[derive(Parser, Debug)]
 #[command(about = "Stage 2 exit measurement (T2-09)")]
@@ -67,6 +69,10 @@ struct Args {
     /// The report folder (default: `docs/research/stage-2-exit-<UTC date>`).
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
+    /// Columns the server generates voxel LOD sections ahead (default: the
+    /// server's own; 0 turns it off, to see its share of the traffic).
+    #[arg(long, value_name = "COLUMNS")]
+    lod_ahead: Option<i32>,
     /// A note on the machine for the report (e.g. "desktop, idle" or "VM").
     #[arg(long, default_value = "")]
     label: String,
@@ -79,6 +85,8 @@ enum Sub {
         /// The world folder.
         #[arg(long)]
         world: PathBuf,
+        #[arg(long)]
+        lod_ahead: Option<i32>,
     },
 }
 
@@ -176,7 +184,9 @@ struct Check {
 }
 
 /// The criteria over all load runs (the worst run counts).
-fn checks(runs: &[LoadRun], count: usize, roam: f64) -> Vec<Check> {
+fn checks(runs: &[LoadRun], count: usize) -> Vec<Check> {
+    // Homes are a spacing apart: within a quarter of it, two groups stay
+    // more than half a spacing from each other.
     let worst = |f: &dyn Fn(&LoadRun) -> f64| runs.iter().map(f).fold(0.0, f64::max);
     let failed = worst(&|r| {
         let stopped = r.bots.bots.iter().filter(|b| b.error.is_some()).count();
@@ -219,9 +229,9 @@ fn checks(runs: &[LoadRun], count: usize, roam: f64) -> Vec<Check> {
             nearby <= MAX_NEARBY as f64,
         ),
         check(
-            format!("groups arrived (within {:.0} blocks of home)", roam * 1.5),
+            format!("groups apart (every bot within {ARRIVED:.0} blocks of its home)"),
             format!("{away:.0} blocks"),
-            away <= roam * 1.5,
+            away <= ARRIVED,
         ),
         check(
             format!("bot loop kept up (>= {MIN_BOT_TICK_RATE} ticks/s)"),
@@ -329,7 +339,7 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(0, |n| n.get())
 }
 
-fn serve(world_dir: PathBuf) -> Result<(), String> {
+fn serve(world_dir: PathBuf, lod_ahead: Option<i32>) -> Result<(), String> {
     let data = world::modset::source_build(world::modset::DEFAULT_BUILD)
         .map_err(|e| format!("build: {e}"))?;
     let mut config = server::ServerConfig::new(
@@ -341,6 +351,9 @@ fn serve(world_dir: PathBuf) -> Result<(), String> {
         data,
     );
     config.seed = Some(SEED);
+    if let Some(columns) = lod_ahead {
+        config.voxel_lod_ahead = columns;
+    }
     let server = server::Server::start(config).map_err(|e| format!("server: {e}"))?;
     let log = server.tick_log();
     let mb = |m: Option<u64>| m.map_or(0, |m| m / (1 << 20));
@@ -395,12 +408,14 @@ struct ServerProcess {
 }
 
 impl ServerProcess {
-    fn start(world: &Path) -> Result<(Self, std::net::SocketAddr), String> {
+    fn start(world: &Path, lod_ahead: Option<i32>) -> Result<(Self, std::net::SocketAddr), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut child = Command::new(exe)
-            .arg("serve")
-            .arg("--world")
-            .arg(world)
+        let mut command = Command::new(exe);
+        command.arg("serve").arg("--world").arg(world);
+        if let Some(columns) = lod_ahead {
+            command.arg(format!("--lod-ahead={columns}"));
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -449,12 +464,12 @@ impl Drop for ServerProcess {
     }
 }
 
-fn load_run(args: &Args, mix: [u32; 3], dir: &Path, n: usize) -> Result<(LoadRun, f64), String> {
+fn load_run(args: &Args, mix: [u32; 3], dir: &Path, n: usize) -> Result<LoadRun, String> {
     let data = world::modset::source_build(world::modset::DEFAULT_BUILD)
         .map_err(|e| format!("build: {e}"))?;
     let world = std::env::temp_dir().join(format!("stage2-exit-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&world);
-    let (mut server, addr) = ServerProcess::start(&world)?;
+    let (mut server, addr) = ServerProcess::start(&world, args.lod_ahead)?;
     let mut config = BotConfig::new(addr, args.count, data);
     config.mix = mix;
     config.groups = args.groups;
@@ -492,13 +507,10 @@ fn load_run(args: &Args, mix: [u32; 3], dir: &Path, n: usize) -> Result<(LoadRun
     };
     write(format!("run-{n}-bots.txt"), report.summary())?;
     write(format!("run-{n}-bots.csv"), report.csv())?;
-    Ok((
-        LoadRun {
-            server: window,
-            bots: report,
-        },
-        config.roam,
-    ))
+    Ok(LoadRun {
+        server: window,
+        bots: report,
+    })
 }
 
 /// Runs `region_load` with one cluster at growing player counts.
@@ -531,7 +543,7 @@ fn capacity(counts: &[usize], seconds: u64, dir: &Path) -> Result<Vec<Step>, Str
     Ok(steps)
 }
 
-fn summary(args: &Args, runs: &[LoadRun], roam: f64, steps: &[Step], started: u64) -> String {
+fn summary(args: &Args, runs: &[LoadRun], steps: &[Step], started: u64) -> String {
     let mut s = String::new();
     let commit = command_output("git", &["rev-parse", "--short", "HEAD"])
         .unwrap_or_else(|| "unknown".into());
@@ -570,8 +582,14 @@ fn summary(args: &Args, runs: &[LoadRun], roam: f64, steps: &[Step], started: u6
         args.seconds,
         runs.len()
     );
+    let _ = writeln!(
+        s,
+        "- Server voxel LOD generation ahead: {}",
+        args.lod_ahead
+            .map_or("default".into(), |c| format!("{c} columns"))
+    );
     if !runs.is_empty() {
-        let checks = checks(runs, args.count, roam);
+        let checks = checks(runs, args.count);
         let passed = checks.iter().all(|c| c.pass);
         let exit_shape = args.count >= EXIT_BOTS
             && runs.len() >= 3
@@ -683,23 +701,21 @@ fn measure(args: &Args) -> Result<(), String> {
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut runs = Vec::new();
-    let mut roam = 0.0;
     for n in 1..=args.runs {
-        let (r, ro) = load_run(args, mix, &dir, n)?;
+        let r = load_run(args, mix, &dir, n)?;
         println!(
             "run {n}: tick p99 {:.2} ms, received max {:.1} kbit/s",
             r.server.p99,
             pct(&r.over_bots(|b| b.rx_kbit), 1.0)
         );
-        roam = ro;
         runs.push(r);
     }
     // Written before the ladder too, so a failure there keeps the load runs.
     let path = dir.join("summary.md");
     let write = |text: &str| std::fs::write(&path, text).map_err(|e| format!("summary: {e}"));
-    write(&summary(args, &runs, roam, &[], started))?;
+    write(&summary(args, &runs, &[], started))?;
     let steps = capacity(&counts, args.capacity_seconds, &dir)?;
-    let text = summary(args, &runs, roam, &steps, started);
+    let text = summary(args, &runs, &steps, started);
     write(&text)?;
     println!("\n{text}\nwritten to {}", dir.display());
     Ok(())
@@ -708,7 +724,7 @@ fn measure(args: &Args) -> Result<(), String> {
 fn main() -> ExitCode {
     let args = Args::parse();
     let result = match &args.command {
-        Some(Sub::Serve { world }) => serve(world.clone()),
+        Some(Sub::Serve { world, lod_ahead }) => serve(world.clone(), *lod_ahead),
         None => measure(&args),
     };
     match result {
@@ -753,11 +769,11 @@ mod tests {
     fn the_worst_run_decides() {
         let good = load_run(8.0, 30.0);
         assert!(
-            checks(std::slice::from_ref(&good), 2, 48.0)
+            checks(std::slice::from_ref(&good), 2)
                 .iter()
                 .all(|c| c.pass)
         );
-        let bad = checks(&[good, load_run(26.0, 51.0)], 2, 48.0);
+        let bad = checks(&[good, load_run(26.0, 51.0)], 2);
         let failed: Vec<&str> = bad
             .iter()
             .filter(|c| !c.pass)

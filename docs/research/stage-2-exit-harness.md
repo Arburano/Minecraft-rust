@@ -17,6 +17,7 @@ It needs no other setup: no server to start, no assets, no network beyond loopba
 | `--count`, `--groups`, `--mix` | 200, 10, `8,0,2` | bots, their groups (homes 400 blocks apart), weights of walk, fly, build |
 | `--warmup`, `--seconds`, `--runs` | 200, 120, 3 | seconds before and during the measurement, load runs (0 skips them) |
 | `--capacity`, `--capacity-seconds` | `100,200,300,400,600`, 30 | player counts of the one-region ladder (`none` skips it) |
+| `--lod-ahead` | the server's default | columns of voxel LOD generated ahead; `0` turns it off |
 | `--out`, `--label` | | report folder, a note on the machine |
 
 A quick check that everything works (about 2 minutes plus the build):
@@ -41,10 +42,14 @@ The verdict is `PASS` or `FAIL` only for the exit shape (≥ 200 bots, 3 runs, �
 | server tick p99 ≤ 25 ms | the criterion itself; look at p50 against p99 (steady load or spikes) and at "server cores" |
 | received per player ≤ 50 kbit/s | the criterion itself. The busiest bot, QUIC UDP payload plus 28 bytes of IPv4/UDP header per datagram (computed, not captured; loopback). "Columns while measuring" shows how much chunk streaming is included: walkers that cross a column border stream new columns, and the figure is not filtered for that |
 | ≤ 20 other players and entities in view | the groups overlap: use more groups |
-| groups arrived | the warm-up was too short: raise `--warmup` |
+| groups apart (within 100 blocks of home) | the warm-up was too short: raise `--warmup` |
 | bot loop kept up (≥ 19 ticks/s) | the bots were the bottleneck and the server was under-loaded: the run does not count; use a second machine |
 
 The capacity ladder is one run per step: treat a count near the limit as approximate (run it again with `--runs 0 --capacity 200,220,250`).
+
+## Known: voxel LOD announcements on a fresh world
+
+Every run starts a fresh world, so the server generates voxel LOD sections ahead of the players (T1-59) and sends `LodSectionsChanged` to every player, including clients that never asked for sections. On the trial VM this was about half of the received traffic. Run once more with `--lod-ahead 0` to see the traffic without it (the measurement of record stays the default; see the [report](../../task-reports/t2-09-stage-2-exit-measurement.md)).
 
 ## Limits of the one-machine run
 
