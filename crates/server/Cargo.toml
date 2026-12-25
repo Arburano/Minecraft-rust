@@ -23,6 +23,7 @@ thread-priority = { workspace = true }
 bevy_ecs = { workspace = true }
 rayon = { workspace = true }
 glam = { workspace = true }
+libm = { workspace = true }
 quinn = { workspace = true }
 tokio = { workspace = true }
 # Self-signed certificate for offline mode (LAN / loopback only, legal.md rule 7);

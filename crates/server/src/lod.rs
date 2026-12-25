@@ -465,7 +465,7 @@ fn statistical_canopy(
         return None;
     }
     let crown = f64::from((2 * worldgen::stages::CROWN_RADIUS + 1).pow(2));
-    let covered = 1.0 - (-biome.trees_per_column * crown / 256.0).exp();
+    let covered = 1.0 - libm::exp(-biome.trees_per_column * crown / 256.0);
     if covered < f64::from(canopy_threshold(lod::MAX_LEVEL)) {
         return None;
     }

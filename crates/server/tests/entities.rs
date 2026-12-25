@@ -6,6 +6,9 @@
 //! positions stay continuous; the path-request budget per region and tick
 //! is respected.
 
+// The measurements below check ranges, not bits shared across platforms (T1-68).
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;

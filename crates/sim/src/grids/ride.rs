@@ -48,7 +48,7 @@ fn rotation(pose: &GridPose) -> DQuat {
 #[must_use]
 pub fn grid_yaw(pose: &GridPose) -> f64 {
     let forward = rotation(pose) * DVec3::NEG_Z;
-    (-forward.x).atan2(-forward.z)
+    libm::atan2(-forward.x, -forward.z)
 }
 
 /// A rider's position in the world.
@@ -162,7 +162,9 @@ pub fn leave(grid: &Grid, local: &PlayerBody, tick_rate: f64) -> PlayerBody {
     }
 }
 
+// Test setup only: nothing here has to agree across platforms (T1-68).
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::super::tests::registry;
     use super::super::{GridId, GridVelocity};

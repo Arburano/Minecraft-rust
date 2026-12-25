@@ -227,7 +227,7 @@ impl Walker {
             }
             self.last_gap = gap;
             // yaw 0 looks towards −Z; positive turns towards −X.
-            self.yaw = (-dx).atan2(-dz);
+            self.yaw = libm::atan2(-dx, -dz);
             return PlayerInput {
                 forward: 1.0,
                 jump: f64::from(w.y) > self.body.pos.y + 0.4 && self.body.on_ground,

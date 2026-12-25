@@ -1065,7 +1065,8 @@ impl Region {
                 .iter()
                 .filter(|(id, _, _)| *id != own)
                 .filter_map(|&(id, pos, state)| {
-                    let h = ((pos.x - me.x).powi(2) + (pos.z - me.z).powi(2)).sqrt();
+                    let (dx, dz) = (pos.x - me.x, pos.z - me.z);
+                    let h = (dx * dx + dz * dz).sqrt();
                     (h <= radius).then_some(Candidate {
                         id,
                         state,

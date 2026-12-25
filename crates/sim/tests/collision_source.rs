@@ -6,6 +6,9 @@
 //! masks, mesher) leaves collision queries and raycasts unchanged, while
 //! changing its collision shape does change them.
 
+// Test setup only: nothing here has to agree across platforms (T1-68).
+#![allow(clippy::disallowed_methods)]
+
 use std::sync::Arc;
 
 use glam::DVec3;

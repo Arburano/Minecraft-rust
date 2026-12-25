@@ -440,7 +440,9 @@ impl Reader<'_> {
     }
 }
 
+// Test setup only: nothing here has to agree across platforms (T1-68).
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 pub(crate) mod tests {
     use super::*;
     use world::{BlockDef, RegistryBuilder};
