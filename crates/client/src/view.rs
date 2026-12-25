@@ -311,8 +311,7 @@ impl WorldView {
     }
 
     /// Records the frame through a render graph into `output`, after
-    /// [`Self::prepare`], then the far LOD behind it. Entity boxes are not
-    /// drawn through graphs yet.
+    /// [`Self::prepare`], with the entity boxes, then the far LOD behind it.
     pub fn render_graph(
         &mut self,
         graph: &mut render::graph::exec::GraphRenderer,
@@ -327,7 +326,7 @@ impl WorldView {
         };
         let ssao = self.ssao.as_ref().map(|(q, ..)| *q).zip(self.ssao_view);
         graph.set_ssao(device, queue, ssao);
-        graph.render(
+        graph.render_with_entities(
             device,
             queue,
             encoder,
@@ -338,6 +337,7 @@ impl WorldView {
                 sun: glam::Vec3::new(0.45, 0.8, 0.35),
                 options,
             },
+            Some(&self.boxes),
             output,
         );
         // The far LOD where the pack drew nothing (T1-31): graphs clear

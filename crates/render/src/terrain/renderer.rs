@@ -20,6 +20,7 @@ use super::arena::RangeArena;
 use super::culling::{Frustum, visible_face_mask};
 use super::light_atlas::{ATLAS_BRICKS, INDIRECTION, LightAtlas, SectionLightData};
 use crate::RenderPath;
+use crate::entities::{BoxInstance, BoxRenderer};
 
 /// Terrain drawing variant: the two T0-06 paths plus the indexed form of B
 /// (open question 13 compares all three on real terrain).
@@ -1239,6 +1240,95 @@ impl TerrainRenderer {
             "fs_pack",
             !blend,
         ))
+    }
+
+    /// Entity boxes in a graph pass writing `targets`: through the pack's
+    /// `pack_vertex` / `pack_fragment`, or (`pack` is `None`) with the
+    /// built-in look into one `colortex0`. The composed shader is validated
+    /// first.
+    pub fn entity_pipeline(
+        &self,
+        device: &wgpu::Device,
+        pack: Option<&str>,
+        targets: &[(String, wgpu::TextureFormat)],
+    ) -> Result<wgpu::RenderPipeline, String> {
+        let names: Vec<&str> = targets.iter().map(|(n, _)| n.as_str()).collect();
+        let source = super::hooks::compose_entities(pack, &names);
+        super::hooks::validate(&source)?;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("graph entity boxes"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("graph entity boxes"),
+            bind_group_layouts: &[Some(&self.layout0)],
+            immediate_size: 0,
+        });
+        let states: Vec<Option<wgpu::ColorTargetState>> = targets
+            .iter()
+            .map(|(_, f)| {
+                Some(wgpu::ColorTargetState {
+                    format: *f,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })
+            })
+            .collect();
+        Ok(
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("graph entity boxes"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_box"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<BoxInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x3, 2 => Float32x4
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_box"),
+                    compilation_options: Default::default(),
+                    targets: &states,
+                }),
+                multiview_mask: None,
+                cache: None,
+            }),
+        )
+    }
+
+    /// Draws the boxes `boxes` holds with a pipeline of
+    /// [`Self::entity_pipeline`], in a pass with the terrain's depth.
+    pub fn render_entities(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        boxes: &BoxRenderer,
+    ) {
+        let Some((instances, count)) = boxes.instances() else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.bind0, &[]);
+        pass.set_vertex_buffer(0, instances.slice(..));
+        pass.draw(0..36, 0..count);
     }
 
     /// Draws what the last `prepare` selected with another pipeline (render

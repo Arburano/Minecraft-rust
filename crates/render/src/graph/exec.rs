@@ -18,6 +18,7 @@ use super::{
     GraphError, GraphLimits, GraphManifest, PackSetting, PackSettings, ShadowDecl, Stage,
     ValidGraph,
 };
+use crate::entities::BoxRenderer;
 use crate::ssao::{SsaoPass, SsaoQuality, SsaoView};
 use crate::terrain::camera::{look_to, orthographic};
 use crate::terrain::hooks::{ReadKind, compose_fullscreen, shadow_sampler_binding, validate};
@@ -176,6 +177,14 @@ pub fn jitter_pixels(index: u32) -> [f32; 2] {
     [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
 }
 
+/// A pack's `gbuffer_opaque` pass: terrain, entity boxes and the slots it
+/// writes.
+struct GeometryPass {
+    terrain: wgpu::RenderPipeline,
+    entities: wgpu::RenderPipeline,
+    targets: Vec<usize>,
+}
+
 /// The shadow maps and how they are drawn.
 struct ShadowMaps {
     decl: ShadowDecl,
@@ -212,13 +221,15 @@ pub struct GraphRenderer {
     graph: ValidGraph,
     max_displacement: f32,
     targets: Targets,
-    geometry: Vec<(wgpu::RenderPipeline, Vec<usize>)>,
+    geometry: Vec<GeometryPass>,
     /// `gbuffer_translucent` passes: blended, after the deferred passes.
     translucent: Vec<(wgpu::RenderPipeline, Vec<usize>)>,
     /// How many of `fullscreen` are deferred passes (they run before the
     /// translucent ones).
     deferred_count: usize,
     builtin: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// Entity boxes of the built-in opaque pass.
+    builtin_entities: Option<wgpu::RenderPipeline>,
     fullscreen: Vec<FullscreenPass>,
     /// The stage of each of `fullscreen`.
     fullscreen_stages: Vec<Stage>,
@@ -337,7 +348,14 @@ impl GraphRenderer {
                     if blend {
                         translucent.push((pipeline, io.writes.clone()));
                     } else {
-                        geometry.push((pipeline, io.writes.clone()));
+                        let entities = terrain
+                            .entity_pipeline(device, Some(code), &targets)
+                            .map_err(err)?;
+                        geometry.push(GeometryPass {
+                            terrain: pipeline,
+                            entities,
+                            targets: io.writes.clone(),
+                        });
                     }
                 }
                 Stage::Deferred | Stage::Composite | Stage::Final => {
@@ -428,6 +446,20 @@ impl GraphRenderer {
                 terrain.builtin_translucent_pipeline(device, format),
             )
         });
+        let builtin_entities = match graph.builtin_color {
+            None => None,
+            Some(slot) => {
+                let format = graph.slots[slot].format.wgpu();
+                Some(
+                    terrain
+                        .entity_pipeline(device, None, &[("colortex0".into(), format)])
+                        .map_err(|message| GraphError {
+                            pass: Some("gbuffer_opaque/built-in".into()),
+                            message,
+                        })?,
+                )
+            }
+        };
         // The built-in final pass copies colortex0 to the output.
         let blit = match (final_pass, graph.output) {
             (Some(p), _) => Some(p),
@@ -460,6 +492,7 @@ impl GraphRenderer {
             translucent,
             deferred_count,
             builtin,
+            builtin_entities,
             fullscreen,
             fullscreen_stages,
             blit,
@@ -605,8 +638,7 @@ impl GraphRenderer {
         }
     }
 
-    /// Records one frame into `encoder`, ending in `output`. The terrain
-    /// renderer must have been prepared for this frame's camera.
+    /// [`Self::render_with_entities`] without entities.
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -614,6 +646,24 @@ impl GraphRenderer {
         encoder: &mut wgpu::CommandEncoder,
         terrain: &mut TerrainRenderer,
         frame: &FrameParams,
+        output: &wgpu::TextureView,
+    ) {
+        self.render_with_entities(device, queue, encoder, terrain, frame, None, output);
+    }
+
+    /// Records one frame into `encoder`, ending in `output`. The terrain
+    /// renderer must have been prepared for this frame's camera, and
+    /// `entities` (the boxes drawn after the terrain in every opaque pass;
+    /// they cast no shadows) too.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_entities(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        terrain: &mut TerrainRenderer,
+        frame: &FrameParams,
+        entities: Option<&BoxRenderer>,
         output: &wgpu::TextureView,
     ) {
         if let Some(t) = &mut self.timer {
@@ -728,7 +778,12 @@ impl GraphRenderer {
         };
 
         if self.graph.custom_gbuffer {
-            for (pipeline, targets) in &self.geometry {
+            for GeometryPass {
+                terrain: pipeline,
+                entities: entity_pipeline,
+                targets,
+            } in &self.geometry
+            {
                 let timed = self
                     .timer
                     .as_mut()
@@ -750,6 +805,9 @@ impl GraphRenderer {
                     ..Default::default()
                 });
                 terrain.render_with(&mut pass, pipeline);
+                if let Some(boxes) = entities {
+                    terrain.render_entities(&mut pass, entity_pipeline, boxes);
+                }
                 // A pack without `gbuffer_translucent` draws the translucent
                 // layer through its opaque pipeline, as before the split
                 // (T1-41).
@@ -776,6 +834,9 @@ impl GraphRenderer {
             match &self.builtin {
                 Some((p, _)) => terrain.render_with(&mut pass, p),
                 None => terrain.render(&mut pass),
+            }
+            if let (Some(p), Some(boxes)) = (&self.builtin_entities, entities) {
+                terrain.render_entities(&mut pass, p, boxes);
             }
             let own_translucent = self.graph.custom_translucent;
             let translucent = |pass: &mut wgpu::RenderPass<'_>| {

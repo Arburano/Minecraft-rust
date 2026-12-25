@@ -197,6 +197,96 @@ fn fs_pack(in: VertexOutput) -> PackTargets {
 }
 ";
 
+/// The geometry of entity boxes through a version 2 pass (the instances of
+/// `render::entities::BoxInstance`): the box vertex goes through the pack's
+/// vertex hook and its pixel through `pack_fragment`, with the box color as
+/// albedo (packed into `tint`). `layer` is 0xffffffff, `block_id` is 0 (the
+/// state the engine never names).
+const V2_BOX_ENTRY: &str = "
+@vertex
+fn vs_box(
+    @builtin(vertex_index) vi: u32,
+    @location(0) min: vec3<f32>,
+    @location(1) size: vec3<f32>,
+    @location(2) color: vec4<f32>,
+) -> VertexOutput {
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let face = vi / 6u;
+    let uv = quad[vi % 6u];
+    var p = vec3<f32>(0.0);
+    var normal = vec3<f32>(0.0);
+    switch face {
+        case 0u: { p = vec3<f32>(uv.x, 1.0, uv.y); normal = vec3<f32>(0.0, 1.0, 0.0); }
+        case 1u: { p = vec3<f32>(uv.y, 0.0, uv.x); normal = vec3<f32>(0.0, -1.0, 0.0); }
+        case 2u: { p = vec3<f32>(1.0, uv.x, uv.y); normal = vec3<f32>(1.0, 0.0, 0.0); }
+        case 3u: { p = vec3<f32>(0.0, uv.y, uv.x); normal = vec3<f32>(-1.0, 0.0, 0.0); }
+        case 4u: { p = vec3<f32>(uv.y, uv.x, 1.0); normal = vec3<f32>(0.0, 0.0, 1.0); }
+        default: { p = vec3<f32>(uv.x, uv.y, 0.0); normal = vec3<f32>(0.0, 0.0, -1.0); }
+    }
+    let world = min + p * size;
+    var out: VertexOutput;
+    out.world = world;
+    out.rel = min - vec3<f32>(camera.origin.xyz) + p * size;
+    out.clip = camera.view_proj_rel * vec4<f32>(out.rel, 1.0);
+    out.normal = normal;
+    out.layer = 0xffffffffu;
+    out.tint = pack4x8unorm(color);
+    // State 0 is air: its pack block id is 0.
+    vertex_state = 0u;
+    return pack_vertex_stage(out);
+}
+
+@fragment
+fn fs_box(in: VertexOutput) -> PackTargets {
+    let light = light_at(rel_cell(in.rel + in.normal * 0.5));
+    var f: PackFragment;
+    f.albedo = unpack4x8unorm(in.tint);
+    f.normal = in.normal;
+    f.world = in.world;
+    f.uv = vec2<f32>(0.0);
+    f.block_light = light.x;
+    f.sky_light = light.y;
+    f.daylight = camera.position.w;
+    f.v0 = in.pack0;
+    f.v1 = in.pack1;
+    f.v2 = in.pack2;
+    f.v3 = in.pack3;
+    f.v4 = in.pack4;
+    f.v5 = in.pack5;
+    f.v6 = in.pack6;
+    f.v7 = in.pack7;
+    return pack_fragment(f);
+}
+";
+
+/// Entity boxes drawn by the built-in opaque pass of a graph: the forward
+/// boxes' look (fixed face shade, fog) into `colortex0`.
+const BUILTIN_BOX_FRAGMENT: &str = "
+fn pack_fragment(f: PackFragment) -> PackTargets {
+    let n = f.normal;
+    let shade = select(select(0.8, 0.65, n.z != 0.0), select(0.5, 1.0, n.y > 0.0), n.y != 0.0);
+    var t: PackTargets;
+    t.colortex0 = vec4<f32>(pack_fog(f.albedo.rgb * shade, f.world, camera.position.xyz, camera.sky.rgb, camera.fog.x, camera.fog.y), 1.0);
+    return t;
+}
+";
+
+/// The shader of entity boxes in a graph pass writing `writes`: through the
+/// pack's hooks, or (`pack` is `None`, `writes` = `colortex0`) with the
+/// built-in look.
+#[must_use]
+pub fn compose_entities(pack: Option<&str>, writes: &[&str]) -> String {
+    compose_v2_with_entry(
+        pack.unwrap_or(BUILTIN_BOX_FRAGMENT),
+        writes,
+        include_str!("terrain-common.wgsl"),
+        V2_BOX_ENTRY,
+    )
+}
+
 /// `struct PackTargets` with one `vec4<f32>` output per written target.
 fn targets_struct(writes: &[&str]) -> String {
     let mut s = String::from("struct PackTargets {\n");
@@ -257,7 +347,6 @@ fn compose_geometry_v2_from(
     writes: &[&str],
     common_source: &str,
 ) -> String {
-    let common = v2_common(common_source);
     let entry = match path {
         TerrainPath::Pulling => include_str!("terrain-pulling.wgsl"),
         TerrainPath::PullingIndexed => include_str!("terrain-pulling-indexed.wgsl"),
@@ -277,6 +366,13 @@ fn compose_geometry_v2_from(
         )
         .collect::<Vec<_>>()
         .join("\n");
+    compose_v2_with_entry(pack, writes, common_source, &entry)
+}
+
+/// The common terrain source, the pack and its built-in hooks, with `entry`
+/// (the vertex entry points) at the end.
+fn compose_v2_with_entry(pack: &str, writes: &[&str], common_source: &str, entry: &str) -> String {
+    let common = v2_common(common_source);
     let mut out = String::with_capacity(common.len() + entry.len() + pack.len() + 4096);
     out.push_str(&common);
     out.push_str(include_str!("quad-decode.wgsl"));
@@ -297,7 +393,7 @@ fn compose_geometry_v2_from(
         }
     }
     out.push_str(V2_GEOMETRY_ENTRY);
-    out.push_str(&entry);
+    out.push_str(entry);
     out
 }
 
@@ -634,6 +730,26 @@ fn pack_vertex(v: PackVertex) -> PackVaryings {
             &["colortex0"],
         );
         assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn entity_boxes_compose_with_a_pack_and_built_in() {
+        validate(&compose_entities(None, &["colortex0"])).expect("built-in boxes");
+        let pack = "
+fn pack_vertex(v: PackVertex) -> PackVaryings {
+    var o: PackVaryings;
+    o.world = v.world + vec3<f32>(0.0, f32(v.block_id), 0.0);
+    o.v7 = vec4<f32>(1.0);
+    return o;
+}
+fn pack_fragment(f: PackFragment) -> PackTargets {
+    var t: PackTargets;
+    t.colortex1 = f.albedo + f.v7;
+    t.colortex2 = vec4<f32>(f.normal, f.sky_light);
+    return t;
+}
+";
+        validate(&compose_entities(Some(pack), &["colortex1", "colortex2"])).expect("pack boxes");
     }
 
     #[test]

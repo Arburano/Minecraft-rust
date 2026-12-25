@@ -275,7 +275,7 @@ The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "L
 
 - `setup`: the manifest cannot declare lookup textures yet (question for the owner in T1-41);
 - colored shadows;
-- entity boxes through a graph;
+- shadows cast by entities, motion vectors, moving grids and the block outline through a graph;
 - laptop numbers for the frame budget and the CPU recording time with the shadow pass.
 
 ## Implementation (T1-22 part 2b: the budget notice and block ids)
@@ -287,6 +287,8 @@ The Advanced graphics page has "Shadows", "Anti-aliasing", "Blur effects" and "L
 **Block ids (`PackVertex.block_id`):** the manifest's top-level `block_ids` (at most 64 entries, `namespace:path` or `#namespace:path`) maps block names and tags to numbers from 1 (`render::graph::pack_block_ids`; first match wins, 0 = not named). The engine keeps no list of blocks of its own: names and tags come from the session's registry (`Registry::tags`). The number of each state sits in a seventh column of the layer texture (`TerrainRenderer::set_pack_block_ids`), which the built-in look does not read. The base game's leaves have the tag `render:leaves`.
 
 **Example `breeze`:** `sunlit-shadows` plus swaying leaves (`pack_vertex`, also in the shadow pass) and a water tint (`gbuffer_translucent`). Golden images of `overview`, `material_stand` and `underwater` (software Vulkan, B, Bi and C); without the block ids only the leaves' pixels differ (244 of 57,600 on `material_stand`). Only quad corners move, so a small crack can show where a small face meets the middle of a large one.
+
+**Entity boxes:** every `gbuffer_opaque` pass draws them after the terrain (`GraphRenderer::render_with_entities`), with the same depth. In a pack's pass they go through its `pack_vertex` and `pack_fragment` (`hooks::compose_entities`): `layer` is `0xffffffff`, `block_id` is 0, `albedo` is the box color, the light is the world's at the face, `uv` is zero. The built-in opaque pass draws them with the forward look (fixed face shade and fog). They cast no shadows. Test `entity_boxes_are_drawn_through_graphs` (software Vulkan, B, Bi and C).
 
 ## Screen-space ambient occlusion (T1-63)
 

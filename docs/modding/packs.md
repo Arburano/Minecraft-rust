@@ -97,6 +97,7 @@ Part 2b adds blended water, block ids and the GPU cost on the settings tab:
 - `PackVertex` is `world`, `normal`, `layer` (texture layer) and `block_id`; `PackVaryings` and `PackFragment` carry eight `vec4` values, `v0` to `v7`;
 - the manifest's `block_ids` lists the blocks the pack wants to tell apart, as block names (`"core:water"`) or block tags (`"#render:leaves"`, on the leaves of the base game), at most 64. `v.block_id` is the number of the first entry that matches the block, counting from 1, and 0 for every other block. Numbers of block states differ between builds, so there is no other way to name a block;
 - a moving vertex must stay within `max_displacement`, and should depend only on its world position, so corners that neighbor faces share stay together. Faces are merged into large quads, so only their corners move; a small crack can show where a small face meets the middle of a large one;
+- entities (boxes, until models exist) are drawn in the `gbuffer_opaque` pass through the same two hooks, with `layer = 0xffffffff`, `block_id = 0`, their color as `albedo` and no texture coordinates; they cast no shadows yet;
 - while the pack runs, its settings tab shows the GPU time per stage (when the GPU can measure it). If the frames stay over 16.7 ms (the 60 FPS frame budget) for about two seconds, the game says so once and the tab offers the built-in look. It never switches by itself.
 
 `setup` and colored shadows come later; a pack that declares them is refused with a message naming the pass and the built-in look stays. Examples:

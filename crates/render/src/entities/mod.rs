@@ -166,6 +166,12 @@ impl BoxRenderer {
         self.count = n as u32;
     }
 
+    /// The instance buffer and how many boxes `prepare` put into it, for a
+    /// render graph's geometry passes.
+    pub(crate) fn instances(&self) -> Option<(&wgpu::Buffer, u32)> {
+        (self.count > 0).then_some((&self.instances, self.count))
+    }
+
     /// Draws the boxes into a pass that uses the terrain's depth buffer.
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.count == 0 {
