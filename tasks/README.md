@@ -122,6 +122,7 @@ Core and single-player world ([roadmap](../docs/process/roadmap.md), PRD §9). E
 | [T1-67](stage-1/T1-67-launcher-script-and-icon.md) | Development launcher with its own icon: a script that starts the client and a desktop shortcut | — | agent (laptop) | done |
 | [T1-68](stage-1/T1-68-same-simulation-on-windows-and-linux.md) | The same simulation on Windows and Linux | T2-03 | agent (cloud) + owner check on Windows | needs-owner |
 | [T1-69](stage-1/T1-69-flaky-edit-relight-test.md) | Fix the flaky relight in `client --test edit` | T1-35 | agent (cloud) | done |
+| [T1-70](stage-1/T1-70-relight-follow-ups.md) | Relight follow-ups and a `climate` golden test | T1-69, T1-68 | agent (cloud) | done |
 
 ### Stage 1: order and parallel work
 
