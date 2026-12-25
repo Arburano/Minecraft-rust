@@ -21,6 +21,52 @@ const PENDING: u8 = 1;
 const READY: u8 = 2;
 const FAILED: u8 = 3;
 
+/// The GPU time a frame may take: one frame at the 60 FPS target of
+/// `performance-budgets.md`.
+pub const GPU_BUDGET_MS: f32 = 1000.0 / 60.0;
+
+/// Measured frames in a row over [`GPU_BUDGET_MS`] before a pack counts as
+/// over budget (about 2 s at 60 FPS; one slow frame says nothing).
+pub const OVER_AFTER_FRAMES: u32 = 120;
+
+/// Measured frames in a row within the budget before it no longer does.
+pub const WITHIN_AFTER_FRAMES: u32 = 60;
+
+/// Whether the measured GPU time of a render graph stays over the budget
+/// (ADR-0015, decision 5). It only reports: the player decides what to do.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BudgetWatch {
+    /// Frames in a row that disagree with `over`.
+    run: u32,
+    over: bool,
+}
+
+impl BudgetWatch {
+    /// Takes one measured frame's GPU time.
+    pub fn observe(&mut self, total_ms: f32) {
+        if (total_ms > GPU_BUDGET_MS) == self.over {
+            self.run = 0;
+            return;
+        }
+        self.run += 1;
+        let needed = if self.over {
+            WITHIN_AFTER_FRAMES
+        } else {
+            OVER_AFTER_FRAMES
+        };
+        if self.run >= needed {
+            self.over = !self.over;
+            self.run = 0;
+        }
+    }
+
+    /// Whether the frames stay over the budget.
+    #[must_use]
+    pub fn over_budget(&self) -> bool {
+        self.over
+    }
+}
+
 /// GPU time of one stage in the last measured frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StageTime {
@@ -212,6 +258,11 @@ impl StageTimer {
         }
     }
 
+    /// Readbacks finished so far.
+    pub(crate) fn measured(&self) -> u64 {
+        self.measured
+    }
+
     /// GPU time per stage of the last measured frame.
     pub(crate) fn last(&mut self) -> &[StageTime] {
         self.collect();
@@ -323,6 +374,29 @@ mod tests {
                 (Stage::Composite, 1.0)
             ]
         );
+    }
+
+    #[test]
+    fn over_budget_needs_a_run_of_slow_frames_and_clears_after_fast_ones() {
+        let mut w = BudgetWatch::default();
+        for _ in 0..OVER_AFTER_FRAMES - 1 {
+            w.observe(GPU_BUDGET_MS * 2.0);
+        }
+        assert!(!w.over_budget());
+        // One frame within the budget starts the count again.
+        w.observe(1.0);
+        for _ in 0..OVER_AFTER_FRAMES - 1 {
+            w.observe(GPU_BUDGET_MS * 2.0);
+        }
+        assert!(!w.over_budget());
+        w.observe(GPU_BUDGET_MS * 2.0);
+        assert!(w.over_budget());
+        for _ in 0..WITHIN_AFTER_FRAMES - 1 {
+            w.observe(1.0);
+        }
+        assert!(w.over_budget());
+        w.observe(1.0);
+        assert!(!w.over_budget());
     }
 
     #[test]

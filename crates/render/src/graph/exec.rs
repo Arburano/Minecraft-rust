@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use glam::{Mat4, Vec3};
 
-use super::timing::{StageTime, StageTimer, writes};
+use super::timing::{BudgetWatch, StageTime, StageTimer, writes};
 use super::{
     GraphError, GraphLimits, GraphManifest, PackSetting, PackSettings, ShadowDecl, Stage,
     ValidGraph,
@@ -237,6 +237,9 @@ pub struct GraphRenderer {
     prev_jitter: [f32; 2],
     /// GPU timestamps per stage, when enabled and supported.
     timer: Option<StageTimer>,
+    /// Whether the measured frames stay over the GPU budget, and the
+    /// readbacks it has seen.
+    budget: (BudgetWatch, u64),
     /// Screen-space ambient occlusion over the built-in opaque pass (T1-63).
     ssao: Option<(SsaoQuality, SsaoView, SsaoPass)>,
 }
@@ -469,6 +472,7 @@ impl GraphRenderer {
             shadows_to_clear: true,
             prev_jitter: [0.0; 2],
             timer: None,
+            budget: (BudgetWatch::default(), 0),
             ssao: None,
         })
     }
@@ -511,6 +515,14 @@ impl GraphRenderer {
             Some(t) => t.last(),
             None => &[],
         }
+    }
+
+    /// Whether the GPU time of the graph's passes has stayed over
+    /// [`super::timing::GPU_BUDGET_MS`] (always `false` without
+    /// timestamps).
+    #[must_use]
+    pub fn over_budget(&self) -> bool {
+        self.budget.0.over_budget()
     }
 
     /// The validated graph (passes, slots, memory).
@@ -606,6 +618,11 @@ impl GraphRenderer {
     ) {
         if let Some(t) = &mut self.timer {
             t.begin_frame();
+            if t.measured() != self.budget.1 {
+                self.budget.1 = t.measured();
+                let total = t.last().iter().map(|s| s.ms).sum();
+                self.budget.0.observe(total);
+            }
         }
         let cam = &frame.camera;
         let (prev_vp, prev_pos) = self.prev.unwrap_or((cam.view_proj, cam.position));
