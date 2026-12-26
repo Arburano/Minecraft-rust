@@ -1,6 +1,6 @@
 # T3-03. Mods in the server tick
 
-- **Status:** todo
+- **Status:** done — [report](../../task-reports/t3-03-host-in-server.md)
 - **Depends on:** T3-02, T2-06
 - **Owner:** agent (cloud)
 
@@ -17,9 +17,9 @@ The server runs mod systems and events inside region ticks. A hung or broken mod
 
 ## Acceptance criteria
 
-- [ ] An integration test with a headless server: a test mod changes blocks and keeps a counter over save and load.
-- [ ] A test mod with an infinite loop: ticks continue, the mod is disabled, players stay connected.
-- [ ] Tick time with 0 and with the test mods, measured; no `Mutex`/`RwLock` around the world; no new allocations in the tick without mods.
+- [x] An integration test with a headless server: a test mod changes blocks and keeps a counter over save and load. (`crates/server/tests/mods.rs`)
+- [x] A test mod with an infinite loop: ticks continue, the mod is disabled, players stay connected. (Same file.)
+- [x] Tick time with 0 and with the test mods, measured; no `Mutex`/`RwLock` around the world; no new allocations in the tick without mods. ([performance budgets](../../docs/process/performance-budgets.md#t3-03-measurements-2026-12-26); VM, laptop not measured.)
 
 ## Out of scope
 
