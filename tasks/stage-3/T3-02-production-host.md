@@ -1,6 +1,6 @@
 # T3-02. Production mod host: manifest, permissions, budgets, cache
 
-- **Status:** todo
+- **Status:** done (cloud VM numbers; report: [t3-02-production-host.md](../../task-reports/t3-02-production-host.md))
 - **Depends on:** T3-01, T1-24
 - **Owner:** agent (cloud)
 
@@ -17,8 +17,8 @@ Turn the T0-07 spike in `modhost` into the host the server loads mods with: `mod
 
 ## Acceptance criteria
 
-- [ ] Tests: a missing permission fails at link time; over-budget, trapping and memory-hungry mods are disabled without breaking others.
-- [ ] Cold start of a mod with a warm cache ≤ 50 ms, measured (bench `modhost_cold_start`).
+- [x] Tests: a missing permission fails at link time; over-budget, trapping and memory-hungry mods are disabled without breaking others.
+- [x] Cold start of a mod with a warm cache ≤ 50 ms, measured (bench `modhost_cold_start`): 0.60–0.64 ms, 3.5–3.8 ms with a new engine (VM; [performance budgets](../../docs/process/performance-budgets.md#t3-02-measurements-2026-12-26)).
 
 ## Out of scope
 

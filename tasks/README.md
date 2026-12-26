@@ -188,7 +188,7 @@ Mod API v1 and the in-game launcher menu ([roadmap](../docs/process/roadmap.md),
 | Task | Name | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
 | [T3-01](stage-3/T3-01-hook-cost.md) | Mod hook cost: ≤ 1 µs with epoch | T0-07, T0-13 | agent (cloud) + laptop | needs-owner (cloud part done; laptop run, open question 29) |
-| [T3-02](stage-3/T3-02-production-host.md) | Production mod host: manifest, permissions, budgets, cache | T3-01, T1-24 | agent (cloud) | todo |
+| [T3-02](stage-3/T3-02-production-host.md) | Production mod host: manifest, permissions, budgets, cache | T3-01, T1-24 | agent (cloud) | done |
 | [T3-03](stage-3/T3-03-host-in-server.md) | Mods in the server tick | T3-02, T2-06 | agent (cloud) | todo |
 | [T3-04](stage-3/T3-04-sdk-and-api.md) | Mod SDK for Rust and API 0.2 | T3-03 | agent (cloud) | todo |
 | [T3-05](stage-3/T3-05-engine-cli.md) | engine-cli: new, dev, test, bench, publish | T3-04 | agent (cloud) | todo |

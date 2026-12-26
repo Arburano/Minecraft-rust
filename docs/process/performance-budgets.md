@@ -145,8 +145,22 @@ All configurations are far under the 25 ms tick budget with this load. This meas
 | Event in a batch | ≤ 5 ns | `message` events through `on-messages` on the VM: 3.9 ns (met); the other event kinds ≈ 18 ns and string messages through `on-events` 129 ns are over (open question 29; T3-01 below); laptop run pending. Last laptop figure, before T3-01: 308.27 ns/event in a 1,000-string-event batch on the same machine; T0-07 below |
 | Epoch cost | ≤ 10% | Measured (VM: 0–9%; earlier research, not remeasured in T0-07) |
 | Deadline-to-interruption overrun | ≤ 1 ms p99 on a quiet desktop (measured, not a CI assertion); CI functional bound ≤ 10 ms — owner decision, open question 11 | Measured (bare-metal Ryzen 7 3750H, Windows, 3 runs × 1,000 interruptions per condition, 2026-11-20: quiet p99 0.633–0.637 ms, max ≤ 2.961 ms; all cores busy p99 0.534–0.539 ms, max ≤ 4.038 ms; 20/20 debug functional runs under load passed with maxima 356–973 µs; T0-13 below) |
-| Cold start of a mod with cache | ≤ 50 ms | Measured upper bound (VM 4 vCPU Xeon 2.1 GHz, 3 runs): **without** a cache, compile + link + instantiate + `init` of the 127 KB hello component 12.3–13.9 ms; the disk compilation cache is not implemented and larger mods compile longer; `modhost` bench `modhost_cold_start`, [stage 0 exit review](../research/stage-0-exit-2026-11-21.md) |
+| Cold start of a mod with cache | ≤ 50 ms | Met on the VM (T3-02 below): 0.60–0.64 ms with a warm compile cache for the 127 KB hello component (3.5–3.8 ms including a new engine), 3.6–3.7 ms for a generated 983 KB component; without a cache 12 ms and 177–179 ms; laptop not measured |
 | Default mod | 0.5 ms per tick per region, 32 MB | Target |
+
+### T3-02 measurements (2026-12-26)
+
+Cloud VM, 4 vCPU Xeon 2.1 GHz, KVM, Linux; Rust 1.97.1, Wasmtime 50.0.2; 3 runs of 20 samples, no other build running; laptop not measured. Command: `cargo bench -p modhost --bench hooks -- modhost_cold_start`. "Warm cache" means the compiled component is on disk, and the files are in the OS page cache too (a first start after a reboot also reads the disk).
+
+| Benchmark (`modhost_cold_start`) | Result (3 runs) |
+| --- | --- |
+| hello mod, no cache: load, instantiate, `init` | 12.0–12.4 ms |
+| hello mod, warm cache | 0.60–0.64 ms |
+| hello mod, warm cache, new engine (as after a restart) | 3.46–3.83 ms |
+| generated 983 KB component, compile only, no cache | 177–179 ms |
+| generated 983 KB component, warm cache | 3.6–3.7 ms |
+
+The empty hook in the same session was 1.34–1.37 µs outside a scope and 162–168 ns inside one (T3-01: 1.30 µs and 159 ns in another session; not compared side by side).
 
 ### T3-01 measurements (2026-12-26)
 
