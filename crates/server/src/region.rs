@@ -269,7 +269,7 @@ pub struct Shared<'a> {
     /// The node's tick counter.
     pub tick: u64,
     /// Zones, when the build runs the `zones` capability (T4-08).
-    pub zones: Option<&'a world::zones::ZoneIndex>,
+    pub zones: Option<&'a Arc<world::zones::ZoneIndex>>,
     /// This world's dimension index (T4-02), tagged on what is sent.
     pub dimension: u8,
     /// The mods of the build, if any has server code (T3-03).
@@ -367,6 +367,8 @@ pub struct RegionOutput {
     /// Events and messages for the next tick, by the column they happened
     /// at or are addressed to (T3-03).
     pub mail: Vec<(ColumnPos, crate::mods::Mail)>,
+    /// What mods asked of the world (engine:api 0.2).
+    pub(crate) effects: Vec<modhost::Effect>,
 }
 
 /// One region.

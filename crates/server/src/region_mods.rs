@@ -8,7 +8,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use modhost::{Event, EventKind, Hook, HookOutcome, MessageBatch, Phase, WorkerMods};
+use modhost::{
+    Effect, Event, EventKind, GridEvent, Hook, HookOutcome, MessageBatch, Phase, WorkerMods,
+};
 use protocol::BlockChange;
 use world::{ColumnPos, WorldMap};
 
@@ -44,6 +46,63 @@ pub struct RegionMods {
     /// Per mod, in load order.
     pub(crate) stats: Vec<ModStat>,
     changes: Vec<(world::coords::BlockPos, world::BlockStateId)>,
+    /// Chat commands for the next tick: player, name, arguments.
+    commands: Vec<(u64, String, String)>,
+    /// Grid events for the next tick.
+    grid_events: Vec<GridEvent>,
+    effects: Vec<Effect>,
+    /// Which grids were not simulated last tick, for `sleep` and `wake`.
+    #[cfg(feature = "moving_grids")]
+    asleep: std::collections::BTreeMap<u64, bool>,
+}
+
+/// The region's grids, lent to the host for the hooks.
+#[cfg(feature = "moving_grids")]
+#[derive(Default)]
+struct LentGrids(Option<sim::grids::GridWorld>);
+
+#[cfg(feature = "moving_grids")]
+impl modhost::GridAccess for LentGrids {
+    fn ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.0.iter().flat_map(|g| g.ids()).map(|id| id.0).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn state(&self, grid: u64) -> Option<modhost::GridView> {
+        let world = self.0.as_ref()?;
+        let id = sim::grids::GridId(grid);
+        let g = world.grid(id)?;
+        Some(modhost::GridView {
+            position: g.pose.position.to_array(),
+            rotation: g.pose.rotation.to_array(),
+            velocity: g.velocity.linear.to_array(),
+            angular_velocity: g.velocity.angular.to_array(),
+            blocks: g.block_count(),
+            asleep: world.state(id) != Some(sim::grids::GridState::Active),
+        })
+    }
+
+    fn block(&self, grid: u64, local: [i32; 3]) -> Option<u16> {
+        let g = self.0.as_ref()?.grid(sim::grids::GridId(grid))?;
+        let [x, y, z] = local;
+        Some(g.block(world::coords::BlockPos::new(x, y, z)).0)
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Exchanges the region's grids with the ones the host reads.
+#[cfg(feature = "moving_grids")]
+fn lend_grids(context: &mut modhost::Region, grids: &mut Option<sim::grids::GridWorld>) {
+    if let Some(lent) = context
+        .grids_mut()
+        .and_then(|g| g.as_any_mut().downcast_mut::<LentGrids>())
+    {
+        std::mem::swap(&mut lent.0, grids);
+    }
 }
 
 /// The instances a region holds for its tick.
@@ -80,12 +139,17 @@ impl Region {
         let worker = runtime.take()?;
         let home = self.mod_home(sh);
         let context = self.mods.context.get_or_insert_with(|| {
-            Box::new(modhost::Region::for_world(WorldMap::new(
+            #[allow(unused_mut)]
+            let mut context = modhost::Region::for_world(WorldMap::new(
                 std::sync::Arc::clone(self.map.registry()),
                 self.map.bounds(),
-            )))
+            ));
+            #[cfg(feature = "moving_grids")]
+            context.set_grids(Some(Box::new(LentGrids::default())));
+            Box::new(context)
         });
         context.set_context(sh.tick, home);
+        context.set_zones(sh.zones.cloned());
         self.mods
             .stats
             .resize(runtime.ids().len(), ModStat::default());
@@ -129,6 +193,8 @@ impl Region {
             return;
         };
         context.swap_map(&mut self.map);
+        #[cfg(feature = "moving_grids")]
+        lend_grids(context, &mut self.grids);
         let mut store = self.ecs.get_resource_or_insert_with(ModStore::default);
         std::mem::swap(context.data_mut(), &mut store.0);
         {
@@ -152,6 +218,30 @@ impl Region {
                 runtime.report(index, &outcome);
             };
             let count = worker.mods().len();
+            if phase == Phase::PreTick && !mods.grid_events.is_empty() {
+                for index in 0..count {
+                    let hook = Hook::GridEvents(&mods.grid_events);
+                    call(worker, &mut mods.stats, context, index, hook);
+                }
+                mods.grid_events.clear();
+            }
+            if phase == Phase::PreTick {
+                for (player, name, args) in mods.commands.drain(..) {
+                    // The first mod in load order that declared the name.
+                    let owner = (0..count).find(|&i| {
+                        let loaded = worker.mods();
+                        !loaded.is_disabled(i) && loaded.commands(i).iter().any(|c| c.name == name)
+                    });
+                    if let Some(index) = owner {
+                        let hook = Hook::Command {
+                            player,
+                            name: &name,
+                            args: &args,
+                        };
+                        call(worker, &mut mods.stats, context, index, hook);
+                    }
+                }
+            }
             if phase == Phase::PreTick && !(mods.events.is_empty() && mods.messages.is_empty()) {
                 for index in 0..count {
                     let Some(declared) = worker.declaration(index) else {
@@ -195,6 +285,9 @@ impl Region {
         }
         std::mem::swap(context.data_mut(), &mut store.0);
         context.swap_map(&mut self.map);
+        #[cfg(feature = "moving_grids")]
+        lend_grids(context, &mut self.grids);
+        context.drain_effects(&mut mods.effects);
         context.drain_changes(&mut mods.changes);
         for (pos, state) in mods.changes.drain(..) {
             let column = ColumnPos::of_block(pos);
@@ -206,6 +299,28 @@ impl Region {
                     state: state.0,
                 },
             ));
+        }
+        for effect in mods.effects.drain(..) {
+            match effect {
+                // Forces act on the next physics step of this region.
+                #[cfg(feature = "moving_grids")]
+                Effect::Force { grid, at, force } => {
+                    if let Some(g) = &mut self.grids {
+                        g.apply_force(sim::grids::GridId(grid), at.into(), force.into());
+                    }
+                }
+                #[cfg(feature = "moving_grids")]
+                Effect::Torque { grid, torque } => {
+                    if let Some(g) = &mut self.grids {
+                        g.apply_torque(sim::grids::GridId(grid), torque.into());
+                    }
+                }
+                other => self.out.effects.push(other),
+            }
+        }
+        #[cfg(feature = "moving_grids")]
+        if phase == Phase::PostTick {
+            note_sleep(&mut mods.asleep, &mut mods.grid_events, self.grids.as_ref());
         }
         for (pos, channel, payload) in context.take_messages() {
             let column = ColumnPos::of_block(world::coords::BlockPos::new(pos.x, pos.y, pos.z));
@@ -223,6 +338,36 @@ impl Region {
                 // A batch holds 4 GiB; what does not fit is dropped.
                 let _ = self.mods.messages.push(&channel, &payload);
             }
+            Mail::Command { player, name, args } => {
+                self.mods.commands.push((player, name, args));
+            }
+            Mail::Grid(event) => self.mods.grid_events.push(event),
+        }
+    }
+}
+
+/// Queues `sleep` and `wake` for the grids whose simulation stopped or resumed.
+#[cfg(feature = "moving_grids")]
+fn note_sleep(
+    asleep: &mut std::collections::BTreeMap<u64, bool>,
+    events: &mut Vec<GridEvent>,
+    grids: Option<&sim::grids::GridWorld>,
+) {
+    let Some(grids) = grids.filter(|g| !g.is_empty()) else {
+        asleep.clear();
+        return;
+    };
+    asleep.retain(|&id, _| grids.grid(sim::grids::GridId(id)).is_some());
+    for id in grids.ids() {
+        let now = grids.state(id) != Some(sim::grids::GridState::Active);
+        if let Some(before) = asleep.insert(id.0, now)
+            && before != now
+        {
+            events.push(if now {
+                GridEvent::Sleep(id.0)
+            } else {
+                GridEvent::Wake(id.0)
+            });
         }
     }
 }

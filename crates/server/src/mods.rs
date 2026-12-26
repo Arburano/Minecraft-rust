@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use engine_core::Tick;
 use modhost::{
-    Error, Event, HookOutcome, HostConfig, LoadedMods, ModData, ModHost, ModSpec, Record,
-    WorkerMods,
+    Error, Event, GridEvent, HookOutcome, HostConfig, LoadedMods, ModData, ModHost, ModSpec,
+    Record, WorkerMods,
 };
 use world::{ColumnPos, ModSet};
 
@@ -30,7 +30,21 @@ pub enum Mail {
     Event(Event),
     /// A `send-to` message: channel and payload.
     Message(String, Vec<u8>),
+    /// A chat command of a mod (`engine:api/commands`).
+    Command {
+        /// The player's entity id.
+        player: u64,
+        /// Without the slash.
+        name: String,
+        /// The rest of the line.
+        args: String,
+    },
+    /// Something that happened to a grid (`engine:api/grids`).
+    Grid(GridEvent),
 }
+
+/// Command names the server keeps for itself; a mod cannot take them.
+pub const RESERVED_COMMANDS: [&str; 5] = ["dimension", "grids", "instance", "mods", "profile"];
 
 /// The loaded mods of a server and their instances.
 pub struct ModRuntime {
@@ -102,6 +116,21 @@ impl ModRuntime {
     #[must_use]
     pub fn ids(&self) -> &[String] {
         &self.ids
+    }
+
+    /// Whether a loaded, enabled mod declared the chat command `name`.
+    pub(crate) fn has_command(&self, name: &str) -> bool {
+        if RESERVED_COMMANDS.contains(&name) {
+            return false;
+        }
+        let Some(worker) = self.take() else {
+            return false;
+        };
+        let mods = worker.mods();
+        let found = (0..mods.len())
+            .any(|i| !mods.is_disabled(i) && mods.commands(i).iter().any(|c| c.name == name));
+        self.give_back(worker);
+        found
     }
 
     /// A set of instances for one region tick; give it back after.

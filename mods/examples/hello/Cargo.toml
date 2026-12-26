@@ -20,6 +20,9 @@ batched-messages = []
 # `probe-loop` adds a system that never returns.
 probe = []
 probe-loop = ["probe"]
+# Or the test mod of the 0.2 interfaces: commands, zones, grids
+# (`src/world_probe.rs`, T3-04).
+world-probe = []
 
 [dependencies]
 mod-sdk = { path = "../../../crates/mod-sdk" }

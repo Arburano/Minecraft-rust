@@ -11,6 +11,9 @@ extern crate alloc;
 #[cfg(all(target_arch = "wasm32", feature = "probe"))]
 mod probe;
 
+#[cfg(all(target_arch = "wasm32", feature = "world-probe"))]
+mod world_probe;
+
 #[cfg(target_arch = "wasm32")]
 mod guest {
     extern crate alloc;
@@ -28,7 +31,7 @@ mod guest {
     use mod_sdk::engine::api::{components, host_log, types::*, world_access};
     use mod_sdk::exports::engine::api::guest::{Guest, ModDecl, SystemDecl};
 
-    #[cfg_attr(feature = "probe", allow(dead_code))]
+    #[cfg_attr(any(feature = "probe", feature = "world-probe"), allow(dead_code))]
     struct Hello;
 
     #[cfg(feature = "batched-messages")]
@@ -42,7 +45,7 @@ mod guest {
         }
     }
 
-    #[cfg_attr(feature = "probe", allow(dead_code))]
+    #[cfg_attr(any(feature = "probe", feature = "world-probe"), allow(dead_code))]
     fn changes(state: u16) -> Vec<BlockChange> {
         (0..4_000)
             .map(|i| BlockChange {
@@ -135,12 +138,25 @@ mod guest {
         }
     }
 
-    #[cfg(not(feature = "probe"))]
+    #[cfg(not(any(feature = "probe", feature = "world-probe")))]
     mod_sdk::export!(Hello with_types_in mod_sdk);
-    #[cfg(all(feature = "batched-messages", not(feature = "probe")))]
+    #[cfg(all(
+        feature = "batched-messages",
+        not(any(feature = "probe", feature = "world-probe"))
+    ))]
     mod_sdk::messages::export_messages!(Hello with_types_in mod_sdk::messages);
     #[cfg(feature = "probe")]
     use crate::probe::Probe;
     #[cfg(feature = "probe")]
     mod_sdk::export!(Probe with_types_in mod_sdk);
+    #[cfg(feature = "world-probe")]
+    use crate::world_probe::WorldProbe;
+    #[cfg(feature = "world-probe")]
+    mod_sdk::export!(WorldProbe with_types_in mod_sdk);
+    #[cfg(feature = "world-probe")]
+    mod_sdk::command_exports::export_commands!(
+        WorldProbe with_types_in mod_sdk::command_exports
+    );
+    #[cfg(feature = "world-probe")]
+    mod_sdk::grid_exports::export_grid_events!(WorldProbe with_types_in mod_sdk::grid_exports);
 }

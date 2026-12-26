@@ -53,7 +53,9 @@ use crate::players;
 use crate::region::{EditRequest, Player, PlayerSnapshot, Region, Shared, chebyshev};
 use crate::replication::Replicator;
 use crate::storage::{Reply, Request, Storage};
-use modhost::{Event, ModData, Record};
+#[cfg(feature = "moving_grids")]
+use modhost::GridEvent;
+use modhost::{Effect, Event, ModData, Record};
 
 /// Simulation rate.
 pub const TICK_RATE: u8 = 20;
@@ -429,6 +431,13 @@ enum ModCommand {
     Reload(Option<String>),
 }
 
+/// `/name rest` as `(name, rest)`.
+fn split_command(text: &str) -> Option<(&str, &str)> {
+    let line = text.strip_prefix('/')?;
+    let (name, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    (!name.is_empty()).then(|| (name, args.trim()))
+}
+
 /// Parses `/profile mods` and `/mods reload [id]`.
 fn mod_command(text: &str) -> Option<ModCommand> {
     let mut words = text.split_whitespace();
@@ -629,6 +638,19 @@ impl World {
             .map(|s| &s.0)
             .chain([&self.mod_dormant])
             .find_map(|d| d.get(mod_id, component, entity))
+            .map(<[u8]>::to_vec)
+    }
+
+    /// The value of a mod component attached to a block (tests and tools).
+    #[must_use]
+    pub fn mod_block_value(&self, mod_id: &str, component: &str, pos: BlockPos) -> Option<Vec<u8>> {
+        let pos = [pos.x, pos.y, pos.z];
+        self.regions
+            .iter()
+            .filter_map(|r| r.ecs.get_resource::<ModStore>())
+            .map(|s| &s.0)
+            .chain([&self.mod_dormant])
+            .find_map(|d| d.block(mod_id, component, pos))
             .map(<[u8]>::to_vec)
     }
 
@@ -927,7 +949,7 @@ impl World {
                 players: &self.snapshot_players,
                 grids: &self.snapshot_grids,
                 tick: self.ticks,
-                zones: self.zones.as_deref(),
+                zones: self.zones.as_ref(),
                 dimension: self.dimension.0,
                 mods: self.mods.as_deref(),
             };
@@ -1140,8 +1162,8 @@ impl World {
             let owner = self.coverage.get(&column).map(|e| e.0);
             let target = match (&item, owner) {
                 (_, Some(id)) => id,
-                (Mail::Event(_), None) => self.anchor_region,
                 (Mail::Message(..), None) => continue,
+                (_, None) => self.anchor_region,
             };
             if let Some(r) = self.region_mut(target) {
                 r.receive_mail(item);
@@ -1220,6 +1242,134 @@ impl World {
                 text: text[..end].to_owned(),
             }),
         );
+    }
+
+    /// Hands a mod's chat command to the region of the player who ran it,
+    /// for the next tick.
+    // OPEN-QUESTION: 51 (every player may run a mod's commands).
+    fn queue_command(&mut self, id: &str, text: &str) {
+        let Some((name, args)) = split_command(text) else {
+            return;
+        };
+        let Some(&rid) = self.owner.get(id) else {
+            return;
+        };
+        let Some(p) = self
+            .regions
+            .iter()
+            .find(|r| r.id == rid)
+            .and_then(|r| r.player(id))
+            .filter(|p| p.spawned)
+        else {
+            return;
+        };
+        let mail = Mail::Command {
+            player: p.net_id.0,
+            name: name.to_owned(),
+            args: args.to_owned(),
+        };
+        self.mail.push((p.column(), mail));
+    }
+
+    /// What mods asked of the world in this tick (engine:api 0.2): replies,
+    /// zone changes and grid operations, between region ticks.
+    fn apply_effects(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Reply { player, text } => {
+                    let to = self.regions.iter().find_map(|r| {
+                        r.player_ids()
+                            .find(|id| r.player(id).is_some_and(|p| p.net_id.0 == player))
+                            .map(str::to_owned)
+                    });
+                    if let Some(id) = to {
+                        self.tell(&id, &text);
+                    }
+                }
+                Effect::DefineZone(zone) => {
+                    if let Some(control) = self.zone_control()
+                        && let Err(e) = control.define(zone)
+                    {
+                        eprintln!("server: a mod's zone was refused: {e}");
+                    }
+                }
+                Effect::RemoveZone(id) => {
+                    if let Some(control) = self.zone_control()
+                        && let Err(e) = control.remove(&id)
+                    {
+                        eprintln!("server: a mod's zone removal was refused: {e}");
+                    }
+                }
+                #[cfg(feature = "moving_grids")]
+                other => self.apply_grid_effect(other),
+                #[cfg(not(feature = "moving_grids"))]
+                _ => {}
+            }
+        }
+    }
+
+    /// Queues a grid event for the region of `column`, for the next tick.
+    #[cfg(feature = "moving_grids")]
+    fn grid_event(&mut self, column: ColumnPos, event: GridEvent) {
+        if self.mods.is_some() {
+            self.mail.push((column, Mail::Grid(event)));
+        }
+    }
+
+    #[cfg(feature = "moving_grids")]
+    fn grid_column(&self, id: sim::grids::GridId) -> ColumnPos {
+        self.grid(id)
+            .map(|g| crate::grids::column_of(crate::grids::center_of(g)))
+            .unwrap_or(ColumnPos { x: 0, z: 0 })
+    }
+
+    #[cfg(feature = "moving_grids")]
+    fn apply_grid_effect(&mut self, effect: Effect) {
+        use sim::grids::GridId;
+        let at = |p: [i32; 3]| BlockPos::new(p[0], p[1], p[2]);
+        let wire = |p: [i32; 3]| modhost::BlockPos {
+            x: p[0],
+            y: p[1],
+            z: p[2],
+        };
+        match effect {
+            Effect::SetGridBlocks { grid, changes } => {
+                let id = GridId(grid);
+                let column = self.grid_column(id);
+                for (pos, state) in changes {
+                    match self.set_grid_block(id, at(pos), world::BlockStateId(state)) {
+                        Ok(parts) => {
+                            for part in parts {
+                                self.grid_event(column, GridEvent::Split((grid, part.0)));
+                            }
+                        }
+                        Err(e) => {
+                            self.grid_event(column, GridEvent::Refused((grid, e)));
+                            break;
+                        }
+                    }
+                }
+            }
+            Effect::Assemble { seed, glue } => {
+                let column = ColumnPos::of_block(at(seed));
+                let result =
+                    self.assemble_grid(at(seed), &|s| glue.is_empty() || glue.contains(&s.0));
+                let event = match result {
+                    Ok(id) => GridEvent::Assembled((wire(seed), id.0)),
+                    Err(e) => GridEvent::AssemblyFailed((wire(seed), e)),
+                };
+                self.grid_event(column, event);
+            }
+            Effect::Disassemble(grid) => {
+                let column = self.grid_column(GridId(grid));
+                let event = match self.disassemble_grid(GridId(grid)) {
+                    Ok(()) => GridEvent::Disassembled(grid),
+                    Err(e) => GridEvent::Refused((grid, e)),
+                };
+                self.grid_event(column, event);
+            }
+            _ => {}
+        }
     }
 
     fn region_mut(&mut self, id: RegionId) -> Option<&mut Region> {
@@ -1403,6 +1553,15 @@ impl World {
                         mode: mode.to_wire(),
                     }));
                 }
+            }
+            // A command of a mod; the server's own names are not theirs.
+            ToWorld::Chat { id, text }
+                if self
+                    .mods
+                    .as_ref()
+                    .is_some_and(|m| split_command(&text).is_some_and(|c| m.has_command(c.0))) =>
+            {
+                self.queue_command(&id, &text);
             }
             // The node routes its own commands; the test ships work in any
             // world.
@@ -2049,8 +2208,26 @@ impl World {
         {
             // A block of a grid that an earlier break moved to a new part
             // is already air here.
-            let _ = self.set_grid_block(i.grid, i.block, world::BlockStateId::AIR);
+            let column = self.grid_column(i.grid);
+            if let Ok(parts) = self.set_grid_block(i.grid, i.block, world::BlockStateId::AIR) {
+                for part in parts {
+                    self.grid_event(column, GridEvent::Split((i.grid.0, part.0)));
+                }
+                let pos = modhost::BlockPos {
+                    x: i.block.x,
+                    y: i.block.y,
+                    z: i.block.z,
+                };
+                self.grid_event(column, GridEvent::Impact((i.grid.0, pos)));
+            }
         }
+        // Mods' requests, in region order.
+        let effects: Vec<Effect> = self
+            .regions
+            .iter_mut()
+            .flat_map(|r| std::mem::take(&mut r.out.effects))
+            .collect();
+        self.apply_effects(effects);
         for r in &mut self.regions {
             self.entity_stats.max_requests_per_region = self
                 .entity_stats
