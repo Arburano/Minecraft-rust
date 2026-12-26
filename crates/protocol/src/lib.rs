@@ -11,6 +11,7 @@
 //! | input | datagrams | [`InputDatagram`] |
 //! | entities | datagrams | [`EntityDatagram`] |
 //! | chunks | one unidirectional stream per column | [`ChunkStream`] |
+//! | mod sync | a separate connection: control stream, one unidirectional stream per package | [`ModManifest`], package bytes |
 //! | events | bidirectional stream | framed [`ClientEvent`] / [`ServerEvent`] |
 //!
 //! Every message is a Rust type serialized with `bitcode`. Decoding is safe on
@@ -30,6 +31,7 @@ mod events;
 mod frame;
 mod input;
 pub mod lan;
+mod mods;
 mod wire;
 
 pub use chunks::{
@@ -52,11 +54,15 @@ pub use events::{
 };
 pub use frame::{FRAME_HEADER_LEN, MAX_FRAME, encode_frame, split_frame};
 pub use input::{Buttons, InputDatagram, Intent, MAX_INTENTS};
+pub use mods::{
+    MAX_MANIFEST_RAW, MAX_MODS, MAX_PACKAGE_PACKED, MAX_PACKAGE_RAW, ModEntry, ModManifest,
+    ModSide, Publisher, SIGNATURE_LEN,
+};
 pub use wire::{Angle8, Angle16, BlockXyz, ColumnXz, NetId, RelPos};
 
 /// Version of the message layouts. Any change to a message type that an older
 /// build cannot decode raises it (and the golden files in `tests/golden/`).
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// QUIC ALPN of this protocol family (`networking-protocol.md`).
 pub const ALPN: &[u8] = b"vxl/1";

@@ -516,18 +516,23 @@ impl ModSet {
             }
         }
         let mods = topological(&chosen)?;
-        // One provider per slot.
-        let mut slots: BTreeMap<&str, &str> = BTreeMap::new();
-        for m in &mods {
-            for slot in &m.provides {
-                if let Some(other) = slots.insert(slot, &m.id) {
-                    return Err(ModSetError::SlotConflict {
-                        slot: slot.clone(),
-                        mods: [other.to_owned(), m.id.clone()],
-                    });
-                }
-            }
+        check_slots(&mods)?;
+        Ok(Self {
+            build: build.to_owned(),
+            mods,
+            presentation: Presentation::default(),
+        })
+    }
+
+    /// A set of exactly these mods in this load order, without dependency
+    /// resolution: the mods a server named for its players (T3-07), which
+    /// leaves server-only mods out. Ids and slots must still be unique.
+    pub fn from_mods(build: &str, mods: Vec<ModInfo>) -> Result<Self, ModSetError> {
+        let mut ids = BTreeSet::new();
+        if let Some(m) = mods.iter().find(|m| !ids.insert(m.id.as_str())) {
+            return Err(ModSetError::Duplicate(m.id.clone()));
         }
+        check_slots(&mods)?;
         Ok(Self {
             build: build.to_owned(),
             mods,
@@ -692,8 +697,37 @@ impl ModSet {
     }
 }
 
+/// One provider per slot.
+fn check_slots(mods: &[ModInfo]) -> Result<(), ModSetError> {
+    let mut slots: BTreeMap<&str, &str> = BTreeMap::new();
+    for m in mods {
+        for slot in &m.provides {
+            if let Some(other) = slots.insert(slot, &m.id) {
+                return Err(ModSetError::SlotConflict {
+                    slot: slot.clone(),
+                    mods: [other.to_owned(), m.id.clone()],
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The folder of mod folders a binary uses: `given`, else `mods/` next to the
+/// executable if it exists, else the source tree's.
+#[must_use]
+pub fn mods_root(given: Option<&Path>) -> PathBuf {
+    given.map(Path::to_path_buf).unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("mods")))
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| source_tree().0)
+    })
+}
+
 /// Every mod folder directly under `root` (a folder with `mod.toml`), by id.
-fn installed(root: &Path) -> Result<BTreeMap<String, ModInfo>, ModSetError> {
+pub fn installed(root: &Path) -> Result<BTreeMap<String, ModInfo>, ModSetError> {
     let entries =
         std::fs::read_dir(root).map_err(|e| ModSetError::Io(format!("{}: {e}", root.display())))?;
     let mut dirs: Vec<PathBuf> = entries

@@ -16,7 +16,9 @@ use bitcode::{Decode, Encode};
 use world::WorldBounds;
 
 use crate::frame::MAX_FRAME;
-use crate::{MAX_DATAGRAM, Message, PROTOCOL_VERSION, ProtocolError, check, check_text};
+use crate::{
+    MAX_DATAGRAM, Message, ModManifest, PROTOCOL_VERSION, ProtocolError, check, check_text,
+};
 
 /// Longest player, server or version name, in bytes.
 pub const MAX_NAME_LEN: usize = 64;
@@ -113,8 +115,9 @@ pub struct Welcome {
     pub player_id: [u8; 16],
     /// Simulation ticks per second (20).
     pub tick_rate: u8,
-    /// SHA-256 of the server's mod manifest; the client downloads mods if its
-    /// own differs (stage 3). All zeros until mod sync exists.
+    /// Hash of the server's mod manifest (T3-07): the id, version and
+    /// package hash of every mod a client needs, in load order. A client
+    /// that synced its mods refuses a server whose hash changed since.
     pub mod_manifest_hash: [u8; 32],
     /// The engine capabilities the server runs (ADR-0018), by stable name
     /// (`world::Capability::name`). Names, not bits, so a client can name a
@@ -196,6 +199,15 @@ pub enum ClientControl {
     Hello(Hello),
     /// The client leaves on purpose (closing the connection also works).
     Leave,
+    /// First message of a mod sync connection (T3-07): the login, answered
+    /// with [`ServerControl::ModManifest`]. No player joins.
+    FetchMods(Hello),
+    /// Mod sync: send this package of the manifest on a new unidirectional
+    /// stream.
+    GetMod {
+        /// The entry's package hash.
+        sha256: [u8; 32],
+    },
 }
 
 /// Server → client on the control stream.
@@ -214,6 +226,8 @@ pub enum ServerControl {
         /// Text for the player.
         message: String,
     },
+    /// The answer to [`ClientControl::FetchMods`].
+    ModManifest(ModManifest),
 }
 
 impl Message for ClientControl {
@@ -221,7 +235,7 @@ impl Message for ClientControl {
 
     fn validate(&self) -> Result<(), ProtocolError> {
         match self {
-            Self::Hello(h) => {
+            Self::Hello(h) | Self::FetchMods(h) => {
                 check_text(&h.client_version, MAX_NAME_LEN, "client version")?;
                 check_text(&h.player_name, MAX_NAME_LEN, "player name")?;
                 if let Some(jwt) = &h.session_jwt {
@@ -229,7 +243,7 @@ impl Message for ClientControl {
                 }
                 Ok(())
             }
-            Self::Leave => Ok(()),
+            Self::Leave | Self::GetMod { .. } => Ok(()),
         }
     }
 }
@@ -273,6 +287,7 @@ impl Message for ServerControl {
                 check(s.view_distance >= 2, "view distance")
             }
             Self::Kick { message, .. } => check(message.len() <= MAX_TEXT_LEN, "kick message"),
+            Self::ModManifest(m) => m.validate(),
         }
     }
 }

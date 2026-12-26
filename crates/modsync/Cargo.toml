@@ -1,0 +1,23 @@
+[package]
+name = "modsync"
+description = "Mod packages for server mod sync: canonical archive, signatures, content-addressed cache and publisher trust (T3-07)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# All workspace dependencies already in the lock file (the updater uses
+# ed25519-dalek and sha2 the same way).
+[dependencies]
+world = { path = "../world" }
+protocol = { path = "../protocol" }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+zstd = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -3097,6 +3097,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "modsync"
+version = "0.0.1"
+dependencies = [
+ "ed25519-dalek",
+ "protocol",
+ "serde",
+ "sha2 0.11.0",
+ "thiserror 2.0.21",
+ "toml",
+ "world",
+ "zstd 0.14.4",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
