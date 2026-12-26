@@ -5,6 +5,12 @@
 #[cfg(target_arch = "wasm32")]
 mod allocator;
 
+#[cfg(all(target_arch = "wasm32", feature = "probe"))]
+extern crate alloc;
+
+#[cfg(all(target_arch = "wasm32", feature = "probe"))]
+mod probe;
+
 #[cfg(target_arch = "wasm32")]
 mod guest {
     extern crate alloc;
@@ -22,6 +28,7 @@ mod guest {
     use mod_sdk::engine::api::{components, host_log, types::*, world_access};
     use mod_sdk::exports::engine::api::guest::{Guest, ModDecl, SystemDecl};
 
+    #[cfg_attr(feature = "probe", allow(dead_code))]
     struct Hello;
 
     #[cfg(feature = "batched-messages")]
@@ -35,6 +42,7 @@ mod guest {
         }
     }
 
+    #[cfg_attr(feature = "probe", allow(dead_code))]
     fn changes(state: u16) -> Vec<BlockChange> {
         (0..4_000)
             .map(|i| BlockChange {
@@ -127,7 +135,12 @@ mod guest {
         }
     }
 
+    #[cfg(not(feature = "probe"))]
     mod_sdk::export!(Hello with_types_in mod_sdk);
-    #[cfg(feature = "batched-messages")]
+    #[cfg(all(feature = "batched-messages", not(feature = "probe")))]
     mod_sdk::messages::export_messages!(Hello with_types_in mod_sdk::messages);
+    #[cfg(feature = "probe")]
+    use crate::probe::Probe;
+    #[cfg(feature = "probe")]
+    mod_sdk::export!(Probe with_types_in mod_sdk);
 }

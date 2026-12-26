@@ -16,6 +16,9 @@ world = { path = "../world" }
 worldgen = { path = "../worldgen" }
 protocol = { path = "../protocol" }
 netcode = { path = "../netcode" }
+# T3-03: mods run in region ticks; `bitcode` writes their component state.
+modhost = { path = "../modhost" }
+bitcode = { workspace = true }
 net = { path = "../net" }
 sim = { path = "../sim" }
 crossbeam-channel = { workspace = true }

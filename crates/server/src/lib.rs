@@ -22,10 +22,12 @@ pub mod grids;
 pub mod instances;
 pub mod lod;
 pub mod metrics;
+pub mod mods;
 pub mod node;
 pub mod partition;
 pub mod players;
 pub mod region;
+pub mod region_mods;
 pub mod storage;
 pub mod voxel_lod;
 pub mod zones;
@@ -115,6 +117,11 @@ pub struct ServerConfig {
     /// Most live instances of all templates together (T4-09; each template
     /// also has its own limit).
     pub max_instances: usize,
+    /// Where compiled mods are kept between starts (T3-03); `None` compiles
+    /// at every start. The files are native code the server runs: a folder
+    /// only the server writes, never inside a world or a mod
+    /// ([`mods::default_cache_dir`]).
+    pub mod_cache_dir: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -148,6 +155,7 @@ impl ServerConfig {
             voxel_lod_ahead: VOXEL_LOD_AHEAD_AUTO,
             voxel_lod_memory: voxel_lod::VoxelLodStorage::DEFAULT_MEMORY_LIMIT,
             max_instances: 16,
+            mod_cache_dir: None,
         }
     }
 }
@@ -366,6 +374,13 @@ impl Server {
             .map_err(|e| data(&e))?
             .with_gravity_scale(gravity_scale);
 
+        // Before the world is touched: a build whose mod cannot load changes
+        // nothing.
+        let mod_runtime =
+            mods::ModRuntime::load(mods, config.region_threads, config.mod_cache_dir.clone())
+                .map_err(|e| data(&e))?
+                .map(Arc::new);
+
         std::fs::create_dir_all(&config.world_dir)
             .map_err(|e| ServerError::World(e.to_string()))?;
         let mut notices = Vec::new();
@@ -562,6 +577,7 @@ impl Server {
             let entity_limits = entity_limits.clone();
             let (view_distance, sim_distance) = (config.view_distance.max(2), config.sim_distance);
             let modes = config.game_modes;
+            let mod_runtime = mod_runtime.clone();
             let factory: instances::InstanceFactory = Box::new(move |folder| {
                 if let Some(template) = &template {
                     instances::copy_template(template, folder)
@@ -590,6 +606,10 @@ impl Server {
                     storage,
                 )?;
                 world.set_game_modes(modes);
+                world.forget_mod_data();
+                if let Some(mods) = &mod_runtime {
+                    world.set_mods(Arc::clone(mods));
+                }
                 Ok(world)
             });
             host.templates.insert(
@@ -619,11 +639,19 @@ impl Server {
             world
                 .enable_grids(setup(world::dimension::OVERWORLD))
                 .map_err(ServerError::World)?;
-            world.set_test_commands(config.policy.allow_offline);
             for w in &mut others {
-                w.set_test_commands(config.policy.allow_offline);
                 let id = w.dimension().to_owned();
                 w.enable_grids(setup(&id)).map_err(ServerError::World)?;
+            }
+        }
+        world.set_test_commands(config.policy.allow_offline);
+        for w in &mut others {
+            w.set_test_commands(config.policy.allow_offline);
+        }
+        if let Some(mods) = &mod_runtime {
+            world.set_mods(Arc::clone(mods));
+            for w in &mut others {
+                w.set_mods(Arc::clone(mods));
             }
         }
         let log = Arc::new(metrics::TickLog::default());
@@ -765,6 +793,21 @@ impl Server {
             dimension: dimension.to_owned(),
             pos,
         });
+    }
+
+    /// The mods' time per region and their health, from the world thread
+    /// (T3-03). `None` if it does not answer within a second.
+    #[must_use]
+    pub fn mod_profile(&self) -> Option<Vec<String>> {
+        let (reply, lines) = crossbeam_channel::bounded(1);
+        self.control.send(game::ToWorld::ModProfile(reply)).ok()?;
+        lines.recv_timeout(Duration::from_secs(1)).ok()
+    }
+
+    /// Compiles the component files of the mods again, one or all, and runs
+    /// the new code from a later tick; component values are kept.
+    pub fn reload_mods(&self, id: Option<String>) {
+        let _ = self.control.send(game::ToWorld::ReloadMods(id));
     }
 
     /// Things worth telling the operator about the world at start (a slot

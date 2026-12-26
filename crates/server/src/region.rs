@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::{Component, Entity};
 use glam::DVec3;
+use modhost::Phase;
 use protocol::{
     Angle8, BlockChange, BlockXyz, Buttons, Correction, Intent, InventoryAction, Look,
     MAX_BLOCK_CHANGES, Message, NetId, ServerEvent, Spawn, WireStack,
@@ -91,6 +92,9 @@ pub struct Player {
     /// Inside an instance (T4-09): the dimension and position it came from,
     /// which is what is saved and where it returns.
     pub(crate) return_to: Option<(String, [f64; 3])>,
+    /// Component values of this player, only while it travels between
+    /// worlds (T3-03).
+    pub(crate) mod_data: Vec<modhost::Record>,
 }
 
 /// The intent as the server applies it: no flight toggle in a mode without
@@ -268,6 +272,8 @@ pub struct Shared<'a> {
     pub zones: Option<&'a world::zones::ZoneIndex>,
     /// This world's dimension index (T4-02), tagged on what is sent.
     pub dimension: u8,
+    /// The mods of the build, if any has server code (T3-03).
+    pub mods: Option<&'a crate::mods::ModRuntime>,
 }
 
 /// A player as replicated, with its region.
@@ -358,6 +364,9 @@ pub struct RegionOutput {
     /// Fragile grid blocks hit hard enough to break.
     #[cfg(feature = "moving_grids")]
     pub(crate) impacts: Vec<sim::grids::GridImpact>,
+    /// Events and messages for the next tick, by the column they happened
+    /// at or are addressed to (T3-03).
+    pub mail: Vec<(ColumnPos, crate::mods::Mail)>,
 }
 
 /// One region.
@@ -377,6 +386,8 @@ pub struct Region {
     /// (capability `moving_grids`, T4-03).
     #[cfg(feature = "moving_grids")]
     pub(crate) grids: Option<sim::grids::GridWorld>,
+    /// What mods need here (T3-03); empty without mods.
+    pub(crate) mods: crate::region_mods::RegionMods,
 }
 
 impl Region {
@@ -395,6 +406,7 @@ impl Region {
             dirty: Vec::new(),
             #[cfg(feature = "moving_grids")]
             grids: None,
+            mods: Default::default(),
         }
     }
 
@@ -531,11 +543,26 @@ impl Region {
         self.out = RegionOutput::default();
         let ids: Vec<Entity> = self.index.values().copied().collect();
         self.spawn_waiting(&ids, sh);
+        let mut edited = HashSet::new();
+        let mut mods = self.begin_mods(sh);
+        if let Some(mods) = &mut mods {
+            self.mod_phase(mods, Phase::PreTick, sh, &mut edited);
+        }
         self.move_players(&ids, sh);
         #[cfg(feature = "moving_grids")]
         self.tick_grids(&ids);
         self.tick_walkers(&ids, sh);
-        let edited = self.apply_edits(sh);
+        if let Some(mods) = &mut mods {
+            self.mod_phase(mods, Phase::Simulate, sh, &mut edited);
+        }
+        let acks = self.apply_edits(sh, &mut edited);
+        if let Some(mods) = &mut mods {
+            self.mod_phase(mods, Phase::PostTick, sh, &mut edited);
+        }
+        if let Some(mods) = mods {
+            mods.finish();
+        }
+        self.send_changes(sh, acks);
         self.stream(&ids, sh, &edited);
         self.replicate(&ids, sh);
         self.dirty.clear();
@@ -677,6 +704,10 @@ impl Region {
             {
                 p.body.pos.y = f64::from(h);
                 Self::send_spawn(&mut p, bounds, sh.view, sh.dimension);
+                if sh.mods.is_some() {
+                    let event = modhost::Event::PlayerJoined(p.net_id.0);
+                    self.mods.events.push(event);
+                }
             }
         }
     }
@@ -790,17 +821,18 @@ impl Region {
     }
 
     /// Validates and applies this tick's edits in arrival order, then sends
-    /// this region's players the changes in columns they have, followed by
-    /// the acks of their own edits (the events stream is ordered, so a
-    /// client sees the authoritative state before it resolves its
-    /// prediction). Returns the edited columns.
-    fn apply_edits(&mut self, sh: &Shared<'_>) -> HashSet<ColumnPos> {
-        let mut edited = HashSet::new();
+    /// the edited columns in `edited`. Returns the acks of the edits, which
+    /// [`Self::send_changes`] sends after the changes; `None` without edits.
+    fn apply_edits(
+        &mut self,
+        sh: &Shared<'_>,
+        edited: &mut HashSet<ColumnPos>,
+    ) -> Option<HashMap<String, Vec<ServerEvent>>> {
         if self.edits.is_empty() {
-            return edited;
+            return None;
         }
-        let edits = std::mem::take(&mut self.edits);
         let mut acks: HashMap<String, Vec<ServerEvent>> = HashMap::new();
+        let edits = std::mem::take(&mut self.edits);
         let is_item = |s: BlockStateId| sh.registry.is_item(s);
         for r in edits {
             if let Edit::Inventory(a) = r.edit {
@@ -849,6 +881,24 @@ impl Region {
                     }
                     let c = ColumnPos::of_block(r.pos);
                     edited.insert(c);
+                    if sh.mods.is_some()
+                        && let Some(who) = self.player(&r.id).map(|p| p.net_id.0)
+                    {
+                        let pos = modhost::BlockPos {
+                            x: r.pos.x,
+                            y: r.pos.y,
+                            z: r.pos.z,
+                        };
+                        let event = match r.edit {
+                            Edit::Dig => modhost::Event::BlockBroken((
+                                who,
+                                pos,
+                                current.unwrap_or(BlockStateId::AIR).0,
+                            )),
+                            _ => modhost::Event::BlockPlaced((who, pos, state.0)),
+                        };
+                        self.out.mail.push((c, crate::mods::Mail::Event(event)));
+                    }
                     self.out.changes.push((
                         c,
                         BlockChange {
@@ -863,6 +913,20 @@ impl Region {
                 accepted,
             });
         }
+        Some(acks)
+    }
+
+    /// Sends this region's players the tick's changes in columns they have
+    /// (players' edits and mods' writes, in order), then the acks of their own
+    /// edits: the events stream is ordered, so a client sees the
+    /// authoritative state before it resolves its prediction.
+    fn send_changes(&mut self, sh: &Shared<'_>, acks: Option<HashMap<String, Vec<ServerEvent>>>) {
+        // Nothing to say without edits (which may only have changed an
+        // inventory) and without mods' writes.
+        if acks.is_none() && self.out.changes.is_empty() {
+            return;
+        }
+        let mut acks = acks.unwrap_or_default();
         for (id, &e) in &self.index {
             let Some(mut p) = self.ecs.get_mut::<Player>(e) else {
                 continue;
@@ -891,7 +955,6 @@ impl Region {
                 }));
             }
         }
-        edited
     }
 
     /// Whether `id` may make this edit: spawned, within reach, the cell

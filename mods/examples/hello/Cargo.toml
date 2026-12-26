@@ -16,6 +16,10 @@ default = ["batched-messages"]
 # Exports `guest-messages` (engine:api 0.1.1). Tests build without it to check
 # the fallback for older mods.
 batched-messages = []
+# The component is instead the server test mod of T3-03 (`src/probe.rs`);
+# `probe-loop` adds a system that never returns.
+probe = []
+probe-loop = ["probe"]
 
 [dependencies]
 mod-sdk = { path = "../../../crates/mod-sdk" }
