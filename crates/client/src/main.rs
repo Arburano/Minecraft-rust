@@ -82,6 +82,10 @@ struct Args {
     /// needs `--offline-name` (the server must run with `--offline`).
     #[arg(long, value_name = "ADDR")]
     connect: Option<std::net::SocketAddr>,
+    /// Started by the updater (ADR-0010): report the first menu frame to it
+    /// by creating the file named by `VOXEL_UPDATER_READY_FILE`.
+    #[arg(long)]
+    launched_by_updater: bool,
 }
 
 /// The identity to play with. Until Microsoft login exists (T0-10), offline
@@ -179,6 +183,10 @@ fn main() -> ExitCode {
         no_vsync: args.no_vsync,
         gpu: args.gpu.clone(),
         connect: args.connect,
+        ready_file: args
+            .launched_by_updater
+            .then(|| std::env::var_os("VOXEL_UPDATER_READY_FILE").map(PathBuf::from))
+            .flatten(),
     };
     let event_loop = match winit::event_loop::EventLoop::new() {
         Ok(l) => l,

@@ -57,6 +57,8 @@ pub struct Options {
     pub gpu: Option<String>,
     /// Join this server right away (T2-02; the multiplayer menu is T2-08).
     pub connect: Option<std::net::SocketAddr>,
+    /// The file that tells the updater this version started (ADR-0010).
+    pub ready_file: Option<PathBuf>,
 }
 
 struct Gpu {
@@ -1632,6 +1634,11 @@ impl App {
             self.first_frame_done = true;
             let ms = self.opts.start.elapsed().as_secs_f64() * 1000.0;
             println!("startup: first menu frame after {ms:.0} ms");
+            if let Some(path) = &self.opts.ready_file
+                && let Err(e) = std::fs::write(path, b"ready")
+            {
+                eprintln!("warning: cannot tell the updater the game started: {e}");
+            }
             if self.opts.measure_startup {
                 event_loop.exit();
             }
