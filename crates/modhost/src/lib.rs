@@ -5,6 +5,7 @@
 //! permissions and the disabling of failing mods are applied there.
 //! [`ModHost::load`] is the lower level: one component with no permissions.
 
+mod data;
 mod limits;
 mod messages;
 mod policy;
@@ -44,8 +45,9 @@ mod message_bindings {
     });
 }
 
-pub use bindings::engine::api::types::{ApiError, BlockChange, BlockPos, Event};
+pub use bindings::engine::api::types::{ApiError, BlockChange, BlockPos, Event, EventKind, Phase};
 pub use bindings::exports::engine::api::guest::ModDecl;
+pub use data::{ModData, Record};
 use message_bindings::exports::engine::api::guest_messages;
 pub use messages::{MessageBatch, MessageBatchFull};
 pub use policy::Grant;
@@ -108,6 +110,9 @@ pub enum Error {
         /// [`HostConfig::max_mods`].
         limit: usize,
     },
+    /// A reload named a mod that was not loaded.
+    #[error("not a loaded mod")]
+    NotLoaded,
     /// A mod of a set could not be loaded.
     #[error("mod {id}: {cause}")]
     Load {
@@ -169,7 +174,7 @@ impl Default for HostConfig {
 
 /// What instances of one prepared mod are created with.
 pub(crate) struct Settings {
-    pub(crate) namespace: u32,
+    pub(crate) mod_id: Arc<str>,
     pub(crate) memory_mb: u32,
     pub(crate) components: Vec<(String, bool)>,
 }
@@ -177,7 +182,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            namespace: 0,
+            mod_id: Arc::from(""),
             memory_mb: world::manifest::DEFAULT_MEMORY_MB,
             components: Vec::new(),
         }

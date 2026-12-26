@@ -227,7 +227,12 @@ fn state_is_per_mod_and_outlives_instances_and_regions() -> anyhow::Result<()> {
     ran(worker.call(0, &mut second, Hook::Events(&two)));
     failed(worker.call(0, &mut first, Hook::System(TRAP)));
     ran(worker.call(0, &mut first, Hook::System(SET_BLOCKS)));
-    let value = |region: &Region, index| region.mod_component(index, 0, 0).map(<[u8]>::to_vec);
+    let value = |region: &Region, index: usize| {
+        region
+            .data()
+            .get(["a", "b"][index], "hello:events", 0)
+            .map(<[u8]>::to_vec)
+    };
     assert_eq!(value(&first, 0), Some(17u64.to_le_bytes().to_vec()));
     assert_eq!(value(&first, 1), Some(34u64.to_le_bytes().to_vec()));
     assert_eq!(value(&second, 0), Some(34u64.to_le_bytes().to_vec()));
@@ -400,5 +405,36 @@ fn compiled_components_are_cached_on_disk_by_content() -> anyhow::Result<()> {
         "{versions:?}"
     );
     assert_eq!(ModHost::new()?.cache_stats(), None);
+    Ok(())
+}
+
+#[test]
+fn a_reload_keeps_state_and_enables_the_mod_again() -> anyhow::Result<()> {
+    let specs = specs("reload", &[("a", GENEROUS), ("b", GENEROUS)])?;
+    let loaded = ModHost::with_config(config())?.load_mods(&specs)?;
+    let mut worker = loaded.worker();
+    let mut region = region();
+    let message = [Event::Message(("hello:message".into(), vec![1, 2, 3, 4]))];
+    ran(worker.call(0, &mut region, Hook::Events(&message)));
+    for _ in 0..3 {
+        failed(worker.call(0, &mut region, Hook::System(TRAP)));
+    }
+    assert!(loaded.is_disabled(0));
+    let reloaded = loaded.reload(&specs[0])?;
+    assert!(!reloaded.is_disabled(0));
+    worker.replace(reloaded.clone());
+    assert!(worker.declaration(0).is_none());
+    // The value written before the reload is still there, and the new
+    // instance adds to the same region.
+    assert_eq!(
+        region.data().get("a", "hello:events", 0),
+        Some(17u64.to_le_bytes().as_slice())
+    );
+    ran(worker.call(0, &mut region, Hook::System(SET_BLOCKS)));
+    assert_eq!(region.section().non_air(), 4_000);
+    assert!(worker.declaration(0).is_some());
+    let mut unknown = specs[0].clone();
+    unknown.id = "nope".into();
+    assert!(reloaded.reload(&unknown).is_err());
     Ok(())
 }

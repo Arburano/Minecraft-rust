@@ -64,7 +64,7 @@ fn strings_in_event_batch_reach_guest_and_host_state() -> anyhow::Result<()> {
     let events = vec![Event::Message(("hello:message".into(), vec![1, 2, 3, 4])); 1_000];
     worker.on_events(&events, BUDGET)?;
     assert_eq!(
-        worker.region().component(0, 0),
+        worker.region().data().get("", "hello:events", 0),
         Some((17_000u64).to_le_bytes().as_slice())
     );
     Ok(())
@@ -80,7 +80,7 @@ fn event_allocations_handle_empty_unicode_and_repeated_batches() -> anyhow::Resu
         let events = vec![Event::Message((channel.into(), payload)); count];
         worker.on_events(&events, BUDGET)?;
         assert_eq!(
-            worker.region().component(0, 0),
+            worker.region().data().get("", "hello:events", 0),
             Some(expected.to_le_bytes().as_slice())
         );
     }
@@ -104,7 +104,7 @@ fn message_batch_gives_the_guest_the_same_messages_as_events() -> anyhow::Result
         let expected = (channel.len() + payload.len()) as u64 * count as u64;
         worker.on_messages(&batch(count, channel, &payload)?, BUDGET)?;
         assert_eq!(
-            worker.region().component(0, 0),
+            worker.region().data().get("", "hello:events", 0),
             Some(expected.to_le_bytes().as_slice())
         );
     }
@@ -114,7 +114,7 @@ fn message_batch_gives_the_guest_the_same_messages_as_events() -> anyhow::Result
     mixed.push("a", b"345")?;
     worker.on_messages(&mixed, BUDGET)?;
     assert_eq!(
-        worker.region().component(0, 0),
+        worker.region().data().get("", "hello:events", 0),
         Some(10u64.to_le_bytes().as_slice())
     );
     Ok(())
@@ -129,7 +129,7 @@ fn a_mod_without_the_message_export_gets_events() -> anyhow::Result<()> {
     worker.init(BUDGET)?;
     worker.on_messages(&batch(3, "hello:message", &[1, 2, 3, 4])?, BUDGET)?;
     assert_eq!(
-        worker.region().component(0, 0),
+        worker.region().data().get("", "hello:events", 0),
         Some(51u64.to_le_bytes().as_slice())
     );
     Ok(())
