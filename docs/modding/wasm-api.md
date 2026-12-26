@@ -1,6 +1,6 @@
 # WASM API
 
-Contract: [`../../wit/engine-api.wit`](../../wit/engine-api.wit), package `engine:api@0.1.1`. Syntax check: `wasm-tools component wit wit/engine-api.wit`.
+Contract: [`../../wit/engine-api.wit`](../../wit/engine-api.wit), package `engine:api@0.2.0`. The previous major, 0.1.1, is frozen in [`../../wit/v0.1`](../../wit/v0.1/engine-api.wit) and still loads. Syntax check (in CI): `wasm-tools component wit wit/engine-api.wit`. Rust mods use the [SDK](writing-mods.md).
 
 ## Running the stage-0 spike
 
@@ -26,7 +26,7 @@ The host caps each guest memory at the mod's `memory_mb` (32 MiB by default), st
 
 `ModSpec::server_mods(&mod_set)` lists the mods of a build with server code, and `ModHost::load_mods` compiles and links all of them (T3-02). One mod that cannot load fails the set.
 
-- **Imports.** Before linking, every import is checked against what the mod was granted. The core interfaces of `engine:api` are open to all; a capability interface (`engine:api/grids`) needs the capability in `[requires]` and in the build (ADR-0018 rule 5); `wasi:filesystem` and `wasi:sockets`/`wasi:http` need their permission; anything else is refused. The error lists every refused import with what would grant it. No capability or WASI interface is implemented yet, so a granted one is still refused, with a different message.
+- **Imports.** Before linking, every import is checked against what the mod was granted. The core interfaces of `engine:api` (`types`, `world-access`, `components`, `block-components`, `host-log`) are open to all; `commands` needs `[permissions] commands = true`; a capability interface (`grids` needs `moving_grids`, `zones` needs `zones`) needs the capability in `[requires]` and in the build (ADR-0018 rule 5); `wasi:filesystem` and `wasi:sockets`/`wasi:http` need their permission; anything else is refused. The error lists every refused import with what would grant it. No WASI interface is implemented yet, so a granted one is still refused, with a different message.
 - **Instances.** Each worker thread takes `LoadedMods::worker()`: one instance per mod per worker, from the pooling allocator, serving every region that worker ticks (the region is passed to each call). Component state is in the region, keyed by the mod id and the component name. A trapped instance is replaced on the next call and `init` runs again.
 - **Budgets.** `begin_region_tick` starts the count. The soft limit (`tick_ms`) is reported once per region tick and counted. The hard limit, `min(4 × tick_ms, HostConfig::tick_limit)`, covers all hooks of the mod in that region tick: each call gets what is left, as an epoch deadline. Instantiation and `init` have their own limit (`init_limit`, 500 ms).
 - **Failures.** A trap, an overrun, a rejected write, a refused memory growth followed by a failure, or a failed instantiation counts. Three within 1,200 ticks disable the mod for all workers, and the failing call returns the message to show (open question 30). Other mods keep running.
@@ -46,6 +46,19 @@ T3-03, `crates/server` (`mods.rs`, `region_mods.rs`). A server whose build has n
 - **Profile.** `profile mods` on the console (or `/profile mods` in chat on an offline server, open question 32): per mod and dimension the failures and over-budget ticks, per region the calls and the mean and maximum time per tick since the region was created.
 - **Messages to the operator.** Every failed hook, the message that disables a mod, and at most once per 10 s per mod that it went over its soft budget, on standard error.
 
+## Interfaces added in 0.2
+
+All writes and requests below are part of the hook's transaction: they apply together when the hook returns in time.
+
+- **`block-components`:** component values attached to block positions, in a key space apart from the entity values. A value belongs to its block's column: it moves with the column between regions and is saved with the world. A position outside the region rejects the hook; `query` returns every value of the component in the region. Breaking a block does not remove its value: the mod does that on `block-broken`.
+- **`commands`** (permission): `register` in `init`, then the export `guest-commands.on-command` runs in the region of the player who typed `/name args`, at the next tick. Names are `[a-z0-9_]`, up to 32 characters. The server's own names (`dimension`, `grids`, `instance`, `mods`, `profile`) are never a mod's; when two mods declare a name, the first in load order gets it. Every player may run a mod's commands (open question 51). `reply` sends a chat line to one player of this world.
+- **`zones`** (capability `zones`): `at` gives the rules in force at blocks; `define` and `remove` change world zones of the mod's own namespace (`<mod id>:<name>`), saved in the world like operator changes ([zones.md](zones.md)). They take effect after the tick. Zones still do not restrict mods' own writes.
+- **`grids`** (capability `moving_grids`): `list-grids`, `state` and `get-blocks` read the grids simulated in this region; `apply-forces` (point and force in the grid frame) and `apply-torques` (world axes) act on the next physics step (a force from a `simulate` or `post-tick` system one tick later than from `pre-tick`); `set-blocks`, `assemble` and `disassemble` are done between ticks. The export `guest-grids.on-grid-events` receives the outcomes (`assembled`, `assembly-failed`, `disassembled`, `refused`, `split`) and `impact` (a fragile block broke in a collision; other collisions are not reported), `sleep` and `wake` at a following tick. A refused `set-blocks` stops at the first refused block; the blocks before it stay changed.
+
+## Previous major
+
+A component built against 0.1 (`engine:api/guest@0.1.x`) is linked against the frozen contract in `wit/v0.1`. Its interfaces are a subset of 0.2 with identical types, so the host forwards them to the same implementation (`crates/modhost/src/previous.rs`); no adapter component is involved. `[mod] api = "^0.1"` stays valid. When 0.3 comes, 0.1 is dropped. For 0.x versions the minor number is the major.
+
 ## Hook scope
 
 Raising and restoring the worker's priority costs system calls on every hook. A caller that runs several hooks in a row (a tick) holds `ModHost::hook_scope()` around them: the priority is raised once when the guard is created and restored when it is dropped, and the calls inside do not touch it. Calls outside a scope behave as before, so the overrun guarantee of T0-13 does not depend on the caller using it. The thread keeps the raised priority between the hooks of a scope, so the guard should cover hook calls only. On Linux the host restores the thread's niceness itself (`thread-priority` cannot read it back and used to leave a privileged thread at niceness 19).
@@ -63,9 +76,15 @@ The engine runs with wasmtime's concurrency support off (`Config::concurrency_su
 | `types` | shared | positions, states, events, errors |
 | `world-access` | host → guest (import) | reading and batched modification of blocks of its own region, `send-to` |
 | `components` | import | registration of mod components, batched reading/writing of state in the host |
+| `block-components` | import | component values on blocks (0.2) |
+| `commands` | import, permission | chat commands and replies (0.2) |
+| `zones` | import, capability | zone rules and world zones (0.2) |
+| `grids` | import, capability | moving grids (0.2) |
 | `host-log` | import | logging with levels (rate-limited) |
 | `guest` | mod export | `init` (declaration of systems and subscriptions), `on-events`, `run-system` |
 | `guest-messages` | mod export, optional | `on-messages`: `message` events in bulk (since 0.1.1) |
+| `guest-commands` | mod export, optional | `on-command` (0.2) |
+| `guest-grids` | mod export, optional | `on-grid-events` (0.2); exporting it needs `moving_grids` |
 
 ## API design rules (mandatory for changes)
 
@@ -79,9 +98,9 @@ The engine runs with wasmtime's concurrency support off (`Config::concurrency_su
 ## Versioning
 
 - Semver of the package. A minor version only adds (new functions, new variants at the end). A major version may break.
-- The engine supports the current and previous major via an adapter component.
+- The engine supports the current and previous major (see [Previous major](#previous-major)).
 - Any change to `wit/engine-api.wit` is a separate PR with updates to this document, `mod-sdk` and the test mod; a breaking change — with an ADR.
 
-## Future interfaces (not in 0.1)
+## Future interfaces (not in 0.2)
 
 UI (menu and HUD widgets), render passes in WGSL (level 3), queries to global services (asynchronous), interfaces between mods (a mod exports its own WIT).

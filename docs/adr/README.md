@@ -38,3 +38,4 @@ Template — [0000-template.md](0000-template.md).
 | [0023](0023-voxel-lod-levels.md) | Voxel LOD levels 1–4 built by the server from real columns (3D far view) | Accepted |
 | [0024](0024-enclosed-air-in-voxel-lod.md) | Enclosed air is filled in voxel LOD sections, by the server (caves nobody can see are not drawn) | Accepted |
 | [0025](0025-rgb-block-light.md) | RGB block light | Proposed |
+| [0026](0026-guest-allocator-in-the-sdk.md) | The canonical-ABI allocator export lives in the mod SDK | Proposed |

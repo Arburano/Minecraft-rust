@@ -190,7 +190,7 @@ Mod API v1 and the in-game launcher menu ([roadmap](../docs/process/roadmap.md),
 | [T3-01](stage-3/T3-01-hook-cost.md) | Mod hook cost: ≤ 1 µs with epoch | T0-07, T0-13 | agent (cloud) + laptop | needs-owner (cloud part done; laptop run, open question 29) |
 | [T3-02](stage-3/T3-02-production-host.md) | Production mod host: manifest, permissions, budgets, cache | T3-01, T1-24 | agent (cloud) | done |
 | [T3-03](stage-3/T3-03-host-in-server.md) | Mods in the server tick | T3-02, T2-06 | agent (cloud) | done |
-| [T3-04](stage-3/T3-04-sdk-and-api.md) | Mod SDK for Rust and API 0.2 | T3-03 | agent (cloud) | todo |
+| [T3-04](stage-3/T3-04-sdk-and-api.md) | Mod SDK for Rust and API 0.2 | T3-03 | agent (cloud) | done |
 | [T3-05](stage-3/T3-05-engine-cli.md) | engine-cli: new, dev, test, bench, publish | T3-04 | agent (cloud) | todo |
 | [T3-06](stage-3/T3-06-client-mods.md) | Client-side mods and component replication | T3-03 | agent (cloud) | todo |
 | [T3-07](stage-3/T3-07-mod-sync.md) | Mod sync | T3-02, T2-08 | agent (cloud) + owner check | needs-owner (cloud part done; owner: check the mod sync screen) |
@@ -199,7 +199,7 @@ Mod API v1 and the in-game launcher menu ([roadmap](../docs/process/roadmap.md),
 | [T3-10](stage-3/T3-10-microsoft-login.md) | Microsoft login and session tokens | T0-10 | agent (cloud) after T0-10 | blocked |
 | [T3-11](stage-3/T3-11-stage-3-exit.md) | Stage 3 exit measurement | T3-01 … T3-08 | agent + owner | todo |
 
-Order: T3-01 first; then T3-02 → T3-03 → T3-04 → T3-05; T3-06 after T3-03; T3-07 after T3-02; T3-08 any time. T4-10 and the WIT part of T4-04 wait for T3-04.
+Order: T3-01 first; then T3-02 → T3-03 → T3-04 → T3-05; T3-06 after T3-03; T3-07 after T3-02; T3-08 any time. T4-10 waited for T3-04.
 
 ## Stage 4: engine capabilities for the planned builds (early backlog)
 
@@ -210,7 +210,7 @@ Engine work behind [ADR-0018](../docs/adr/0018-engine-capabilities-per-build.md)
 | [T4-01](stage-4/T4-01-capabilities.md) | Engine capabilities per build | T1-24 | agent (cloud) | done |
 | [T4-02](stage-4/T4-02-dimensions.md) | Dimensions | T4-01, T2-06, T2-08 | agent (cloud) | done |
 | [T4-03](stage-4/T4-03-moving-grids-physics.md) | Moving grids: storage and physics | T4-01, T4-02 | agent (cloud) | done (follow-ups: laptop benchmark run, Rapier allocations) |
-| [T4-04](stage-4/T4-04-grid-assembly-and-api.md) | Grid assembly, disassembly, splitting and the grids mod API | T4-03 (WIT part: stage 3 mod API) | agent (cloud) | engine part done; WIT part waits for T3-04 |
+| [T4-04](stage-4/T4-04-grid-assembly-and-api.md) | Grid assembly, disassembly, splitting and the grids mod API | T4-03 (WIT part: stage 3 mod API) | agent (cloud) | done |
 | [T4-05](stage-4/T4-05-riding-grids-and-network.md) | Riding grids and grid replication | T4-03, T2-03, T2-07 | agent (cloud) + owner feel review | needs-owner |
 | [T4-06](stage-4/T4-06-grid-rendering.md) | Grid rendering | T4-03, T1-22 | agent (cloud) + laptop | renderer done; laptop numbers and owner review open |
 | [T4-07](stage-4/T4-07-space.md) | Space and planets | T4-02, T4-03 | agent (cloud) | needs-owner (cloud part done; owner check left) |

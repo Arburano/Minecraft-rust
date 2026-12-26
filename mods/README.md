@@ -13,6 +13,6 @@ The base game is split into modules by responsibility ([ADR-0017](../docs/adr/00
 
 All of them are written only through the public API (`wit/engine-api.wit` + datapacks). If something is missing from the API, first write an ADR and extend the API, rather than working around it.
 
-`examples/` holds example mods for the SDK; they are not part of any build.
+`examples/` holds example mods for the SDK (`copper_pipes`, `hello`); they are not part of any build.
 
 Third-party and experimental mods are not stored here: they live in separate repositories and are installed through the mod registry.

@@ -348,9 +348,8 @@ fn a_mod_drives_zones_and_grids_through_the_api() {
     let id = game.w.grid_ids()[0];
     game.say("/push");
     game.until("lifted and turned", |g| {
-        g.w.grid_info(id).is_some_and(|i| {
-            i.pose.position.y > 204.0 && i.pose.rotation.angle_between(glam::Quat::IDENTITY) > 0.05
-        })
+        g.w.grid_info(id)
+            .is_some_and(|i| i.pose.position.y > 204.0 && i.pose.rotation.w.abs() < 0.999)
     });
     game.say("/widen");
     game.until("two blocks", |g| {

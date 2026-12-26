@@ -157,7 +157,7 @@ interface grids {
         grid: grid-id,
         /// Where it acts, in grid coordinates.
         at: vec3,
-        /// Newtons, world axes.
+        /// Newtons, grid axes (turned with the grid, like `at`).
         force: vec3,
     }
 

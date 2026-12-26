@@ -55,6 +55,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --all --check
+      - name: WIT contract is valid (T3-04)
+        # Both the current contract and the frozen previous major.
+        run: |
+          command -v wasm-tools || cargo install wasm-tools --version 1.264.0 --locked
+          wasm-tools component wit wit/engine-api.wit > /dev/null
+          wasm-tools component wit wit/v0.1/engine-api.wit > /dev/null
       - name: Clippy
         run: cargo clippy --workspace --all-targets
       - name: Software Vulkan (render golden images, T1-21)

@@ -1,6 +1,6 @@
 # T3-04. Mod SDK for Rust and API 0.2
 
-- **Status:** todo
+- **Status:** done (cloud; report: [t3-04-sdk-and-api](../../task-reports/t3-04-sdk-and-api.md))
 - **Depends on:** T3-03
 - **Owner:** agent (cloud)
 
@@ -16,8 +16,8 @@ The API mod authors write against: what [writing-mods.md](../../docs/modding/wri
 
 ## Acceptance criteria
 
-- [ ] The `copper_pipes` example of writing-mods.md builds and passes its test on a headless server.
-- [ ] `wasm-tools component wit` passes in CI; a mod built against 0.1 still loads.
+- [x] The `copper_pipes` example of writing-mods.md builds and passes its test on a headless server.
+- [x] `wasm-tools component wit` passes in CI (the step is added; run locally with wasm-tools 1.264.0, not yet on a CI runner); a mod built against 0.1 still loads (`crates/modhost/tests/production.rs`, committed 0.1 component).
 
 ## Out of scope
 

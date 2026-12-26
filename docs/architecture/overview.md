@@ -26,7 +26,7 @@ The engine is a "voxel OS": the core (world, rendering, networking, scheduling, 
                │                     server ◄──────────┘
             updater (bin)             (bin)
 
- mod-sdk  — library for mod authors (built to wasm32-wasip2)
+ mod-sdk  — library for mod authors (built to wasm32-wasip2), macros in mod-sdk-macros
  engine-cli — new / dev / test / bench / publish
 ```
 
