@@ -50,7 +50,7 @@ Rules: [README.md](README.md). Take the first `todo` row whose dependencies are 
 | T3-04 | **Mod SDK and API 0.2** (`tasks/stage-3/T3-04-sdk-and-api.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-03 | todo |  |  |  |
 | T3-05 | **engine-cli** (`tasks/stage-3/T3-05-engine-cli.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-04 | todo |  |  |  |
 | T3-06 | **Client-side mods** (`tasks/stage-3/T3-06-client-mods.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-03 | todo |  |  |  |
-| T3-07 | **Mod sync** (`tasks/stage-3/T3-07-mod-sync.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-02 | in-progress | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 13:45 | subagent working |
+| T3-07 | **Mod sync** (`tasks/stage-3/T3-07-mod-sync.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-02 | needs-owner | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 14:45 | merged; owner: check the mod sync screen (task file), open question 41 |
 | T4-10 | **Progression** (`tasks/stage-4/T4-10-progression.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-04 | todo |  |  |  |
 | T3-11 | **Stage 3 exit measurement** (`tasks/stage-3/T3-11-stage-3-exit.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-05, T3-06, T3-07, T3-08 | todo |  |  |  |
 
