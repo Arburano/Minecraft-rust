@@ -8,7 +8,22 @@ license.workspace = true
 publish = false
 
 [dependencies]
+clap = { workspace = true }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+ureq = { workspace = true }
+zstd = { workspace = true }
 
+[dev-dependencies]
+# Tests read and write manifests and sign them with generated test keys.
+ed25519-dalek = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

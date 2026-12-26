@@ -80,6 +80,18 @@ ed25519-dalek = "3"
 sha2 = "0.11"
 keyring = "4"
 
+# The updater (T3-08). ureq is a small blocking HTTP client with rustls: the
+# updater has no async runtime (client-menu-and-updater.md), which rules out
+# reqwest. Its default TLS provider would be aws-lc-rs next to the `ring` that
+# quinn already uses, so the provider is chosen by us: rustls with `ring`.
+# Pinned: ureq 3.5+ needs a newer rustls, which deprecates the `ring` provider
+# functions that `net` uses (CI denies warnings). Move both together.
+# getrandom only makes release keys (`make-release keygen`). rustls and
+# getrandom are already in the lock file.
+ureq = { version = "=3.4.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+getrandom = "0.4"
+
 # Tooling, diagnostics, tests
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
