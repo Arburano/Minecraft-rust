@@ -1,6 +1,6 @@
 # In-game launcher menu and updater
 
-Crates: `client` (the in-game menu), `updater` (separate binary), `launcher` (developer launcher, see the last section). ADR: 0010, 0022 (Proposed).
+Crates: `client` (the in-game menu), `updater` (separate binary), `launcher` (developer launcher, see the last section). ADR: 0010, 0022 (Proposed). Updater: T3-08.
 
 Decision: there is no separate launcher (Tauri etc.). The game's main menu acts as the launcher, and a tiny updater updates files and starts the game. Target: from click to menu ≤ 5 s.
 
@@ -27,13 +27,48 @@ Why the updater is separate: a running binary cannot reliably replace itself (es
 
 ```text
 <install>/updater(.exe)
-<install>/versions/<version>/client(.exe), ...
-<install>/current -> versions/<version>      (or a current.txt file on Windows)
+<install>/versions/<version>/client(.exe), mods/, builds/
+<install>/state.json                          (current and previous version; replaced atomically)
+<install>/updater.toml                        (optional: channel, source)
 <data>/cache/assets/   <data>/cache/mods/   <data>/cache/shaders/   <data>/cache/lod/
 ```
 
 - Channels: stable / beta. Rollback: the previous version directory is kept until the next successful launch.
 - The updater also updates itself: the new updater version is placed alongside and swapped in on the next launch.
+
+### Release format (T3-08)
+
+A release root is a static folder (any HTTPS host, or a directory):
+
+```text
+<channel>/manifest.json        version, serial, per platform: files with size, SHA-256, download, deltas
+<channel>/manifest.json.sig    ed25519 signature (hex) of the manifest's exact bytes
+files/<sha256>.zst             whole files, zstd
+deltas/<from>-<to>.zst         zstd --patch-from deltas
+```
+
+- **Trust:** the public key is built into the updater (`UPDATER_PUBLIC_KEY`, with `UPDATER_BASE_URL` as the default address). Nothing in the manifest is read before the signature holds; every download and every installed file is checked against it; paths, names and sizes are validated. A build without a key never updates.
+- **Replay:** the manifest's `serial` grows with every publication; an older one than already seen on the channel is refused. To withdraw a release, publish the older version again (new serial).
+- **Download:** a file that did not change is copied from the current version; else a delta is used if there is one for the local content; else, or when the delta fails, the whole file. Plain HTTP is accepted for loopback only.
+- **Switch:** the version is assembled in `versions/<version>.partial`, renamed, and only then named in `state.json`. Interrupted anywhere, the old version still starts.
+- **Rollback:** a new version is unconfirmed until the client, started with `--launched-by-updater`, creates the file named by `VOXEL_UPDATER_READY_FILE` at its first menu frame. If it exits with an error before that, the previous version becomes current, the new one is recorded as failed and is not installed again. A clean exit or no answer within 120 s changes nothing.
+- **Self-update:** `updater.new` is checked against the hash from the signed manifest and swapped in at the next start (Windows: the running file is renamed to `.old` first).
+
+### Publishing (owner)
+
+`make-release` (in `crates/updater`) makes the key and the release folder. It uploads nothing, and nothing is published before T0-10.
+
+```bash
+cargo run -p updater --bin make-release -- keygen --out <dir outside the repository>/release.key   # prints the public key
+UPDATER_PUBLIC_KEY=<public key> UPDATER_BASE_URL=https://<host>/<path> cargo build --profile dist -p updater
+cargo run -p updater --bin make-release -- publish --key <release.key> --version 0.1.0 --channel stable \
+    --input <folder with client, mods/, builds/> --previous <the last version's folder> \
+    --updater <updater binary> --out <release root>
+```
+
+Run `publish` once per platform into the same `--out` with the same version (`--platform` defaults to this machine's). Keep the previous manifest in `--out`, so the serial grows. Upload `files/` and `deltas/` first, then the channel folder.
+
+**Not covered:** code signing of the executables, a first-install package or shortcut, and key rotation (a new key needs a new updater, shipped under the old key first).
 
 ## Menu (in the client)
 

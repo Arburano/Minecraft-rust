@@ -194,7 +194,7 @@ Mod API v1 and the in-game launcher menu ([roadmap](../docs/process/roadmap.md),
 | [T3-05](stage-3/T3-05-engine-cli.md) | engine-cli: new, dev, test, bench, publish | T3-04 | agent (cloud) | todo |
 | [T3-06](stage-3/T3-06-client-mods.md) | Client-side mods and component replication | T3-03 | agent (cloud) | todo |
 | [T3-07](stage-3/T3-07-mod-sync.md) | Mod sync | T3-02, T2-08 | agent (cloud) + owner check | todo |
-| [T3-08](stage-3/T3-08-updater.md) | Updater: signed updates with rollback | T1-13 | agent (cloud) + owner | todo |
+| [T3-08](stage-3/T3-08-updater.md) | Updater: signed updates with rollback | T1-13 | agent (cloud) + owner | needs-owner |
 | [T3-09](stage-3/T3-09-registry.md) | Mod registry | T3-05, T3-07, open question 28 | owner decides first | blocked |
 | [T3-10](stage-3/T3-10-microsoft-login.md) | Microsoft login and session tokens | T0-10 | agent (cloud) after T0-10 | blocked |
 | [T3-11](stage-3/T3-11-stage-3-exit.md) | Stage 3 exit measurement | T3-01 … T3-08 | agent + owner | todo |
