@@ -29,3 +29,7 @@ Task: [tasks/stage-3/T3-07-mod-sync.md](../tasks/stage-3/T3-07-mod-sync.md). Dat
 - Every server, including the single-player embedded one, now reads and compresses its mods at start; the added start time was not measured.
 - A mod with a file name outside the portable set (spaces, non-ASCII) or over the limits now stops the server from starting.
 - The cache is never cleaned. A build's presentation (title, colors) is not synced. `bots` and tests that use `Remote` directly do not sync.
+
+## Fix after the merge with T3-03
+
+- The server now loads a mod's server component (T3-03), so the empty `(component)` the join test used as `server.wasm` was refused. The test now builds the `hello` probe mod for the server half. Found by the full workspace run on the merged branch.

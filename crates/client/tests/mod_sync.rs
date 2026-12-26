@@ -45,6 +45,26 @@ fn write(path: &Path, content: &[u8]) {
     std::fs::write(path, content).expect("write");
 }
 
+/// The test mod (`mods/examples/hello`, feature `probe`), built for the server.
+fn server_component() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let target = root.join(target).join("guest-probe");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .current_dir(&root)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
+        .args(["build", "--locked", "-p", "hello-mod", "--release"])
+        .args(["--target", "wasm32-wasip2", "--features", "probe"])
+        .status()
+        .expect("cargo");
+    assert!(status.success(), "guest build failed");
+    target.join("wasm32-wasip2/release/hello_mod.wasm")
+}
+
 /// The server's mods: copies of the base game, a data mod and a WASM mod.
 fn server_mods(root: &Path) -> Vec<&'static str> {
     let source = world::modset::source_tree().0;
@@ -65,9 +85,12 @@ fn server_mods(root: &Path) -> Vec<&'static str> {
         b"[mod]\nid = \"test_code\"\nversion = \"0.1.0\"\napi = \"^0.1\"\n\n\
           [wasm]\nserver = \"build/server.wasm\"\nclient = \"build/client.wasm\"\n",
     );
-    let component = wat::parse_str("(component)").expect("component");
-    write(&root.join("test_code/build/client.wasm"), &component);
-    write(&root.join("test_code/build/server.wasm"), &component);
+    // The client does not run mod code yet (T3-06), so an empty component will
+    // do there. The server loads and runs its half.
+    let empty = wat::parse_str("(component)").expect("component");
+    write(&root.join("test_code/build/client.wasm"), &empty);
+    let server = std::fs::read(server_component()).expect("component");
+    write(&root.join("test_code/build/server.wasm"), &server);
     let mut ids = BASE.to_vec();
     ids.extend(["test_blocks", "test_code"]);
     ids
