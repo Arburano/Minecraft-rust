@@ -59,6 +59,7 @@ mod guest {
                     "trap",
                     "invalid",
                     "replace-blocks",
+                    "hog-memory",
                 ]
                 .into_iter()
                 .map(|name| SystemDecl {
@@ -113,6 +114,13 @@ mod guest {
                 }
                 5 => {
                     let _ = world_access::set_blocks(&changes(2));
+                }
+                6 => {
+                    // 40 MiB: more than the default memory limit of a mod. The
+                    // block change is staged first, to be discarded.
+                    let _ = world_access::set_blocks(&changes(1));
+                    let hog = vec![1u8; 40 * 1024 * 1024];
+                    core::hint::black_box(&hog);
                 }
                 _ => {}
             }

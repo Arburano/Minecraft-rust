@@ -3,12 +3,16 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+use std::fmt::Write;
 use std::hint::black_box;
+use std::path::Path;
 use std::time::Duration;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use modhost::{BlockPos, Event, MessageBatch, ModHost, Region};
-use world::BlockStateId;
+use modhost::{BlockPos, Event, HostConfig, MessageBatch, ModHost, ModSpec, Region};
+use wasmtime::component::Component;
+use wasmtime::{Cache, CacheConfig, Config, Engine};
+use world::{BlockStateId, ModSet};
 
 fn fill(batch: &mut MessageBatch) {
     for _ in 0..1_000 {
@@ -97,32 +101,109 @@ fn hooks(criterion: &mut Criterion) {
         })
     });
     group.finish();
-
-    // Budget row "Cold start of a mod with cache ≤ 50 ms" (T0-17). There is no
-    // disk compilation cache yet, so this measures the upper bound: compile +
-    // link from the .wasm file, instantiate and run `init`, per iteration.
-    // The hello component is small; real mods will compile longer.
-    let path = support::hello_component().expect("hello component");
-    let mut cold = criterion.benchmark_group("modhost_cold_start");
-    cold.sample_size(20);
-    cold.bench_function("compile_link_instantiate_init_no_cache", |b| {
-        b.iter(|| {
-            let prepared = host.load(path).expect("linked component");
-            let region = Region::new(
-                BlockPos { x: 0, y: 0, z: 0 },
-                [
-                    ("hello:example".into(), BlockStateId(1)),
-                    ("hello:alternate".into(), BlockStateId(2)),
-                ],
-            );
-            let mut worker = prepared
-                .instantiate(region, Duration::from_secs(1))
-                .expect("worker instance");
-            black_box(worker.init(Duration::from_secs(1)).expect("guest init"));
-        })
-    });
-    cold.finish();
 }
 
-criterion_group!(benches, hooks);
+/// A mod folder holding the hello component, resolved as a server would.
+fn hello_specs(dir: &Path) -> Vec<ModSpec> {
+    let build = dir.join("mods/hello/build");
+    std::fs::create_dir_all(&build).expect("mod folder");
+    std::fs::write(
+        dir.join("mods/hello/mod.toml"),
+        "[mod]\nid = \"hello\"\nversion = \"0.1.0\"\napi = \"^0.1\"\n\
+         [wasm]\nserver = \"build/server.wasm\"\n",
+    )
+    .expect("manifest");
+    std::fs::copy(
+        support::hello_component().expect("hello component"),
+        build.join("server.wasm"),
+    )
+    .expect("copy");
+    let set = ModSet::resolve("bench", &["hello"], &dir.join("mods")).expect("mod set");
+    ModSpec::server_mods(&set)
+}
+
+/// Load, instantiate and `init`: what a mod costs at server start.
+fn start_mod(host: &ModHost, specs: &[ModSpec]) {
+    let loaded = host.load_mods(specs).expect("loaded");
+    let mut worker = loaded.worker();
+    assert!(worker.instantiate_all().is_empty());
+    black_box(worker.declaration(0));
+}
+
+/// A component with `functions` distinct functions of about 0.5 KB each.
+fn synthetic_component(functions: usize) -> Vec<u8> {
+    let mut text = String::from("(component (core module $m");
+    for f in 0..functions {
+        write!(
+            text,
+            "(func (export \"f{f}\") (param i32) (result i32) local.get 0"
+        )
+        .expect("string");
+        for i in 0..60 {
+            write!(
+                text,
+                " i32.const {} i32.mul local.get 0 i32.xor",
+                f * 61 + i
+            )
+            .expect("string");
+        }
+        text.push(')');
+    }
+    text.push_str(") (core instance (instantiate $m)))");
+    wat::parse_str(&text).expect("valid text")
+}
+
+/// Budget row "Cold start of a mod with cache ≤ 50 ms" (T3-02). "Warm cache"
+/// means the compiled component is on disk; the files are also in the OS page
+/// cache.
+fn cold_start(criterion: &mut Criterion) {
+    let dir = std::env::temp_dir().join(format!("modhost-bench-{}", std::process::id()));
+    let specs = hello_specs(&dir);
+    let cached = || {
+        ModHost::with_config(HostConfig {
+            cache_dir: Some(dir.join("cache")),
+            ..HostConfig::default()
+        })
+        .expect("host")
+    };
+    let uncached = ModHost::new().expect("host");
+    let host = cached();
+    start_mod(&host, &specs);
+
+    let mut group = criterion.benchmark_group("modhost_cold_start");
+    group.sample_size(20);
+    group.bench_function("no_cache", |b| b.iter(|| start_mod(&uncached, &specs)));
+    group.bench_function("warm_cache", |b| b.iter(|| start_mod(&host, &specs)));
+    // As the first mod after a server restart: with the engine, its instance
+    // pool and the watchdog thread.
+    group.bench_function("warm_cache_new_host", |b| {
+        b.iter(|| start_mod(&cached(), &specs))
+    });
+    assert!(host.cache_stats().is_some_and(|(hits, _)| hits > 0));
+
+    // A larger mod than hello: compile time and cache reads grow with code.
+    let binary = synthetic_component(2_000);
+    let engine = |cache: bool| {
+        let mut config = Config::new();
+        if cache {
+            let mut cache_config = CacheConfig::new();
+            cache_config.with_directory(dir.join("synthetic-cache"));
+            config.cache(Some(Cache::new(cache_config).expect("cache")));
+        }
+        Engine::new(&config).expect("engine")
+    };
+    let (plain, with_cache) = (engine(false), engine(true));
+    Component::new(&with_cache, &binary).expect("fills the cache");
+    println!("synthetic component: {} bytes", binary.len());
+    group.bench_function("synthetic_compile_no_cache", |b| {
+        b.iter(|| black_box(Component::new(&plain, &binary).expect("compiles")))
+    });
+    group.bench_function("synthetic_compile_warm_cache", |b| {
+        b.iter(|| black_box(Component::new(&with_cache, &binary).expect("cached")))
+    });
+    group.finish();
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+criterion_group!(benches, hooks, cold_start);
 criterion_main!(benches);

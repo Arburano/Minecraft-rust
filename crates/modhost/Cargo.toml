@@ -20,6 +20,7 @@ rustix = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 criterion = { workspace = true }
+wat = { workspace = true }
 
 [[bench]]
 name = "hooks"

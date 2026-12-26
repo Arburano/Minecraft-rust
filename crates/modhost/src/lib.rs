@@ -1,10 +1,18 @@
 //! Epoch-budgeted component calls with region-local transactional changes.
+//!
+//! A server loads the mods of its build with [`ModHost::load_mods`] and gives
+//! each worker thread its own instances ([`LoadedMods::worker`]); budgets,
+//! permissions and the disabling of failing mods are applied there.
+//! [`ModHost::load`] is the lower level: one component with no permissions.
 
+mod limits;
 mod messages;
+mod policy;
 mod priority;
+mod runtime;
 mod state;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
@@ -14,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, InstancePre, Linker};
 use wasmtime::{
-    Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store, UpdateDeadline,
+    Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store,
+    UpdateDeadline,
 };
 
 /// Host-side bindings to engine:api 0.1.
@@ -39,8 +48,10 @@ pub use bindings::engine::api::types::{ApiError, BlockChange, BlockPos, Event};
 pub use bindings::exports::engine::api::guest::ModDecl;
 use message_bindings::exports::engine::api::guest_messages;
 pub use messages::{MessageBatch, MessageBatchFull};
+pub use policy::Grant;
 use priority::CallPriority;
 pub use priority::HookScope;
+pub use runtime::{Hook, HookOutcome, LoadedMods, ModSpec, WorkerMods};
 use state::HostState;
 pub use state::Region;
 
@@ -70,6 +81,107 @@ pub enum Error {
     /// A caller supplied a deadline outside the platform clock range.
     #[error("budget is outside the platform clock range")]
     InvalidBudget,
+    /// The component imports something the mod was not granted.
+    #[error("cannot link: {}", .0.join("; "))]
+    Link(Vec<String>),
+    /// The guest failed after being refused more linear memory.
+    #[error("mod hit its memory limit of {memory_mb} MiB: {cause}")]
+    MemoryLimit {
+        /// The mod's limit.
+        memory_mb: u32,
+        /// The failure that followed.
+        cause: wasmtime::Error,
+    },
+    /// `[budget] memory_mb` is above what the server allows.
+    #[error("asks for {asked_mb} MiB of memory, the server limit is {limit_mb} MiB")]
+    MemoryBudget {
+        /// `memory_mb` of the manifest.
+        asked_mb: u32,
+        /// The server's limit.
+        limit_mb: u32,
+    },
+    /// More mods with code than the instance pool was sized for.
+    #[error("{count} mods with code, this host allows {limit}")]
+    TooManyMods {
+        /// Mods with code in the build.
+        count: usize,
+        /// [`HostConfig::max_mods`].
+        limit: usize,
+    },
+    /// A mod of a set could not be loaded.
+    #[error("mod {id}: {cause}")]
+    Load {
+        /// The mod.
+        id: String,
+        /// Why.
+        cause: Box<Error>,
+    },
+    /// The compile cache directory could not be used.
+    #[error("compile cache at {}: {cause}", .dir.display())]
+    Cache {
+        /// The directory.
+        dir: PathBuf,
+        /// Why.
+        cause: wasmtime::Error,
+    },
+}
+
+/// Server-side limits of a [`ModHost`].
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    /// Where compiled components are kept between runs; `None` compiles every
+    /// time. The files are native code the host executes: the folder must be
+    /// writable by the server only, never a mod's data folder. Entries are
+    /// keyed by a hash of the component, the compiler settings and the
+    /// Wasmtime version.
+    pub cache_dir: Option<PathBuf>,
+    /// Worker threads that hold instances (sizes the instance pool, at most 32).
+    pub workers: usize,
+    /// Most mods with code (sizes the instance pool).
+    pub max_mods: usize,
+    /// Largest `[budget] memory_mb` accepted.
+    pub max_memory_mb: u32,
+    /// Ceiling of a mod's hard budget per region tick (4 × `tick_ms` below it).
+    pub tick_limit: Duration,
+    /// Time for instantiating a mod and running its `init`.
+    pub init_limit: Duration,
+    /// Failures within [`HostConfig::failure_window`] that disable a mod.
+    pub max_failures: u32,
+    /// The window of `max_failures`, in ticks.
+    pub failure_window: u64,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            cache_dir: None,
+            workers: thread::available_parallelism().map_or(4, usize::from),
+            max_mods: 32,
+            max_memory_mb: 256,
+            tick_limit: Duration::from_millis(50),
+            init_limit: Duration::from_millis(500),
+            // OPEN-QUESTION: 30
+            max_failures: 3,
+            failure_window: 1200,
+        }
+    }
+}
+
+/// What instances of one prepared mod are created with.
+pub(crate) struct Settings {
+    pub(crate) namespace: u32,
+    pub(crate) memory_mb: u32,
+    pub(crate) components: Vec<(String, bool)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            namespace: 0,
+            memory_mb: world::manifest::DEFAULT_MEMORY_MB,
+            components: Vec::new(),
+        }
+    }
 }
 
 struct EpochWatchdog {
@@ -161,17 +273,37 @@ impl Drop for EpochWatchdog {
 pub struct ModHost {
     engine: Engine,
     watchdog: Arc<EpochWatchdog>,
+    config: Arc<HostConfig>,
+    cache: Option<Cache>,
 }
 
 impl ModHost {
-    /// Creates a pooled engine with epoch interruption and 32 MiB guest memories.
+    /// Creates a host with the default limits and no compile cache.
     pub fn new() -> Result<Self, Error> {
+        Self::with_config(HostConfig::default())
+    }
+
+    /// Creates a pooled engine with epoch interruption.
+    pub fn with_config(limits: HostConfig) -> Result<Self, Error> {
+        let instances =
+            u32::try_from(limits.workers.clamp(1, 32) * limits.max_mods.clamp(1, 64)).unwrap_or(64);
         let mut pool = PoolingAllocationConfig::default();
-        pool.total_component_instances(16)
-            .total_core_instances(64)
-            .total_memories(16)
+        pool.total_component_instances(instances)
+            .total_core_instances(instances.saturating_mul(4))
+            .total_memories(instances)
+            .total_tables(instances.saturating_mul(4))
             .max_memories_per_component(1)
-            .max_memory_size(32 * 1024 * 1024);
+            .max_memory_size(limits.max_memory_mb as usize * 1024 * 1024);
+        let cache = limits
+            .cache_dir
+            .as_deref()
+            .map(|dir| {
+                open_cache(dir).map_err(|cause| Error::Cache {
+                    dir: dir.to_path_buf(),
+                    cause,
+                })
+            })
+            .transpose()?;
         let mut config = Config::new();
         config
             .wasm_component_model(true)
@@ -181,10 +313,30 @@ impl ModHost {
             // that `component-model-async` turns on by default cost most of an
             // empty call.
             .concurrency_support(false)
+            .cache(cache.clone())
             .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
         let engine = Engine::new(&config)?;
         let watchdog = Arc::new(EpochWatchdog::start(engine.clone())?);
-        Ok(Self { engine, watchdog })
+        Ok(Self {
+            engine,
+            watchdog,
+            config: Arc::new(limits),
+            cache,
+        })
+    }
+
+    /// The limits this host was created with.
+    #[must_use]
+    pub fn config(&self) -> &HostConfig {
+        &self.config
+    }
+
+    /// `(hits, misses)` of the compile cache since the host was created.
+    #[must_use]
+    pub fn cache_stats(&self) -> Option<(usize, usize)> {
+        self.cache
+            .as_ref()
+            .map(|c| (c.cache_hits(), c.cache_misses()))
     }
 
     /// Raises the calling thread's priority once for a run of hooks (a tick's
@@ -199,18 +351,37 @@ impl ModHost {
         HookScope::enter()
     }
 
-    /// Compiles a component once and resolves only the engine contract imports.
+    /// Compiles a component once and resolves only the engine contract imports,
+    /// with no permissions and the default memory limit.
     pub fn load(&self, path: impl AsRef<Path>) -> Result<PreparedMod, Error> {
+        self.prepare(path.as_ref(), &Grant::default(), Settings::default())
+    }
+
+    fn prepare(
+        &self,
+        path: &Path,
+        grant: &Grant,
+        settings: Settings,
+    ) -> Result<PreparedMod, Error> {
         let component = Component::from_file(&self.engine, path)?;
+        let component_type = component.component_type();
+        let refused = policy::refused(
+            component_type.imports(&self.engine).map(|(name, _)| name),
+            grant,
+        );
+        if !refused.is_empty() {
+            return Err(Error::Link(refused));
+        }
         let mut linker = Linker::new(&self.engine);
         bindings::ModWorld::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
             &mut linker,
             |state| state,
         )?;
         let pre = linker.instantiate_pre(&component)?;
+        // A component without `engine:api/guest` fails here, not in a tick.
+        bindings::exports::engine::api::guest::GuestIndices::new(&pre)?;
         // The export is optional: absent is fine, present with another type is not.
-        let has_messages = component
-            .component_type()
+        let has_messages = component_type
             .exports(&self.engine)
             .any(|(name, _)| name.starts_with("engine:api/guest-messages@"));
         let messages = has_messages
@@ -220,8 +391,15 @@ impl ModHost {
             host: self.clone(),
             pre,
             messages,
+            settings: Arc::new(settings),
         })
     }
+}
+
+fn open_cache(dir: &Path) -> wasmtime::Result<Cache> {
+    let mut config = CacheConfig::new();
+    config.with_directory(std::path::absolute(dir)?);
+    Cache::new(config)
 }
 
 /// A compiled and pre-linked component, reusable across worker threads.
@@ -230,6 +408,7 @@ pub struct PreparedMod {
     host: ModHost,
     pre: InstancePre<HostState>,
     messages: Option<guest_messages::GuestIndices>,
+    settings: Arc<Settings>,
 }
 
 impl PreparedMod {
@@ -237,7 +416,8 @@ impl PreparedMod {
     pub fn instantiate(&self, region: Region, budget: Duration) -> Result<ModWorker, Error> {
         let _priority = CallPriority::raise();
         let _in_flight = self.host.watchdog.enter();
-        let mut store = Store::new(&self.host.engine, HostState::new(region));
+        let mut store = Store::new(&self.host.engine, HostState::new(region, &self.settings));
+        store.limiter(|state| &mut state.limits);
         store.epoch_deadline_callback(|mut state| {
             let now = Instant::now();
             Ok(if now >= state.data().deadline {
@@ -251,7 +431,16 @@ impl PreparedMod {
             .checked_add(budget)
             .ok_or(Error::InvalidBudget)?;
         store.set_epoch_deadline(1);
-        let instance = self.pre.instantiate(&mut store)?;
+        let instance = self.pre.instantiate(&mut store).map_err(|cause| {
+            if store.data().limits.denied {
+                Error::MemoryLimit {
+                    memory_mb: self.settings.memory_mb,
+                    cause,
+                }
+            } else {
+                Error::Runtime(cause)
+            }
+        })?;
         let guest = bindings::ModWorld::new(&mut store, &instance)?;
         let messages = self
             .messages
@@ -361,6 +550,18 @@ impl ModWorker {
         self.store.into_data().region
     }
 
+    /// Exchanges the region hooks act on: one instance serves every region its
+    /// worker ticks, because the state lives in the region, not the guest.
+    pub fn swap_region(&mut self, region: &mut Region) {
+        std::mem::swap(&mut self.store.data_mut().region, region);
+    }
+
+    /// Whether the instance trapped and must be replaced.
+    #[must_use]
+    pub fn is_trapped(&self) -> bool {
+        self.trapped
+    }
+
     fn call<T>(
         &mut self,
         budget: Duration,
@@ -398,7 +599,15 @@ impl ModWorker {
             }
             Err(error) => {
                 self.store.data_mut().discard();
-                Err(Error::Runtime(error))
+                let limits = &self.store.data().limits;
+                Err(if limits.denied {
+                    Error::MemoryLimit {
+                        memory_mb: (limits.memory_bytes / (1024 * 1024)) as u32,
+                        cause: error,
+                    }
+                } else {
+                    Error::Runtime(error)
+                })
             }
         }
     }

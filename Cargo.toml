@@ -64,6 +64,9 @@ rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 # Mods
 wasmtime = "50"       # 51 is still a release candidate; tests in docs/research used 50.0.1
 wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
+# T3-02: dev-dependency of the `modhost` cold-start bench only, to generate a
+# component of a chosen size. Already in the lock file through wasmtime.
+wat = "1.263"
 dlmalloc = { version = "0.2", features = ["global"] }
 thread-priority = "3"
 # Linux thread niceness without `unsafe` (T3-01): `thread-priority` cannot read it back.

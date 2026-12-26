@@ -38,7 +38,7 @@ fn worker() -> anyhow::Result<ModWorker> {
         ],
     );
     let mut worker = prepared()?.instantiate(region, BUDGET)?;
-    assert_eq!(worker.init(BUDGET)?.systems.len(), 6);
+    assert_eq!(worker.init(BUDGET)?.systems.len(), 7);
     Ok(worker)
 }
 

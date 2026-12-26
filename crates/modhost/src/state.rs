@@ -4,7 +4,8 @@ use std::time::Instant;
 use world::{BlockStateId, SECTION_SIZE, Section};
 
 use crate::bindings::engine::api::{components, host_log, types, world_access};
-use crate::{ApiError, BlockChange, BlockPos, Error};
+use crate::limits::Limits;
+use crate::{ApiError, BlockChange, BlockPos, Error, Settings};
 
 const MAX_WRITES: usize = 16_384;
 const MAX_COMPONENTS: usize = 64;
@@ -16,8 +17,8 @@ pub struct Region {
     section: Section,
     state_ids: BTreeMap<String, u16>,
     known_states: BTreeSet<u16>,
-    component_names: Vec<(String, bool)>,
-    component_values: BTreeMap<(u32, u64), Vec<u8>>,
+    /// Keyed by (mod, component, entity): mods never see each other's state.
+    component_values: BTreeMap<(u32, u32, u64), Vec<u8>>,
     messages: Vec<(BlockPos, String, Vec<u8>)>,
 }
 
@@ -32,7 +33,6 @@ impl Region {
             section: Section::new(),
             state_ids,
             known_states,
-            component_names: Vec::with_capacity(MAX_COMPONENTS),
             component_values: BTreeMap::new(),
             messages: Vec::new(),
         }
@@ -48,11 +48,22 @@ impl Region {
         &self.section
     }
 
-    /// Returns host-owned component state after a successful hook.
+    /// Component state of the first loaded mod (or of a mod loaded alone)
+    /// after a successful hook.
     pub fn component(&self, component: u32, entity: u64) -> Option<&[u8]> {
+        self.mod_component(0, component, entity)
+    }
+
+    /// Component state of the mod at `index` in load order.
+    pub fn mod_component(&self, index: u32, component: u32, entity: u64) -> Option<&[u8]> {
         self.component_values
-            .get(&(component, entity))
+            .get(&(index, component, entity))
             .map(Vec::as_slice)
+    }
+
+    /// The empty region an instance holds between hooks.
+    pub(crate) fn scratch() -> Self {
+        Self::new(BlockPos { x: 0, y: 0, z: 0 }, [])
     }
 
     /// Takes committed cross-region messages for delivery on the following tick.
@@ -77,6 +88,12 @@ pub(crate) struct HostState {
     pub(crate) deadline: Instant,
     pub(crate) interrupt_at: Option<Instant>,
     pub(crate) returned_at: Option<Instant>,
+    pub(crate) limits: Limits,
+    namespace: u32,
+    /// Registered components; the index is the component id. The declared
+    /// ones come first.
+    component_names: Vec<(String, bool)>,
+    declared: usize,
     writes: Vec<(usize, BlockStateId)>,
     component_writes: Vec<(u32, u64, Vec<u8>)>,
     registrations: Vec<(String, bool)>,
@@ -86,8 +103,17 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
-    pub(crate) fn new(region: Region) -> Self {
+    pub(crate) fn new(region: Region, settings: &Settings) -> Self {
+        let mut component_names = Vec::with_capacity(MAX_COMPONENTS);
+        component_names.extend(settings.components.iter().cloned());
         Self {
+            limits: Limits {
+                memory_bytes: settings.memory_mb as usize * 1024 * 1024,
+                denied: false,
+            },
+            namespace: settings.namespace,
+            declared: component_names.len(),
+            component_names,
             region,
             deadline: Instant::now(),
             interrupt_at: None,
@@ -106,6 +132,7 @@ impl HostState {
         self.deadline = deadline;
         self.interrupt_at = None;
         self.returned_at = None;
+        self.limits.denied = false;
     }
 
     pub(crate) fn pending_blocks(&self) -> usize {
@@ -129,11 +156,11 @@ impl HostState {
         for (index, state) in self.writes.drain(..) {
             self.region.section.set(index, state);
         }
-        self.region.component_names.append(&mut self.registrations);
+        self.component_names.append(&mut self.registrations);
         for (component, entity, bytes) in self.component_writes.drain(..) {
             self.region
                 .component_values
-                .insert((component, entity), bytes);
+                .insert((self.namespace, component, entity), bytes);
         }
         self.region.messages.append(&mut self.messages);
         self.staged_bytes = 0;
@@ -248,15 +275,21 @@ impl components::Host for HostState {
         replicate: bool,
     ) -> wasmtime::Result<Result<u32, ApiError>> {
         self.check_deadline()?;
-        let names = self
-            .region
-            .component_names
-            .iter()
-            .chain(&self.registrations);
-        if let Some(index) = names.clone().position(|(n, _)| *n == name) {
+        let names = self.component_names.iter().chain(&self.registrations);
+        if let Some((index, (_, declared))) = names.enumerate().find(|(_, (n, _))| *n == name) {
+            if index < self.declared && *declared != replicate {
+                return Ok(self.reject(ApiError::Denied(format!(
+                    "{name}: replicate differs from [[component]]"
+                ))));
+            }
             return Ok(Ok(index as u32));
         }
-        let index = self.region.component_names.len() + self.registrations.len();
+        if replicate {
+            return Ok(self.reject(ApiError::Denied(format!(
+                "{name}: a replicated component must be declared in [[component]]"
+            ))));
+        }
+        let index = self.component_names.len() + self.registrations.len();
         if index >= MAX_COMPONENTS || name.len() > 256 {
             return Ok(self.reject(ApiError::BudgetExceeded));
         }
@@ -285,7 +318,11 @@ impl components::Host for HostState {
                 .rev()
                 .find(|(c, e, _)| *c == component && *e == entity)
                 .map(|(_, _, bytes)| bytes)
-                .or_else(|| self.region.component_values.get(&(component, entity)));
+                .or_else(|| {
+                    self.region
+                        .component_values
+                        .get(&(self.namespace, component, entity))
+                });
             if let Some(bytes) = bytes {
                 if bytes.len() > MAX_COMPONENT_BYTES - total_bytes {
                     return Err(wasmtime::Error::msg(
@@ -305,7 +342,7 @@ impl components::Host for HostState {
         values: Vec<(u64, Vec<u8>)>,
     ) -> wasmtime::Result<Result<(), ApiError>> {
         self.check_deadline()?;
-        if component as usize >= self.region.component_names.len() + self.registrations.len() {
+        if component as usize >= self.component_names.len() + self.registrations.len() {
             return Ok(self.reject(ApiError::UnknownId(component.to_string())));
         }
         let bytes = values
@@ -328,11 +365,13 @@ impl components::Host for HostState {
     fn query(&mut self, component: u32) -> wasmtime::Result<Vec<u64>> {
         self.check_deadline()?;
         let mut entities = BTreeSet::new();
+        let namespace = self.namespace;
         for (c, e) in self
             .region
             .component_values
             .keys()
-            .copied()
+            .filter(|(m, _, _)| *m == namespace)
+            .map(|(_, c, e)| (*c, *e))
             .chain(self.component_writes.iter().map(|(c, e, _)| (*c, *e)))
         {
             self.check_deadline()?;
@@ -360,10 +399,13 @@ mod tests {
     use super::*;
 
     fn state() -> HostState {
-        let mut state = HostState::new(Region::new(
-            BlockPos { x: 0, y: 0, z: 0 },
-            [("test:block".into(), BlockStateId(1))],
-        ));
+        let mut state = HostState::new(
+            Region::new(
+                BlockPos { x: 0, y: 0, z: 0 },
+                [("test:block".into(), BlockStateId(1))],
+            ),
+            &Settings::default(),
+        );
         state.begin(Instant::now() + std::time::Duration::from_secs(10));
         state
     }
@@ -519,6 +561,31 @@ mod tests {
         assert!(state.set_blocks(changes)?.is_err());
         assert!(state.commit().is_err());
         assert_eq!(state.region.section.non_air(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn declared_components_come_first_and_replication_needs_a_declaration() -> wasmtime::Result<()>
+    {
+        use components::Host;
+        let settings = Settings {
+            components: [("test:synced".to_owned(), true)].into(),
+            ..Settings::default()
+        };
+        let mut state = HostState::new(Region::scratch(), &settings);
+        state.begin(Instant::now() + std::time::Duration::from_secs(10));
+        assert_eq!(state.register("test:local".into(), false)?.expect("new"), 1);
+        assert_eq!(
+            state
+                .register("test:synced".into(), true)?
+                .expect("declared"),
+            0
+        );
+        state.commit().expect("valid");
+        assert!(state.register("test:synced".into(), false)?.is_err());
+        assert!(state.commit().is_err());
+        assert!(state.register("test:other".into(), true)?.is_err());
+        assert!(state.commit().is_err());
         Ok(())
     }
 }
