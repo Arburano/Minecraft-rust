@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
-use world::{BlockStateId, SECTION_SIZE, Section};
+use world::coords::BlockPos as WorldPos;
+use world::{BlockStateId, ColumnPos, SECTION_SIZE, Section, WorldMap};
 
 use crate::bindings::engine::api::{components, host_log, types, world_access};
+use crate::data::ModData;
 use crate::limits::Limits;
 use crate::{ApiError, BlockChange, BlockPos, Error, Settings};
 
@@ -11,19 +14,28 @@ const MAX_WRITES: usize = 16_384;
 const MAX_COMPONENTS: usize = 64;
 const MAX_COMPONENT_BYTES: usize = 1024 * 1024;
 
-/// Region-local state for the spike, backed by one 16³ world section.
+/// What hooks of one region act on: its blocks, its mod data and what the
+/// hooks sent.
+///
+/// The blocks are either a single 16³ section with caller-supplied states (the
+/// reference used by tests and benches) or a server region's live columns
+/// ([`Region::for_world`], [`Region::swap_map`]).
 pub struct Region {
     origin: BlockPos,
     section: Section,
     state_ids: BTreeMap<String, u16>,
     known_states: BTreeSet<u16>,
-    /// Keyed by (mod, component, entity): mods never see each other's state.
-    component_values: BTreeMap<(u32, u32, u64), Vec<u8>>,
+    map: Option<WorldMap>,
+    data: ModData,
     messages: Vec<(BlockPos, String, Vec<u8>)>,
+    changes: Vec<(WorldPos, BlockStateId)>,
+    home: Option<ColumnPos>,
+    stamp: u64,
 }
 
 impl Region {
-    /// Creates an empty region with caller-supplied registry entries; ID 0 is air.
+    /// Creates an empty one-section region with caller-supplied registry
+    /// entries; ID 0 is air.
     pub fn new(origin: BlockPos, states: impl IntoIterator<Item = (String, BlockStateId)>) -> Self {
         let state_ids: BTreeMap<_, _> = states.into_iter().map(|(name, id)| (name, id.0)).collect();
         let mut known_states: BTreeSet<_> = state_ids.values().copied().collect();
@@ -33,32 +45,64 @@ impl Region {
             section: Section::new(),
             state_ids,
             known_states,
-            component_values: BTreeMap::new(),
+            map: None,
+            data: ModData::default(),
             messages: Vec::new(),
+            changes: Vec::new(),
+            home: None,
+            stamp: 0,
         }
+    }
+
+    /// A region over live columns. `placeholder` is what [`Region::swap_map`]
+    /// leaves with the owner of the columns while hooks run.
+    #[must_use]
+    pub fn for_world(placeholder: WorldMap) -> Self {
+        let mut region = Self::scratch();
+        region.map = Some(placeholder);
+        region
+    }
+
+    /// Exchanges the columns hooks act on: the owner lends them for the hooks
+    /// and takes them back, without a copy. Does nothing for a section region.
+    pub fn swap_map(&mut self, map: &mut WorldMap) {
+        if let Some(mine) = &mut self.map {
+            std::mem::swap(mine, map);
+        }
+    }
+
+    /// Sets what new component values are stamped and anchored with: the
+    /// current tick, and the column a value of a non-entity belongs to.
+    pub fn set_context(&mut self, tick: u64, home: ColumnPos) {
+        self.stamp = tick;
+        self.home = Some(home);
     }
 
     /// Reads a committed block or returns an out-of-region error.
     pub fn get_block(&self, pos: BlockPos) -> Result<BlockStateId, ApiError> {
-        self.index(pos).map(|index| self.section.get(index))
+        match &self.map {
+            Some(map) => map
+                .get_block(world_pos(pos))
+                .ok_or(ApiError::OutOfRegion(pos)),
+            None => self.index(pos).map(|index| self.section.get(index)),
+        }
     }
 
-    /// Returns the committed section for reference comparisons and tick work.
+    /// Returns the committed section for reference comparisons and tick work
+    /// (a section region).
     pub fn section(&self) -> &Section {
         &self.section
     }
 
-    /// Component state of the first loaded mod (or of a mod loaded alone)
-    /// after a successful hook.
-    pub fn component(&self, component: u32, entity: u64) -> Option<&[u8]> {
-        self.mod_component(0, component, entity)
+    /// The component values of this region.
+    #[must_use]
+    pub fn data(&self) -> &ModData {
+        &self.data
     }
 
-    /// Component state of the mod at `index` in load order.
-    pub fn mod_component(&self, index: u32, component: u32, entity: u64) -> Option<&[u8]> {
-        self.component_values
-            .get(&(index, component, entity))
-            .map(Vec::as_slice)
+    /// The component values of this region, to move or load them.
+    pub fn data_mut(&mut self) -> &mut ModData {
+        &mut self.data
     }
 
     /// The empty region an instance holds between hooks.
@@ -71,6 +115,43 @@ impl Region {
         std::mem::take(&mut self.messages)
     }
 
+    /// Moves the block changes committed since the last call (only those that
+    /// changed a block of a world region) to the end of `out`.
+    pub fn drain_changes(&mut self, out: &mut Vec<(WorldPos, BlockStateId)>) {
+        out.append(&mut self.changes);
+    }
+
+    fn known_state(&self, state: u16) -> bool {
+        match &self.map {
+            Some(map) => map.registry().contains(BlockStateId(state)),
+            None => self.known_states.contains(&state),
+        }
+    }
+
+    fn state_id(&self, name: &str) -> Option<u16> {
+        match &self.map {
+            Some(map) => map.registry().state_id(name).map(|s| s.0),
+            None => self.state_ids.get(name).copied(),
+        }
+    }
+
+    fn write(&mut self, pos: BlockPos, state: BlockStateId) {
+        match &mut self.map {
+            Some(map) => {
+                let at = world_pos(pos);
+                // Validated when staged: the column is live and the state known.
+                if map.set_block(at, state).is_ok_and(|old| old != state) {
+                    self.changes.push((at, state));
+                }
+            }
+            None => {
+                if let Ok(index) = self.index(pos) {
+                    self.section.set(index, state);
+                }
+            }
+        }
+    }
+
     fn index(&self, pos: BlockPos) -> Result<usize, ApiError> {
         let x = i64::from(pos.x) - i64::from(self.origin.x);
         let y = i64::from(pos.y) - i64::from(self.origin.y);
@@ -81,6 +162,14 @@ impl Region {
         }
         Ok((x + 16 * z + 256 * y) as usize)
     }
+
+    fn home(&self) -> ColumnPos {
+        self.home.unwrap_or(ColumnPos { x: 0, z: 0 })
+    }
+}
+
+fn world_pos(p: BlockPos) -> WorldPos {
+    WorldPos::new(p.x, p.y, p.z)
 }
 
 pub(crate) struct HostState {
@@ -89,12 +178,12 @@ pub(crate) struct HostState {
     pub(crate) interrupt_at: Option<Instant>,
     pub(crate) returned_at: Option<Instant>,
     pub(crate) limits: Limits,
-    namespace: u32,
+    mod_id: Arc<str>,
     /// Registered components; the index is the component id. The declared
     /// ones come first.
     component_names: Vec<(String, bool)>,
     declared: usize,
-    writes: Vec<(usize, BlockStateId)>,
+    writes: Vec<(BlockPos, BlockStateId)>,
     component_writes: Vec<(u32, u64, Vec<u8>)>,
     registrations: Vec<(String, bool)>,
     messages: Vec<(BlockPos, String, Vec<u8>)>,
@@ -111,7 +200,7 @@ impl HostState {
                 memory_bytes: settings.memory_mb as usize * 1024 * 1024,
                 denied: false,
             },
-            namespace: settings.namespace,
+            mod_id: Arc::clone(&settings.mod_id),
             declared: component_names.len(),
             component_names,
             region,
@@ -153,14 +242,19 @@ impl HostState {
             self.discard();
             return Err(Error::Transaction(error));
         }
-        for (index, state) in self.writes.drain(..) {
-            self.region.section.set(index, state);
+        for (pos, state) in self.writes.drain(..) {
+            self.region.write(pos, state);
         }
         self.component_names.append(&mut self.registrations);
+        let home = self.region.home();
+        let stamp = self.region.stamp;
         for (component, entity, bytes) in self.component_writes.drain(..) {
-            self.region
-                .component_values
-                .insert((self.namespace, component, entity), bytes);
+            // `set` refused unknown ids.
+            if let Some((name, _)) = self.component_names.get(component as usize) {
+                self.region
+                    .data
+                    .set(&self.mod_id, name, entity, bytes, || home, stamp);
+            }
         }
         self.region.messages.append(&mut self.messages);
         self.staged_bytes = 0;
@@ -182,6 +276,10 @@ impl HostState {
     }
 }
 
+fn same(a: BlockPos, b: BlockPos) -> bool {
+    a.x == b.x && a.y == b.y && a.z == b.z
+}
+
 impl types::Host for HostState {}
 
 impl world_access::Host for HostState {
@@ -196,16 +294,16 @@ impl world_access::Host for HostState {
         let mut states = Vec::with_capacity(positions.len());
         for pos in positions {
             self.check_deadline()?;
-            let index = match self.region.index(pos) {
-                Ok(index) => index,
+            let committed = match self.region.get_block(pos) {
+                Ok(state) => state,
                 Err(error) => return Ok(Err(error)),
             };
             states.push(
                 self.writes
                     .iter()
                     .rev()
-                    .find(|(i, _)| *i == index)
-                    .map_or_else(|| self.region.section.get(index).0, |(_, state)| state.0),
+                    .find(|(p, _)| same(*p, pos))
+                    .map_or(committed.0, |(_, state)| state.0),
             );
         }
         Ok(Ok(states))
@@ -217,37 +315,30 @@ impl world_access::Host for HostState {
             return Ok(self.reject(ApiError::BudgetExceeded));
         }
         for change in &changes {
-            if let Err(error) = self.region.index(change.pos) {
+            if let Err(error) = self.region.get_block(change.pos) {
                 return Ok(self.reject(error));
             }
-            if !self.region.known_states.contains(&change.state) {
+            if !self.region.known_state(change.state) {
                 return Ok(self.reject(ApiError::UnknownId(change.state.to_string())));
             }
         }
-        for change in changes {
-            let index = self
-                .region
-                .index(change.pos)
-                .map_err(|error| wasmtime::Error::msg(format!("{error:?}")))?;
-            self.writes.push((index, BlockStateId(change.state)));
-        }
+        self.writes.extend(
+            changes
+                .into_iter()
+                .map(|change| (change.pos, BlockStateId(change.state))),
+        );
         self.check_deadline()?;
         Ok(Ok(()))
     }
 
     fn state_id(&mut self, name: String) -> wasmtime::Result<Result<u16, ApiError>> {
         self.check_deadline()?;
-        Ok(self
-            .region
-            .state_ids
-            .get(&name)
-            .copied()
-            .ok_or(ApiError::UnknownId(name)))
+        Ok(self.region.state_id(&name).ok_or(ApiError::UnknownId(name)))
     }
 
     fn region_contains(&mut self, pos: BlockPos) -> wasmtime::Result<bool> {
         self.check_deadline()?;
-        Ok(self.region.index(pos).is_ok())
+        Ok(self.region.get_block(pos).is_ok())
     }
 
     fn send_to(
@@ -317,11 +408,10 @@ impl components::Host for HostState {
                 .iter()
                 .rev()
                 .find(|(c, e, _)| *c == component && *e == entity)
-                .map(|(_, _, bytes)| bytes)
+                .map(|(_, _, bytes)| bytes.as_slice())
                 .or_else(|| {
-                    self.region
-                        .component_values
-                        .get(&(self.namespace, component, entity))
+                    let (name, _) = self.component_names.get(component as usize)?;
+                    self.region.data.get(&self.mod_id, name, entity)
                 });
             if let Some(bytes) = bytes {
                 if bytes.len() > MAX_COMPONENT_BYTES - total_bytes {
@@ -331,7 +421,7 @@ impl components::Host for HostState {
                 }
                 total_bytes += bytes.len();
             }
-            values.push(bytes.cloned());
+            values.push(bytes.map(<[u8]>::to_vec));
         }
         Ok(values)
     }
@@ -365,23 +455,23 @@ impl components::Host for HostState {
     fn query(&mut self, component: u32) -> wasmtime::Result<Vec<u64>> {
         self.check_deadline()?;
         let mut entities = BTreeSet::new();
-        let namespace = self.namespace;
-        for (c, e) in self
-            .region
-            .component_values
-            .keys()
-            .filter(|(m, _, _)| *m == namespace)
-            .map(|(_, c, e)| (*c, *e))
-            .chain(self.component_writes.iter().map(|(c, e, _)| (*c, *e)))
-        {
+        let committed = self
+            .component_names
+            .get(component as usize)
+            .into_iter()
+            .flat_map(|(name, _)| self.region.data.entities(&self.mod_id, name));
+        let staged = self
+            .component_writes
+            .iter()
+            .filter(|(c, _, _)| *c == component)
+            .map(|(_, e, _)| *e);
+        for e in committed.chain(staged) {
             self.check_deadline()?;
-            if c == component {
-                entities.insert(e);
-                if entities.len() > MAX_WRITES {
-                    return Err(wasmtime::Error::msg(
-                        "component query exceeds the spike limit",
-                    ));
-                }
+            entities.insert(e);
+            if entities.len() > MAX_WRITES {
+                return Err(wasmtime::Error::msg(
+                    "component query exceeds the spike limit",
+                ));
             }
         }
         Ok(entities.into_iter().collect())
@@ -501,10 +591,10 @@ mod tests {
             "test:message".into(),
             vec![7],
         )?;
-        assert!(state.region.component(component, 3).is_none());
+        assert!(state.region.data().get("", "test:data", 3).is_none());
         state.commit().expect("valid transaction");
         assert_eq!(
-            state.region.component(component, 3),
+            state.region.data().get("", "test:data", 3),
             Some([1, 2].as_slice())
         );
         assert_eq!(state.region.take_messages().len(), 1);
@@ -518,7 +608,7 @@ mod tests {
         )?;
         state.discard();
         assert_eq!(
-            state.region.component(component, 3),
+            state.region.data().get("", "test:data", 3),
             Some([1, 2].as_slice())
         );
         assert!(state.region.take_messages().is_empty());

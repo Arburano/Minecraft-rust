@@ -162,6 +162,19 @@ Cloud VM, 4 vCPU Xeon 2.1 GHz, KVM, Linux; Rust 1.97.1, Wasmtime 50.0.2; 3 runs 
 
 The empty hook in the same session was 1.34–1.37 µs outside a scope and 162–168 ns inside one (T3-01: 1.30 µs and 159 ns in another session; not compared side by side).
 
+### T3-03 measurements (2026-12-26)
+
+Cloud VM, 4 vCPU Xeon 2.1 GHz; release without debug info; another agent's builds and tests were running at times (load average 3–6), so these are upper values. `cargo run -p server --release --example mod_tick -- <probe.wasm>`: one world, 64 standing players in 8 regions, 600 warm-up ticks, then 2,000 ticks back to back; 3 runs per side, alternating. The test mod (`hello-mod`, feature `probe`) runs one system per region tick that reads and writes a counter and reads one block, and one more every 5th tick.
+
+| Tick, ms (3 runs) | mean | p50 | p99 |
+| --- | --- | --- | --- |
+| No mods | 0.317 / 0.341 / 0.340 | 0.285 / 0.310 / 0.308 | 0.608 / 0.634 / 0.615 |
+| With the test mod | 0.410 / 0.417 / 0.446 | 0.379 / 0.379 / 0.414 | 0.765 / 0.810 / 0.802 |
+
+- Time inside the mod's hooks, per region: mean 5.6–12.3 µs per tick (the three regions printed). 1–3 region ticks per run went over the 0.5 ms soft budget (515–646 µs), none failed.
+- Allocations without mods: a temporary `dhat` counter (not committed) over three windows of 201 warm ticks, two players in two regions, gave 19,035 / 19,007 / 19,025 blocks both with the server sources of the base commit and with T3-03. The first version of T3-03 added 7 blocks per autosave; fixed.
+- Not measured: the laptop, many mods, a mod with heavy world access, the cost of saving large component sets (all values are cloned and written every 30 s) and of placing them again when territories change.
+
 ### T3-01 measurements (2026-12-26)
 
 Cloud VM (virtual machine): 4 vCPU Intel Xeon (Sapphire Rapids, KVM), 16 GiB, Linux 6.18, Rust 1.97.1, Wasmtime 50.0.2, Criterion 0.8.2, release with thin LTO, run as root (so raising the thread priority succeeds). Before and after binaries of the same session, alternated, 3 runs each with 30 samples, 1 s warmup, 3 s measurement, load average ≈ 0.9 (only the benchmark); the table gives the median of the three point estimates.

@@ -45,11 +45,15 @@ use worldgen::{GenContext, Pipeline};
 
 use crate::columns::{decode, encode, record};
 use crate::entities::{Walker, astar};
+use crate::mods::{
+    Mail, ModRuntime, ModStore, dimension_file, load_records, player_file, save_records,
+};
 use crate::partition::{Member, RegionId, partition};
 use crate::players;
 use crate::region::{EditRequest, Player, PlayerSnapshot, Region, Shared, chebyshev};
 use crate::replication::Replicator;
 use crate::storage::{Reply, Request, Storage};
+use modhost::{Event, ModData, Record};
 
 /// Simulation rate.
 pub const TICK_RATE: u8 = 20;
@@ -132,6 +136,10 @@ fn spawn_column() -> ColumnPos {
 
 /// A message from a connection to the world thread.
 pub enum ToWorld {
+    /// The mods' time per region, for the operator (T3-03).
+    ModProfile(crossbeam_channel::Sender<Vec<String>>),
+    /// Compile the mods again: one, or all.
+    ReloadMods(Option<String>),
     /// The player's client asked for far-LOD data: it is told from now on
     /// when that data changes (T2-12).
     WantsLod {
@@ -400,6 +408,35 @@ pub struct World {
     lod_unsaved: bool,
     /// Game mode rules (T1-58).
     modes: GameModeRules,
+    /// The mods of the build, shared by the node's worlds (T3-03).
+    mods: Option<Arc<ModRuntime>>,
+    /// Events and messages sent this tick, delivered next tick to the region
+    /// that then owns their column.
+    mail: Vec<(ColumnPos, Mail)>,
+    /// Component values whose column or entity no region holds now.
+    mod_dormant: ModData,
+    /// Territories or entities moved: component values follow them.
+    mod_layout_changed: bool,
+    /// Whether component values are kept on disk (not for instances).
+    mod_persist: bool,
+}
+
+/// An operator command about mods. Chat takes it on offline servers only; the
+/// console of the server binary always does.
+// OPEN-QUESTION: 32
+enum ModCommand {
+    Profile,
+    Reload(Option<String>),
+}
+
+/// Parses `/profile mods` and `/mods reload [id]`.
+fn mod_command(text: &str) -> Option<ModCommand> {
+    let mut words = text.split_whitespace();
+    match (words.next()?, words.next()?) {
+        ("/profile", "mods") => Some(ModCommand::Profile),
+        ("/mods", "reload") => Some(ModCommand::Reload(words.next().map(str::to_owned))),
+        _ => None,
+    }
 }
 
 /// Game mode rules of a world (T1-58).
@@ -485,6 +522,10 @@ impl World {
             .swim_ids(&setup.registry)
             .map_err(|e| e.to_string())?;
         let bounds = setup.context.bounds;
+        let mut mod_dormant = ModData::default();
+        for record in load_records(&dimension_file(&setup.dir, &setup.dimension.1)) {
+            mod_dormant.insert(record);
+        }
         let anchor = Region::new(RegionId(1), Arc::clone(&setup.registry), bounds);
         Ok(Self {
             registry: setup.registry,
@@ -542,6 +583,11 @@ impl World {
             lod: None,
             voxel_lod: None,
             ahead: Ahead::default(),
+            mods: None,
+            mail: Vec::new(),
+            mod_dormant,
+            mod_layout_changed: true,
+            mod_persist: true,
             lod_dirty: HashSet::new(),
             lod_unsaved: false,
             modes: GameModeRules::default(),
@@ -551,6 +597,87 @@ impl World {
     /// Lets players use [`GRID_COMMAND`] (offline servers only).
     pub fn set_test_commands(&mut self, on: bool) {
         self.test_commands = on;
+    }
+
+    /// Runs the build's mods in this world's region ticks (T3-03).
+    pub fn set_mods(&mut self, mods: Arc<ModRuntime>) {
+        self.mods = Some(mods);
+    }
+
+    /// Drops the component values of this world at stop instead of saving
+    /// them (instances do not outlive their server).
+    pub(crate) fn forget_mod_data(&mut self) {
+        self.mod_persist = false;
+        self.mod_dormant = ModData::default();
+    }
+
+    /// Between ticks: reloads requested of the mods.
+    pub(crate) fn poll_mods(&self) {
+        if let Some(mods) = &self.mods {
+            mods.poll();
+        }
+    }
+
+    /// The component value of `component` of mod `mod_id` on `entity`,
+    /// wherever it is (tests and tools).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn mod_value(&self, mod_id: &str, component: &str, entity: u64) -> Option<Vec<u8>> {
+        self.regions
+            .iter()
+            .filter_map(|r| r.ecs.get_resource::<ModStore>())
+            .map(|s| &s.0)
+            .chain([&self.mod_dormant])
+            .find_map(|d| d.get(mod_id, component, entity))
+            .map(<[u8]>::to_vec)
+    }
+
+    /// [`Self::mod_value`] in the region that owns `column` (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn mod_value_in(
+        &self,
+        column: ColumnPos,
+        mod_id: &str,
+        component: &str,
+        entity: u64,
+    ) -> Option<Vec<u8>> {
+        let owner = self.coverage.get(&column)?.0;
+        let region = self.regions.iter().find(|r| r.id == owner)?;
+        let store = region.ecs.get_resource::<ModStore>()?;
+        store.0.get(mod_id, component, entity).map(<[u8]>::to_vec)
+    }
+
+    /// One line per mod and region: calls, the average and largest time per
+    /// tick since the region was created, failures and the soft budget.
+    #[must_use]
+    pub fn mod_profile(&self) -> Vec<String> {
+        let Some(mods) = &self.mods else {
+            return vec!["no mods with server code".to_owned()];
+        };
+        let mut lines = Vec::new();
+        for (index, id) in mods.ids().iter().enumerate() {
+            let (disabled, failures, over) = mods.health(index);
+            lines.push(format!(
+                "{id} [{}]: {failures} failed hooks, {over} region ticks over budget{}",
+                self.dimension.1,
+                if disabled { ", DISABLED" } else { "" }
+            ));
+            for r in &self.regions {
+                let Some(s) = r.mods.stats.get(index).filter(|s| s.ticks > 0) else {
+                    continue;
+                };
+                let mean = s.total.as_secs_f64() * 1e6 / s.ticks as f64;
+                lines.push(format!(
+                    "  region {}: {} calls in {} ticks, mean {mean:.1} us/tick, max {:.1} us",
+                    r.id.0,
+                    s.calls,
+                    s.ticks,
+                    s.max_tick.as_secs_f64() * 1e6
+                ));
+            }
+        }
+        lines
     }
 
     /// Sets the game mode rules (T1-58; default: [`GameModeRules::default`]).
@@ -765,6 +892,7 @@ impl World {
                 Err(crossbeam_channel::TryRecvError::Disconnected) => return false,
             }
         }
+        self.poll_mods();
         self.step(start);
         true
     }
@@ -780,6 +908,8 @@ impl World {
         self.relocate_walkers();
         #[cfg(feature = "moving_grids")]
         self.relocate_grids();
+        self.redistribute_mod_data();
+        self.deliver_mail();
         let restructure = t.elapsed();
         // Simulate.
         let simulate = Instant::now();
@@ -799,6 +929,7 @@ impl World {
                 tick: self.ticks,
                 zones: self.zones.as_deref(),
                 dimension: self.dimension.0,
+                mods: self.mods.as_deref(),
             };
             let regions = &mut self.regions;
             self.pool
@@ -865,8 +996,13 @@ impl World {
     pub(crate) fn take_player(&mut self, id: &str) -> Option<Player> {
         let rid = *self.owner.get(id)?;
         let (physics, swim) = (self.physics.clone(), self.swim.clone());
-        let p = self.region_mut(rid)?.take_leaving(id, &physics, &swim)?;
+        let mut p = self.region_mut(rid)?.take_leaving(id, &physics, &swim)?;
         self.owner.remove(id);
+        p.mod_data = self.take_player_records(p.net_id);
+        if self.mods.is_some() {
+            let event = Event::PlayerLeft(p.net_id.0);
+            self.mail.push((p.column(), Mail::Event(event)));
+        }
         Some(p)
     }
 
@@ -897,11 +1033,189 @@ impl World {
                 Region::send_spawn(&mut p, self.bounds, self.view, self.dimension.0);
             }
         }
+        let records = std::mem::take(&mut p.mod_data);
+        self.put_player_records(records, p.net_id);
+        if self.mods.is_some() {
+            let event = Event::PlayerJoined(p.net_id.0);
+            self.mail.push((p.column(), Mail::Event(event)));
+        }
         let anchor = self.anchor_region;
         self.owner.insert(p.id.clone(), anchor);
         if let Some(r) = self.region_mut(anchor) {
             r.insert(p);
         }
+    }
+
+    /// Values of a player that arrives, on its new network id, held by the
+    /// anchor region until the next restructure moves them after it.
+    fn put_player_records(&mut self, records: Vec<Record>, net_id: NetId) {
+        if records.is_empty() {
+            return;
+        }
+        for mut record in records {
+            record.entity = net_id.0;
+            self.mod_dormant.insert(record);
+        }
+        self.mod_layout_changed = true;
+    }
+
+    /// Removes and returns a player's values.
+    fn take_player_records(&mut self, net_id: NetId) -> Vec<Record> {
+        let mut records = self.mod_dormant.take_entity(net_id.0);
+        for r in &mut self.regions {
+            if let Some(mut store) = r.ecs.get_resource_mut::<ModStore>() {
+                records.extend(store.0.take_entity(net_id.0));
+            }
+        }
+        records
+    }
+
+    fn save_player_records(&self, id: &str, records: Vec<Record>) {
+        if let Err(e) = save_records(&player_file(&self.dir, id), records) {
+            eprintln!("server: saving mod data of player {id}: {e}");
+        }
+    }
+
+    /// Places component values after territories or entities moved: a
+    /// player's or walker's values go to its region; the others to the region
+    /// whose territory has their column, or wait dormant.
+    // OPEN-QUESTION: 31
+    fn redistribute_mod_data(&mut self) {
+        if !std::mem::take(&mut self.mod_layout_changed) {
+            return;
+        }
+        for r in &mut self.regions {
+            if let Some(mut store) = r.ecs.get_resource_mut::<ModStore>()
+                && !store.0.is_empty()
+            {
+                for record in store.0.drain() {
+                    self.mod_dormant.insert(record);
+                }
+            }
+        }
+        if self.mod_dormant.is_empty() {
+            return;
+        }
+        let mut entities: HashMap<u64, RegionId> =
+            self.walker_owner.iter().map(|(id, &r)| (id.0, r)).collect();
+        for r in &self.regions {
+            entities.extend(
+                r.player_ids()
+                    .filter_map(|id| r.player(id))
+                    .map(|p| (p.net_id.0, r.id)),
+            );
+        }
+        for record in self.mod_dormant.drain() {
+            // A stored walker takes its values with it into dormancy.
+            let target = if self.dormant.contains_key(&NetId(record.entity)) {
+                None
+            } else {
+                entities
+                    .get(&record.entity)
+                    .copied()
+                    .or_else(|| self.coverage.get(&record.anchor).map(|e| e.0))
+            };
+            match target.and_then(|id| self.regions.iter_mut().find(|r| r.id == id)) {
+                Some(r) => r
+                    .ecs
+                    .get_resource_or_insert_with(ModStore::default)
+                    .0
+                    .insert(record),
+                None => self.mod_dormant.insert(record),
+            }
+        }
+    }
+
+    /// Hands last tick's events and messages to the regions that now own
+    /// their columns. A message to nobody's column is dropped; an event goes
+    /// to the spawn's region then.
+    fn deliver_mail(&mut self) {
+        if self.mail.is_empty() {
+            return;
+        }
+        let mut mail = std::mem::take(&mut self.mail);
+        for (column, item) in mail.drain(..) {
+            let owner = self.coverage.get(&column).map(|e| e.0);
+            let target = match (&item, owner) {
+                (_, Some(id)) => id,
+                (Mail::Event(_), None) => self.anchor_region,
+                (Mail::Message(..), None) => continue,
+            };
+            if let Some(r) = self.region_mut(target) {
+                r.receive_mail(item);
+            }
+        }
+        self.mail = mail;
+    }
+
+    /// Writes component values: players' beside their files, the rest per
+    /// dimension. Values of walkers are dropped: walkers are not saved.
+    fn save_mod_data(&self) {
+        // Without mods and without values there is nothing to write or remove
+        // (and the autosave allocates nothing for mods).
+        if self.mods.is_none()
+            && self.mod_dormant.is_empty()
+            && self.regions.iter().all(|r| {
+                r.ecs
+                    .get_resource::<ModStore>()
+                    .is_none_or(|s| s.0.is_empty())
+            })
+        {
+            return;
+        }
+        let stores = || {
+            self.regions
+                .iter()
+                .filter_map(|r| r.ecs.get_resource::<ModStore>())
+                .map(|s| &s.0)
+                .chain([&self.mod_dormant])
+        };
+        let mut players = HashSet::new();
+        for r in &self.regions {
+            for id in r.player_ids() {
+                let Some(net) = r.player(id).map(|p| p.net_id.0) else {
+                    continue;
+                };
+                players.insert(net);
+                let records: Vec<Record> = stores()
+                    .flat_map(|d| d.records_where(|e| e == net))
+                    .collect();
+                if !records.is_empty() {
+                    self.save_player_records(id, records);
+                }
+            }
+        }
+        if !self.mod_persist {
+            return;
+        }
+        let rest: Vec<Record> = stores()
+            .flat_map(|d| {
+                d.records_where(|e| {
+                    !players.contains(&e)
+                        && !self.walker_owner.contains_key(&NetId(e))
+                        && !self.dormant.contains_key(&NetId(e))
+                })
+            })
+            .collect();
+        let path = dimension_file(&self.dir, &self.dimension.1);
+        if let Err(e) = save_records(&path, rest) {
+            eprintln!("server: saving mod data of {}: {e}", self.dimension.1);
+        }
+    }
+
+    /// A line of chat to one player.
+    fn tell(&self, id: &str, text: &str) {
+        let mut end = text.len().min(protocol::MAX_CHAT_LEN);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.send_to(
+            id,
+            ToConn::Event(ServerEvent::Chat {
+                from: String::new(),
+                text: text[..end].to_owned(),
+            }),
+        );
     }
 
     fn region_mut(&mut self, id: RegionId) -> Option<&mut Region> {
@@ -955,6 +1269,7 @@ impl World {
                     inv_ack: 0,
                     inv_dirty: false,
                     return_to: None,
+                    mod_data: Vec::new(),
                 };
                 if let Some(s) = players::load(&self.dir, &id) {
                     p.mode = s
@@ -984,8 +1299,15 @@ impl World {
                 // A new player waits in the spawn region (its region's tick
                 // spawns it on the ground); the restructure moves a returning
                 // one to where it stands.
+                if p.spawned && self.mods.is_some() {
+                    let column = p.column();
+                    self.mail
+                        .push((column, Mail::Event(Event::PlayerJoined(p.net_id.0))));
+                }
+                let records = load_records(&player_file(&self.dir, &id));
                 let anchor = self.anchor_region;
                 self.owner.insert(id, anchor);
+                self.put_player_records(records, p.net_id);
                 if let Some(r) = self.region_mut(anchor) {
                     r.insert(p);
                 }
@@ -1080,6 +1402,30 @@ impl World {
             }
             // The node routes its own commands; the test ships work in any
             // world.
+            ToWorld::Chat { id, text } if self.test_commands && mod_command(&text).is_some() => {
+                match mod_command(&text) {
+                    Some(ModCommand::Profile) => {
+                        for line in self.mod_profile() {
+                            self.tell(&id, &line);
+                        }
+                    }
+                    Some(ModCommand::Reload(target)) => {
+                        if let Some(mods) = &self.mods {
+                            mods.request_reload(target);
+                            self.tell(&id, "reloading mods");
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ToWorld::ModProfile(reply) => {
+                let _ = reply.send(self.mod_profile());
+            }
+            ToWorld::ReloadMods(target) => {
+                if let Some(mods) = &self.mods {
+                    mods.request_reload(target);
+                }
+            }
             #[cfg(not(feature = "moving_grids"))]
             ToWorld::Chat { .. } => {}
             #[cfg(feature = "moving_grids")]
@@ -1116,13 +1462,22 @@ impl World {
                 };
                 let dim = self.dimension.1.clone();
                 let (physics, swim) = (self.physics.clone(), self.swim.clone());
-                if let Some(r) = self.region_mut(rid)
-                    && let Some(p) = r.take_leaving(&id, &physics, &swim)
-                    && p.spawned
-                    && let Err(e) =
+                let p = self
+                    .region_mut(rid)
+                    .and_then(|r| r.take_leaving(&id, &physics, &swim));
+                let Some(p) = p else { return };
+                let records = self.take_player_records(p.net_id);
+                self.save_player_records(&id, records);
+                if p.spawned {
+                    if self.mods.is_some() {
+                        let event = Event::PlayerLeft(p.net_id.0);
+                        self.mail.push((p.column(), Mail::Event(event)));
+                    }
+                    if let Err(e) =
                         players::save(&self.dir, &id, &saved_in(&p, &dim, &self.registry))
-                {
-                    eprintln!("server: saving player {}: {e}", p.name);
+                    {
+                        eprintln!("server: saving player {}: {e}", p.name);
+                    }
                 }
             }
         }
@@ -1268,6 +1623,7 @@ impl World {
             self.fill_territories();
             return;
         }
+        self.mod_layout_changed = true;
         let assigned = partition(&members, &mut self.next_region_id);
         let same_partition = same_keys
             && members
@@ -1425,6 +1781,15 @@ impl World {
         if !released.is_empty() {
             let _ = self.storage.tx.send(Request::Save(released));
         }
+        // Component values are placed again after this (no region's are lost
+        // with it), and events waiting for a region that goes are kept.
+        for r in &mut self.regions {
+            if let Some(mut store) = r.ecs.get_resource_mut::<ModStore>() {
+                for record in store.0.drain() {
+                    self.mod_dormant.insert(record);
+                }
+            }
+        }
         // Regions with nobody (and not the spawn's) disappear.
         let anchor = self.anchor_region;
         self.regions.retain(|r| {
@@ -1549,6 +1914,7 @@ impl World {
             }
         }
         let limit = self.walker_limit;
+        self.mod_layout_changed |= !moves.is_empty();
         for (from, id, to) in moves {
             let Some(w) = self.region_mut(from).and_then(|r| r.take_walker(id)) else {
                 continue;
@@ -1593,9 +1959,12 @@ impl World {
                 over += 1;
                 continue;
             }
-            if let Some(w) = self.dormant.remove(&id)
-                && let Some(r) = self.region_mut(to)
-            {
+            if let Some(w) = self.dormant.remove(&id) {
+                self.mod_layout_changed = true;
+                let Some(r) = self.region_mut(to) else {
+                    self.dormant.insert(id, w);
+                    continue;
+                };
                 r.insert_walker(w);
                 self.walker_owner.insert(id, to);
             }
@@ -1695,6 +2064,8 @@ impl World {
             }
             needs.append(&mut r.out.needs);
             self.held += r.out.held;
+            // In region order, then in the order of sending.
+            self.mail.append(&mut r.out.mail);
         }
         // Changes made between ticks: every player that has the column gets
         // them (`RegionId(0)` is no region).
@@ -1899,9 +2270,12 @@ impl World {
         #[cfg(feature = "moving_grids")]
         self.save_grids();
         self.save_lod();
+        self.save_mod_data();
     }
 
     fn shutdown(&mut self) {
+        // Before the players leave their regions.
+        self.save_mod_data();
         #[cfg(feature = "moving_grids")]
         self.save_grids();
         self.save_lod();
@@ -2074,6 +2448,7 @@ impl World {
             inv_ack: 0,
             inv_dirty: false,
             return_to: None,
+            mod_data: Vec::new(),
         };
         self.next_net_id += 1;
         let anchor = self.anchor_region;

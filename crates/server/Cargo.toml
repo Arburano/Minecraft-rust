@@ -18,6 +18,9 @@ protocol = { path = "../protocol" }
 netcode = { path = "../netcode" }
 # The mod packages served to clients (T3-07).
 modsync = { path = "../modsync" }
+# T3-03: mods run in region ticks; `bitcode` writes their component state.
+modhost = { path = "../modhost" }
+bitcode = { workspace = true }
 net = { path = "../net" }
 sim = { path = "../sim" }
 crossbeam-channel = { workspace = true }

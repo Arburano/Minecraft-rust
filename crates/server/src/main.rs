@@ -56,6 +56,10 @@ struct Args {
     /// (joining and column streaming).
     #[arg(long, default_value_t = 30)]
     stats_warmup: u64,
+    /// Where compiled mods are kept between starts (default: the user's
+    /// cache folder). Only the server may write there: it runs what it finds.
+    #[arg(long, value_name = "DIR")]
+    mod_cache_dir: Option<PathBuf>,
 }
 
 /// Loopback or private-network address (RFC 1918, IPv6 unique local / link local).
@@ -96,6 +100,10 @@ fn configure(args: &Args) -> Result<ServerConfig, String> {
             .map_err(|e| format!("build {}: {e}", args.build))?,
     );
     config.seed = args.seed;
+    config.mod_cache_dir = args
+        .mod_cache_dir
+        .clone()
+        .or_else(server::mods::default_cache_dir);
     config.view_distance = args.view_distance;
     config.test_walkers = args.test_walkers;
     Ok(config)
@@ -160,8 +168,7 @@ fn main() -> ExitCode {
     };
     let _ = reporter;
     // Stop on Enter or end of input; the world and players are saved.
-    let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
+    console(&server, std::io::stdin().lock());
     if let Some(path) = &args.stats_out {
         let text = stats_summary(&log, args.stats_warmup, started.elapsed());
         match std::fs::write(path, &text) {
@@ -173,6 +180,26 @@ fn main() -> ExitCode {
     server.shutdown();
     println!("server: stopped");
     ExitCode::SUCCESS
+}
+
+/// Console lines until an empty one or the end of input: `profile mods` and
+/// `mods reload [id]`.
+fn console(server: &Server, input: impl std::io::BufRead) {
+    for line in input.lines() {
+        let Ok(line) = line else { return };
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            [] => return,
+            ["profile", "mods"] => match server.mod_profile() {
+                Some(lines) => lines.iter().for_each(|l| println!("server: {l}")),
+                None => println!("server: the world thread did not answer"),
+            },
+            ["mods", "reload", rest @ ..] => {
+                server.reload_mods(rest.first().map(|&id| id.to_owned()));
+            }
+            _ => println!("server: commands: profile mods, mods reload [id]; Enter stops"),
+        }
+    }
 }
 
 /// The load-run summary: ticks with players, after the warm-up.

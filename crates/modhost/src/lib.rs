@@ -5,6 +5,7 @@
 //! permissions and the disabling of failing mods are applied there.
 //! [`ModHost::load`] is the lower level: one component with no permissions.
 
+mod data;
 mod limits;
 mod messages;
 mod policy;
@@ -44,8 +45,9 @@ mod message_bindings {
     });
 }
 
-pub use bindings::engine::api::types::{ApiError, BlockChange, BlockPos, Event};
+pub use bindings::engine::api::types::{ApiError, BlockChange, BlockPos, Event, EventKind, Phase};
 pub use bindings::exports::engine::api::guest::ModDecl;
+pub use data::{ModData, Record};
 use message_bindings::exports::engine::api::guest_messages;
 pub use messages::{MessageBatch, MessageBatchFull};
 pub use policy::Grant;
@@ -108,6 +110,9 @@ pub enum Error {
         /// [`HostConfig::max_mods`].
         limit: usize,
     },
+    /// A reload named a mod that was not loaded.
+    #[error("not a loaded mod")]
+    NotLoaded,
     /// A mod of a set could not be loaded.
     #[error("mod {id}: {cause}")]
     Load {
@@ -135,7 +140,7 @@ pub struct HostConfig {
     /// keyed by a hash of the component, the compiler settings and the
     /// Wasmtime version.
     pub cache_dir: Option<PathBuf>,
-    /// Worker threads that hold instances (sizes the instance pool, at most 32).
+    /// Worker threads that hold instances (sizes the instance pool, at most 128).
     pub workers: usize,
     /// Most mods with code (sizes the instance pool).
     pub max_mods: usize,
@@ -169,7 +174,7 @@ impl Default for HostConfig {
 
 /// What instances of one prepared mod are created with.
 pub(crate) struct Settings {
-    pub(crate) namespace: u32,
+    pub(crate) mod_id: Arc<str>,
     pub(crate) memory_mb: u32,
     pub(crate) components: Vec<(String, bool)>,
 }
@@ -177,7 +182,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            namespace: 0,
+            mod_id: Arc::from(""),
             memory_mb: world::manifest::DEFAULT_MEMORY_MB,
             components: Vec::new(),
         }
@@ -285,8 +290,8 @@ impl ModHost {
 
     /// Creates a pooled engine with epoch interruption.
     pub fn with_config(limits: HostConfig) -> Result<Self, Error> {
-        let instances =
-            u32::try_from(limits.workers.clamp(1, 32) * limits.max_mods.clamp(1, 64)).unwrap_or(64);
+        let instances = u32::try_from(limits.workers.clamp(1, 128) * limits.max_mods.clamp(1, 64))
+            .unwrap_or(64);
         let mut pool = PoolingAllocationConfig::default();
         pool.total_component_instances(instances)
             .total_core_instances(instances.saturating_mul(4))

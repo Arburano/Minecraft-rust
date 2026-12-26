@@ -240,6 +240,9 @@ impl Node {
                 Err(crossbeam_channel::TryRecvError::Disconnected) => return false,
             }
         }
+        if let Some(w) = self.worlds.first() {
+            w.poll_mods();
+        }
         for w in &mut self.worlds {
             w.step(start);
         }
@@ -330,6 +333,20 @@ impl Node {
                 }
             }
             ToWorld::Instance(command) => self.instance_command(command),
+            ToWorld::ModProfile(reply) => {
+                let lines = self
+                    .worlds
+                    .iter()
+                    .chain(self.instances.values().map(|x| &x.world))
+                    .flat_map(World::mod_profile)
+                    .collect();
+                let _ = reply.send(lines);
+            }
+            ToWorld::ReloadMods(target) => {
+                if let Some(w) = self.worlds.first_mut() {
+                    w.handle(ToWorld::ReloadMods(target));
+                }
+            }
             ToWorld::Travel { id, dimension, pos } => {
                 if let Err(e) = self.travel(&id, &dimension, pos) {
                     self.tell(&id, &e);

@@ -97,7 +97,7 @@ struct LoadedMod {
 /// The loaded mods of a server, shared by its worker threads.
 #[derive(Clone)]
 pub struct LoadedMods {
-    mods: Arc<[LoadedMod]>,
+    mods: Arc<[Arc<LoadedMod>]>,
     host: ModHost,
 }
 
@@ -115,50 +115,80 @@ impl ModHost {
         }
         let mods = specs
             .iter()
-            .enumerate()
-            .map(|(namespace, spec)| {
-                let load = || {
-                    if spec.budget.memory_mb > limits.max_memory_mb {
-                        return Err(Error::MemoryBudget {
-                            asked_mb: spec.budget.memory_mb,
-                            limit_mb: limits.max_memory_mb,
-                        });
-                    }
-                    self.prepare(
-                        &spec.component,
-                        &spec.grant,
-                        Settings {
-                            namespace: namespace as u32,
-                            memory_mb: spec.budget.memory_mb,
-                            components: spec
-                                .components
-                                .iter()
-                                .map(|c| (c.name.clone(), c.replicate))
-                                .collect(),
-                        },
-                    )
-                };
-                let prepared = load().map_err(|cause| Error::Load {
-                    id: spec.id.clone(),
-                    cause: Box::new(cause),
-                })?;
-                Ok(LoadedMod {
-                    id: spec.id.clone(),
-                    prepared,
-                    soft: spec.budget.tick,
-                    hard: spec.budget.tick.saturating_mul(4).min(limits.tick_limit),
-                    health: Health::default(),
-                })
-            })
+            .map(|spec| self.load_mod(spec).map(Arc::new))
             .collect::<Result<Vec<_>, Error>>()?;
         Ok(LoadedMods {
             mods: mods.into(),
             host: self.clone(),
         })
     }
+
+    fn load_mod(&self, spec: &ModSpec) -> Result<LoadedMod, Error> {
+        let limits = self.config();
+        let load = || {
+            if spec.budget.memory_mb > limits.max_memory_mb {
+                return Err(Error::MemoryBudget {
+                    asked_mb: spec.budget.memory_mb,
+                    limit_mb: limits.max_memory_mb,
+                });
+            }
+            self.prepare(
+                &spec.component,
+                &spec.grant,
+                Settings {
+                    mod_id: spec.id.as_str().into(),
+                    memory_mb: spec.budget.memory_mb,
+                    components: spec
+                        .components
+                        .iter()
+                        .map(|c| (c.name.clone(), c.replicate))
+                        .collect(),
+                },
+            )
+        };
+        let prepared = load().map_err(|cause| Error::Load {
+            id: spec.id.clone(),
+            cause: Box::new(cause),
+        })?;
+        Ok(LoadedMod {
+            id: spec.id.clone(),
+            prepared,
+            soft: spec.budget.tick,
+            hard: spec.budget.tick.saturating_mul(4).min(limits.tick_limit),
+            health: Health::default(),
+        })
+    }
 }
 
 impl LoadedMods {
+    /// The same set with the mod `spec.id` compiled again from its file: it
+    /// starts enabled, with a clean failure count, and `init` runs again in
+    /// the next instance. Its state is in the regions, so nothing is lost.
+    /// Compiling takes as long as at startup: do it off the tick thread.
+    pub fn reload(&self, spec: &ModSpec) -> Result<Self, Error> {
+        let index = self
+            .mods
+            .iter()
+            .position(|m| m.id == spec.id)
+            .ok_or_else(|| Error::Load {
+                id: spec.id.clone(),
+                cause: Box::new(Error::NotLoaded),
+            })?;
+        let fresh = Arc::new(self.host.load_mod(spec)?);
+        let mut mods = self.mods.to_vec();
+        mods[index] = fresh;
+        Ok(Self {
+            mods: mods.into(),
+            host: self.host.clone(),
+        })
+    }
+
+    /// The host these mods were loaded by.
+    #[must_use]
+    pub fn host(&self) -> &ModHost {
+        &self.host
+    }
+
     /// The number of mods with code.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -217,7 +247,10 @@ impl LoadedMods {
 
 #[derive(Default)]
 struct Slot {
-    instance: Option<(ModWorker, ModDecl)>,
+    instance: Option<ModWorker>,
+    /// Kept when a trapped instance is dropped, so the caller still knows
+    /// what to call.
+    declaration: Option<ModDecl>,
     spent: Duration,
 }
 
@@ -289,7 +322,31 @@ impl WorkerMods {
     /// The systems and subscriptions the mod declared, once instantiated.
     #[must_use]
     pub fn declaration(&self, index: usize) -> Option<&ModDecl> {
-        self.slots.get(index)?.instance.as_ref().map(|(_, d)| d)
+        self.slots.get(index)?.declaration.as_ref()
+    }
+
+    /// The loaded mods these instances belong to.
+    #[must_use]
+    pub fn mods(&self) -> &LoadedMods {
+        &self.mods
+    }
+
+    /// Switches to a reloaded set ([`LoadedMods::reload`]): instances of the
+    /// mods that changed are dropped and created again on next use.
+    pub fn replace(&mut self, mods: LoadedMods) {
+        self.slots.resize_with(mods.len(), Slot::default);
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            let same = self
+                .mods
+                .mods
+                .get(index)
+                .zip(mods.mods.get(index))
+                .is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+            if !same {
+                *slot = Slot::default();
+            }
+        }
+        self.mods = mods;
     }
 
     /// Calls a hook of mod `index` against `region`, under what is left of the
@@ -307,7 +364,7 @@ impl WorkerMods {
         }
         let (soft, hard) = (self.mods.mods[index].soft, self.mods.mods[index].hard);
         let slot = &mut self.slots[index];
-        let Some((worker, _)) = slot.instance.as_mut() else {
+        let Some(worker) = slot.instance.as_mut() else {
             return HookOutcome::NoSuchMod;
         };
         let remaining = hard.saturating_sub(slot.spent);
@@ -362,8 +419,9 @@ impl WorkerMods {
                 Ok((worker, declaration))
             });
         match created {
-            Ok(instance) => {
-                self.slots[index].instance = Some(instance);
+            Ok((worker, declaration)) => {
+                self.slots[index].instance = Some(worker);
+                self.slots[index].declaration = Some(declaration);
                 None
             }
             Err(error) => Some(self.failed(index, error)),
