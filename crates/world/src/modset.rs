@@ -21,6 +21,9 @@ use serde::Deserialize;
 
 use crate::RegistryBuilder;
 use crate::capability::{Capabilities, Capability, known_names};
+use crate::manifest::{
+    self, ModCode, RawBudget, RawCode, RawComponent, RawPermissions, RawWasm, Side,
+};
 use crate::registry::{RegistryError, blocks_from_dir};
 
 /// Errors while reading a build or resolving its mods.
@@ -213,6 +216,7 @@ fn parse_color(s: &str) -> Option<[u8; 3]> {
 
 /// The parts of `mod.toml` the mod set needs.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawManifest {
     #[serde(rename = "mod")]
     info: RawModInfo,
@@ -220,6 +224,14 @@ struct RawManifest {
     dependencies: BTreeMap<String, RawDependency>,
     #[serde(default)]
     requires: RawRequires,
+    #[serde(default)]
+    wasm: RawWasm,
+    #[serde(default)]
+    permissions: RawPermissions,
+    #[serde(default)]
+    budget: RawBudget,
+    #[serde(default, rename = "component")]
+    components: Vec<RawComponent>,
 }
 
 /// `[requires]` of `mod.toml`.
@@ -241,6 +253,10 @@ struct RawModInfo {
     provides: Vec<String>,
     #[serde(default)]
     extends: Vec<String>,
+    #[serde(default)]
+    api: Option<String>,
+    #[serde(default)]
+    side: Side,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -285,6 +301,8 @@ pub struct ModInfo {
     pub extends: Vec<String>,
     /// Engine capabilities the mod requires (`[requires] capabilities`).
     pub capabilities: Capabilities,
+    /// Code, permissions, budget and components (T3-02).
+    pub code: ModCode,
 }
 
 /// The slot of a dimension's world generator.
@@ -350,7 +368,20 @@ impl ModInfo {
                 known_names()
             ))
         })?;
+        let code = manifest::check(
+            &raw.info.id,
+            RawCode {
+                api: raw.info.api,
+                side: raw.info.side,
+                wasm: raw.wasm,
+                permissions: raw.permissions,
+                budget: raw.budget,
+                components: raw.components,
+            },
+        )
+        .map_err(|e| ModSetError::Parse(format!("{}: mod {}: {e}", path.display(), raw.info.id)))?;
         Ok(Self {
+            code,
             id: raw.info.id,
             version: raw.info.version,
             description: raw.info.description,
@@ -732,7 +763,7 @@ fn parse_version(v: &str) -> Option<[u64; 3]> {
 
 /// Cargo-style requirements: `^a.b.c` (the default; compatible within the
 /// leftmost non-zero part), `=a.b.c` (exact), `*` (any).
-fn version_matches(req: &str, version: &str) -> bool {
+pub(crate) fn version_matches(req: &str, version: &str) -> bool {
     let req = req.trim();
     if req == "*" {
         return true;

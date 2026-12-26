@@ -12,6 +12,7 @@ pub mod capability;
 pub mod column;
 pub mod coords;
 pub mod dimension;
+pub mod manifest;
 pub mod map;
 pub mod merge;
 pub mod modset;
