@@ -438,3 +438,29 @@ fn a_reload_keeps_state_and_enables_the_mod_again() -> anyhow::Result<()> {
     assert!(reloaded.reload(&unknown).is_err());
     Ok(())
 }
+
+#[test]
+fn a_mod_built_against_0_1_still_loads_and_runs() -> anyhow::Result<()> {
+    // Built from the hello mod before the contract became 0.2: it imports and
+    // exports `engine:api/...@0.1.1`.
+    let component =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-api-0.1.wasm");
+    let host = modhost::ModHost::new()?;
+    let region = modhost::Region::new(
+        modhost::BlockPos { x: 0, y: 0, z: 0 },
+        [("hello:example".into(), world::BlockStateId(1))],
+    );
+    let budget = std::time::Duration::from_secs(1);
+    let mut worker = host.load(component)?.instantiate(region, budget)?;
+    assert_eq!(worker.init(budget)?.systems.len(), 7);
+    worker.run_system(1, budget)?;
+    assert_eq!(worker.region().section().non_air(), 4_000);
+    let mut batch = modhost::MessageBatch::default();
+    batch.push("a:b", &[1, 2])?;
+    worker.on_messages(&batch, budget)?;
+    assert_eq!(
+        worker.region().data().get("", "hello:events", 0),
+        Some(5u64.to_le_bytes().as_slice())
+    );
+    Ok(())
+}

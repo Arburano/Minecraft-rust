@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use engine_core::Tick;
@@ -11,7 +11,8 @@ use world::ModSet;
 use world::manifest::{ModBudget, ModCode, ModComponent, Permissions};
 
 use crate::{
-    Error, Event, Grant, MessageBatch, ModDecl, ModHost, ModWorker, PreparedMod, Region, Settings,
+    CommandDecl, Error, Event, Grant, GridEvent, MessageBatch, ModDecl, ModHost, ModWorker,
+    PreparedMod, Region, Settings,
 };
 
 /// One mod to load.
@@ -92,6 +93,8 @@ struct LoadedMod {
     soft: Duration,
     hard: Duration,
     health: Health,
+    /// The chat commands of the first successful `init`.
+    commands: OnceLock<Vec<CommandDecl>>,
 }
 
 /// The loaded mods of a server, shared by its worker threads.
@@ -138,6 +141,7 @@ impl ModHost {
                 Settings {
                     mod_id: spec.id.as_str().into(),
                     memory_mb: spec.budget.memory_mb,
+                    has_command_export: false,
                     components: spec
                         .components
                         .iter()
@@ -156,6 +160,7 @@ impl ModHost {
             soft: spec.budget.tick,
             hard: spec.budget.tick.saturating_mul(4).min(limits.tick_limit),
             health: Health::default(),
+            commands: OnceLock::new(),
         })
     }
 }
@@ -206,6 +211,16 @@ impl LoadedMods {
     #[must_use]
     pub fn id(&self, index: usize) -> Option<&str> {
         self.mods.get(index).map(|m| m.id.as_str())
+    }
+
+    /// The chat commands of the mod at `index`, known once an instance of it
+    /// ran `init`.
+    #[must_use]
+    pub fn commands(&self, index: usize) -> &[CommandDecl] {
+        self.mods
+            .get(index)
+            .and_then(|m| m.commands.get())
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Whether the mod was disabled for failing.
@@ -263,6 +278,17 @@ pub enum Hook<'a> {
     Messages(&'a MessageBatch),
     /// `run-system` with the system's index.
     System(u32),
+    /// `guest-commands.on-command`.
+    Command {
+        /// The player's entity id.
+        player: u64,
+        /// The command without the slash.
+        name: &'a str,
+        /// The rest of the line.
+        args: &'a str,
+    },
+    /// `guest-grids.on-grid-events`.
+    GridEvents(&'a [GridEvent]),
 }
 
 /// What happened to a hook.
@@ -374,6 +400,10 @@ impl WorkerMods {
             Hook::Events(events) => worker.on_events(events, remaining),
             Hook::Messages(batch) => worker.on_messages(batch, remaining),
             Hook::System(system) => worker.run_system(system, remaining),
+            Hook::Command { player, name, args } => {
+                worker.on_command(player, name, args, remaining)
+            }
+            Hook::GridEvents(events) => worker.on_grid_events(events, remaining),
         };
         let elapsed = start.elapsed();
         worker.swap_region(region);
@@ -420,6 +450,9 @@ impl WorkerMods {
             });
         match created {
             Ok((worker, declaration)) => {
+                let _ = self.mods.mods[index]
+                    .commands
+                    .set(worker.commands().to_vec());
                 self.slots[index].instance = Some(worker);
                 self.slots[index].declaration = Some(declaration);
                 None

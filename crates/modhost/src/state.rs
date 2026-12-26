@@ -3,16 +3,18 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use world::coords::BlockPos as WorldPos;
+use world::zones::ZoneIndex;
 use world::{BlockStateId, ColumnPos, SECTION_SIZE, Section, WorldMap};
 
 use crate::bindings::engine::api::{components, host_log, types, world_access};
 use crate::data::ModData;
+use crate::effects::{CommandDecl, Effect, GridAccess};
 use crate::limits::Limits;
 use crate::{ApiError, BlockChange, BlockPos, Error, Settings};
 
-const MAX_WRITES: usize = 16_384;
+pub(crate) const MAX_WRITES: usize = 16_384;
 const MAX_COMPONENTS: usize = 64;
-const MAX_COMPONENT_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_COMPONENT_BYTES: usize = 1024 * 1024;
 
 /// What hooks of one region act on: its blocks, its mod data and what the
 /// hooks sent.
@@ -31,6 +33,9 @@ pub struct Region {
     changes: Vec<(WorldPos, BlockStateId)>,
     home: Option<ColumnPos>,
     stamp: u64,
+    zones: Option<Arc<ZoneIndex>>,
+    grids: Option<Box<dyn GridAccess>>,
+    effects: Vec<Effect>,
 }
 
 impl Region {
@@ -51,6 +56,9 @@ impl Region {
             changes: Vec::new(),
             home: None,
             stamp: 0,
+            zones: None,
+            grids: None,
+            effects: Vec::new(),
         }
     }
 
@@ -76,6 +84,35 @@ impl Region {
     pub fn set_context(&mut self, tick: u64, home: ColumnPos) {
         self.stamp = tick;
         self.home = Some(home);
+    }
+
+    /// The zones `zones.at` answers from; `None` without the capability.
+    pub fn set_zones(&mut self, zones: Option<Arc<ZoneIndex>>) {
+        self.zones = zones;
+    }
+
+    pub(crate) fn zones(&self) -> Option<&ZoneIndex> {
+        self.zones.as_deref()
+    }
+
+    /// Lends the grids `grids` reads; the owner swaps them back out through
+    /// [`GridAccess::as_any_mut`].
+    pub fn set_grids(&mut self, grids: Option<Box<dyn GridAccess>>) {
+        self.grids = grids;
+    }
+
+    /// The lent grid view.
+    pub fn grids_mut(&mut self) -> Option<&mut Box<dyn GridAccess>> {
+        self.grids.as_mut()
+    }
+
+    pub(crate) fn grids(&self) -> Option<&dyn GridAccess> {
+        self.grids.as_deref()
+    }
+
+    /// Moves the effects committed since the last call to the end of `out`.
+    pub fn drain_effects(&mut self, out: &mut Vec<Effect>) {
+        out.append(&mut self.effects);
     }
 
     /// Reads a committed block or returns an out-of-region error.
@@ -121,7 +158,7 @@ impl Region {
         out.append(&mut self.changes);
     }
 
-    fn known_state(&self, state: u16) -> bool {
+    pub(crate) fn known_state(&self, state: u16) -> bool {
         match &self.map {
             Some(map) => map.registry().contains(BlockStateId(state)),
             None => self.known_states.contains(&state),
@@ -178,7 +215,13 @@ pub(crate) struct HostState {
     pub(crate) interrupt_at: Option<Instant>,
     pub(crate) returned_at: Option<Instant>,
     pub(crate) limits: Limits,
-    mod_id: Arc<str>,
+    pub(crate) mod_id: Arc<str>,
+    /// `init` is running (commands may be registered).
+    pub(crate) in_init: bool,
+    pub(crate) has_command_export: bool,
+    pub(crate) commands: Vec<CommandDecl>,
+    pub(crate) effects: Vec<Effect>,
+    pub(crate) block_writes: Vec<(u32, [i32; 3], Option<Vec<u8>>)>,
     /// Registered components; the index is the component id. The declared
     /// ones come first.
     component_names: Vec<(String, bool)>,
@@ -187,7 +230,7 @@ pub(crate) struct HostState {
     component_writes: Vec<(u32, u64, Vec<u8>)>,
     registrations: Vec<(String, bool)>,
     messages: Vec<(BlockPos, String, Vec<u8>)>,
-    staged_bytes: usize,
+    pub(crate) staged_bytes: usize,
     failure: Option<ApiError>,
 }
 
@@ -203,6 +246,11 @@ impl HostState {
             mod_id: Arc::clone(&settings.mod_id),
             declared: component_names.len(),
             component_names,
+            in_init: false,
+            has_command_export: settings.has_command_export,
+            commands: Vec::new(),
+            effects: Vec::new(),
+            block_writes: Vec::new(),
             region,
             deadline: Instant::now(),
             interrupt_at: None,
@@ -233,6 +281,8 @@ impl HostState {
         self.component_writes.clear();
         self.registrations.clear();
         self.messages.clear();
+        self.effects.clear();
+        self.block_writes.clear();
         self.staged_bytes = 0;
         self.failure = None;
     }
@@ -256,12 +306,20 @@ impl HostState {
                     .set(&self.mod_id, name, entity, bytes, || home, stamp);
             }
         }
+        for (component, pos, bytes) in self.block_writes.drain(..) {
+            if let Some((name, _)) = self.component_names.get(component as usize) {
+                self.region
+                    .data
+                    .set_block(&self.mod_id, name, pos, bytes, stamp);
+            }
+        }
         self.region.messages.append(&mut self.messages);
+        self.region.effects.append(&mut self.effects);
         self.staged_bytes = 0;
         Ok(())
     }
 
-    fn check_deadline(&self) -> wasmtime::Result<()> {
+    pub(crate) fn check_deadline(&self) -> wasmtime::Result<()> {
         if Instant::now() >= self.deadline {
             return Err(wasmtime::Error::msg(
                 "mod hard deadline exceeded in host import",
@@ -270,7 +328,26 @@ impl HostState {
         Ok(())
     }
 
-    fn reject<T>(&mut self, error: ApiError) -> Result<T, ApiError> {
+    /// Whether `id` is registered (or being registered by this hook).
+    pub(crate) fn has_component(&self, id: u32) -> bool {
+        (id as usize) < self.component_names.len() + self.registrations.len()
+    }
+
+    pub(crate) fn component_name(&self, id: u32) -> Option<&str> {
+        self.component_names
+            .iter()
+            .chain(&self.registrations)
+            .nth(id as usize)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Whether `id` is `<this mod>:<something>`.
+    pub(crate) fn own_namespace(&self, id: &str) -> bool {
+        id.strip_prefix(&*self.mod_id)
+            .is_some_and(|rest| rest.starts_with(':'))
+    }
+
+    pub(crate) fn reject<T>(&mut self, error: ApiError) -> Result<T, ApiError> {
         self.failure = Some(error.clone());
         Err(error)
     }

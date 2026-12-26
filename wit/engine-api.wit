@@ -1,5 +1,9 @@
-// Version 0.1 contract (0.1.1 adds the optional `guest-messages` export); execution and batching rules are in docs/modding/wasm-api.md.
-package engine:api@0.1.1;
+// Version 0.2 contract; execution and batching rules are in docs/modding/wasm-api.md.
+// The previous version is frozen in v0.1/engine-api.wit and still loads. `types`,
+// `world-access`, `components`, `host-log`, `guest` and `guest-messages` are
+// identical in both; 0.2 adds `block-components` and the gated `commands`,
+// `zones` and `grids` interfaces.
+package engine:api@0.2.0;
 
 interface types {
     record block-pos { x: s32, y: s32, z: s32 }
@@ -54,6 +58,148 @@ interface components {
     query: func(component: u32) -> list<entity-id>;
 }
 
+/// Mod components attached to block positions (0.2). A value belongs to the
+/// column of its block: it moves with that column between regions and is saved
+/// with the world. Uses the ids `components.register` returns, but a separate
+/// key space: it never shows up in `components.get` or `query`.
+interface block-components {
+    use types.{block-pos, api-error};
+
+    /// `none` removes the value. A position outside this region rejects the hook.
+    set: func(component: u32, values: list<tuple<block-pos, option<list<u8>>>>) -> result<_, api-error>;
+    get: func(component: u32, positions: list<block-pos>) -> result<list<option<list<u8>>>, api-error>;
+    /// Every value of the component in this region, sorted by position.
+    query: func(component: u32) -> list<tuple<block-pos, list<u8>>>;
+}
+
+/// Chat commands (0.2). Needs `[permissions] commands = true` in mod.toml.
+interface commands {
+    use types.{entity-id, api-error};
+
+    /// Declares `/name`; only valid in `guest.init`. `name` is `[a-z0-9_]`, at
+    /// most 32 characters. The mod must export `guest-commands`.
+    register: func(name: string, help: string) -> result<_, api-error>;
+    /// A chat line to one player, delivered when the hook returns in time.
+    reply: func(player: entity-id, text: string) -> result<_, api-error>;
+}
+
+/// World zones (0.2). Needs the `zones` capability.
+interface zones {
+    use types.{block-pos, api-error};
+
+    /// An inclusive box; `y` is the whole height when absent.
+    record area {
+        x: tuple<s32, s32>,
+        z: tuple<s32, s32>,
+        y: option<tuple<s32, s32>>,
+    }
+
+    record spawn-entry {
+        entity: string,
+        weight: u32,
+        group: tuple<u32, u32>,
+        light: tuple<u8, u8>,
+    }
+
+    /// Same meaning as a `data/zones/*.toml` file (docs/modding/zones.md).
+    record zone-def {
+        id: string,
+        name: string,
+        priority: s32,
+        difficulty: u8,
+        areas: list<area>,
+        members: list<string>,
+        build: option<bool>,
+        entry: option<bool>,
+        pvp: option<bool>,
+        spawns: option<list<spawn-entry>>,
+    }
+
+    /// The rules in force at a block, and the zone that decides first.
+    record rules {
+        zone: option<string>,
+        build: bool,
+        entry: bool,
+        pvp: bool,
+    }
+
+    at: func(positions: list<block-pos>) -> list<rules>;
+    /// Adds or replaces a world zone, in the mod's own namespace only. It takes
+    /// effect after the current tick.
+    define: func(zone: zone-def) -> result<_, api-error>;
+    /// Removes a world zone of the mod's own namespace.
+    remove: func(id: string) -> result<_, api-error>;
+}
+
+/// Moving block structures (0.2, the WIT part of T4-04). Needs the
+/// `moving_grids` capability. Reads see the grids simulated in this region;
+/// changes apply when the hook returns in time.
+interface grids {
+    use types.{block-pos, block-state, block-change, api-error};
+
+    type grid-id = u64;
+
+    record dvec3 { x: f64, y: f64, z: f64 }
+    record vec3 { x: f32, y: f32, z: f32 }
+    record quat { x: f32, y: f32, z: f32, w: f32 }
+
+    record grid-state {
+        /// World position of the grid's local origin.
+        position: dvec3,
+        rotation: quat,
+        velocity: vec3,
+        angular-velocity: vec3,
+        blocks: u32,
+        asleep: bool,
+    }
+
+    record force {
+        grid: grid-id,
+        /// Where it acts, in grid coordinates.
+        at: vec3,
+        /// Newtons, world axes.
+        force: vec3,
+    }
+
+    /// Outcomes of earlier requests and things that happened to grids.
+    variant grid-event {
+        /// `assemble` succeeded: the request's seed and the new grid.
+        assembled(tuple<block-pos, grid-id>),
+        /// `assemble` was refused, with the reason.
+        assembly-failed(tuple<block-pos, string>),
+        /// `disassemble` succeeded.
+        disassembled(grid-id),
+        /// `disassemble` or `set-blocks` was refused, with the reason.
+        refused(tuple<grid-id, string>),
+        /// Removing blocks split a grid; the second is a new part.
+        split(tuple<grid-id, grid-id>),
+        /// A fragile block of a grid was hit hard enough to break (local position).
+        impact(tuple<grid-id, block-pos>),
+        /// The grid stopped being simulated (asleep).
+        sleep(grid-id),
+        /// The grid moves again.
+        wake(grid-id),
+    }
+
+    /// The grids simulated in this region, ascending.
+    list-grids: func() -> list<grid-id>;
+    state: func(ids: list<grid-id>) -> list<option<grid-state>>;
+    /// Block states at local positions.
+    get-blocks: func(grid: grid-id, positions: list<block-pos>) -> result<list<block-state>, api-error>;
+    /// Forces for the next physics step.
+    apply-forces: func(forces: list<force>) -> result<_, api-error>;
+    /// Torques in world axes for the next physics step.
+    apply-torques: func(torques: list<tuple<grid-id, vec3>>) -> result<_, api-error>;
+    /// Changes blocks of a grid; positions are local. Removing may split it.
+    set-blocks: func(grid: grid-id, changes: list<block-change>) -> result<_, api-error>;
+    /// Turns the blocks connected to `seed` into a grid. `glue` lists the
+    /// states that hold together; empty means every solid block. The answer
+    /// arrives as an event.
+    assemble: func(seed: block-pos, glue: list<block-state>) -> result<_, api-error>;
+    /// Puts a grid back into the world. The answer arrives as an event.
+    disassemble: func(grid: grid-id) -> result<_, api-error>;
+}
+
 interface host-log {
     enum level { trace, debug, info, warn, error }
     log: func(level: level, message: string);
@@ -92,6 +238,28 @@ interface guest-messages {
     on-messages: func(channels: list<string>, headers: list<u32>, payload: list<u8>);
 }
 
+/// Optional mod export: commands a player ran (needs `commands`).
+interface guest-commands {
+    use types.{entity-id};
+
+    on-command: func(player: entity-id, name: string, args: string);
+}
+
+/// Optional mod export: grid events (needs `grids`).
+interface guest-grids {
+    use grids.{grid-event};
+
+    on-grid-events: func(events: list<grid-event>);
+}
+
+world command-world {
+    export guest-commands;
+}
+
+world grid-world {
+    export guest-grids;
+}
+
 /// The extra export alone, so that guests can generate it next to `mod-world`.
 world message-world {
     export guest-messages;
@@ -101,6 +269,10 @@ world mod-world {
     import types;
     import world-access;
     import components;
+    import block-components;
     import host-log;
+    import commands;
+    import zones;
+    import grids;
     export guest;
 }

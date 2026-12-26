@@ -20,7 +20,9 @@ use world::{ColumnPos, ModSet};
 /// Ticks between two "over budget" lines of one mod.
 const WARNING_GAP: u64 = 200;
 /// First bytes of a mod data file: the format and its version.
-const DATA_MAGIC: &[u8] = b"MODDATA1";
+const DATA_MAGIC: &[u8] = b"MODDATA2";
+/// The format before block values (read only).
+const DATA_MAGIC_V1: &[u8] = b"MODDATA1";
 
 /// What travels from one region tick to the next.
 pub enum Mail {
@@ -233,6 +235,19 @@ struct Saved {
     mod_id: String,
     component: String,
     entity: u64,
+    block: Option<(i32, i32, i32)>,
+    x: i32,
+    z: i32,
+    stamp: u64,
+    bytes: Vec<u8>,
+}
+
+/// [`Saved`] of format 1.
+#[derive(bitcode::Encode, bitcode::Decode)]
+struct SavedV1 {
+    mod_id: String,
+    component: String,
+    entity: u64,
     x: i32,
     z: i32,
     stamp: u64,
@@ -250,9 +265,26 @@ pub(crate) fn load_records(path: &Path) -> Vec<Record> {
             return Vec::new();
         }
     };
-    let decoded = data
-        .strip_prefix(DATA_MAGIC)
-        .and_then(|body| bitcode::decode::<Vec<Saved>>(body).ok());
+    let decoded = if let Some(body) = data.strip_prefix(DATA_MAGIC) {
+        bitcode::decode::<Vec<Saved>>(body).ok()
+    } else {
+        data.strip_prefix(DATA_MAGIC_V1)
+            .and_then(|body| bitcode::decode::<Vec<SavedV1>>(body).ok())
+            .map(|old| {
+                old.into_iter()
+                    .map(|s| Saved {
+                        mod_id: s.mod_id,
+                        component: s.component,
+                        entity: s.entity,
+                        block: None,
+                        x: s.x,
+                        z: s.z,
+                        stamp: s.stamp,
+                        bytes: s.bytes,
+                    })
+                    .collect()
+            })
+    };
     let Some(saved) = decoded else {
         let aside = path.with_extension("unreadable");
         eprintln!(
@@ -271,6 +303,7 @@ pub(crate) fn load_records(path: &Path) -> Vec<Record> {
             mod_id: s.mod_id,
             component: s.component,
             entity: s.entity,
+            block: s.block.map(|(x, y, z)| [x, y, z]),
             anchor: ColumnPos { x: s.x, z: s.z },
             stamp: s.stamp,
             bytes: s.bytes,
@@ -293,6 +326,7 @@ pub(crate) fn save_records(path: &Path, records: Vec<Record>) -> std::io::Result
             mod_id: r.mod_id,
             component: r.component,
             entity: r.entity,
+            block: r.block.map(|[x, y, z]| (x, y, z)),
             x: r.anchor.x,
             z: r.anchor.z,
             stamp: r.stamp,
@@ -351,11 +385,30 @@ mod tests {
             mod_id: "gone".into(),
             component: "gone:c".into(),
             entity: 7,
+            block: None,
             anchor: ColumnPos { x: -3, z: 9 },
             stamp: 11,
             bytes: vec![1, 2, 3],
         };
-        save_records(&path, vec![record.clone()]).expect("save");
+        let block = Record {
+            entity: 0,
+            block: Some([-40, 70, 150]),
+            ..record.clone()
+        };
+        save_records(&path, vec![record.clone(), block.clone()]).expect("save");
+        assert_eq!(load_records(&path), [record.clone(), block]);
+        // A file written before block values.
+        let mut old = DATA_MAGIC_V1.to_vec();
+        old.extend(bitcode::encode(&vec![SavedV1 {
+            mod_id: record.mod_id.clone(),
+            component: record.component.clone(),
+            entity: record.entity,
+            x: record.anchor.x,
+            z: record.anchor.z,
+            stamp: record.stamp,
+            bytes: record.bytes.clone(),
+        }]));
+        std::fs::write(&path, old).expect("write");
         assert_eq!(load_records(&path), [record]);
         std::fs::write(&path, b"garbage").expect("write");
         assert!(load_records(&path).is_empty());

@@ -16,8 +16,10 @@ pub struct Record {
     pub mod_id: String,
     /// The component's registered name.
     pub component: String,
-    /// The entity id the mod used.
+    /// The entity id the mod used (0 for a block value).
     pub entity: u64,
+    /// The block the value is attached to (`block-components`), else `None`.
+    pub block: Option<[i32; 3]>,
     /// The column the value belongs to while its entity is not a live entity
     /// (where it was first written).
     pub anchor: ColumnPos,
@@ -35,18 +37,94 @@ struct Value {
 }
 
 type Entities = BTreeMap<u64, Value>;
+type Blocks = BTreeMap<[i32; 3], Value>;
 
 /// Mod component values of one region (or of the world, when dormant).
 #[derive(Clone, Debug, Default)]
 pub struct ModData {
     mods: BTreeMap<String, BTreeMap<String, Entities>>,
+    /// Values attached to blocks, anchored at the block's column.
+    blocks: BTreeMap<String, BTreeMap<String, Blocks>>,
 }
 
 impl ModData {
     /// Whether no value is stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mods.is_empty()
+        self.mods.is_empty() && self.blocks.is_empty()
+    }
+
+    /// The value of `component` of mod `mod_id` on the block `pos`.
+    #[must_use]
+    pub fn block(&self, mod_id: &str, component: &str, pos: [i32; 3]) -> Option<&[u8]> {
+        self.blocks
+            .get(mod_id)?
+            .get(component)?
+            .get(&pos)
+            .map(|v| v.bytes.as_slice())
+    }
+
+    /// The blocks that have `component` of mod `mod_id`, with their values,
+    /// ascending by position.
+    pub fn blocks<'a>(
+        &'a self,
+        mod_id: &str,
+        component: &str,
+    ) -> impl Iterator<Item = ([i32; 3], &'a [u8])> + 'a {
+        self.blocks
+            .get(mod_id)
+            .and_then(|c| c.get(component))
+            .into_iter()
+            .flat_map(|b| b.iter().map(|(&pos, v)| (pos, v.bytes.as_slice())))
+    }
+
+    /// Writes (or with `None` removes) a value attached to a block. It belongs
+    /// to the block's column.
+    pub fn set_block(
+        &mut self,
+        mod_id: &str,
+        component: &str,
+        pos: [i32; 3],
+        bytes: Option<Vec<u8>>,
+        stamp: u64,
+    ) {
+        match bytes {
+            Some(bytes) => {
+                let value = Value {
+                    anchor: column_of(pos),
+                    stamp,
+                    bytes,
+                };
+                if let Some(held) = self
+                    .blocks
+                    .get_mut(mod_id)
+                    .and_then(|c| c.get_mut(component))
+                    .and_then(|b| b.get_mut(&pos))
+                {
+                    *held = value;
+                    return;
+                }
+                self.blocks
+                    .entry(mod_id.to_owned())
+                    .or_default()
+                    .entry(component.to_owned())
+                    .or_default()
+                    .insert(pos, value);
+            }
+            None => {
+                if let Some(components) = self.blocks.get_mut(mod_id) {
+                    if let Some(values) = components.get_mut(component) {
+                        values.remove(&pos);
+                        if values.is_empty() {
+                            components.remove(component);
+                        }
+                    }
+                    if components.is_empty() {
+                        self.blocks.remove(mod_id);
+                    }
+                }
+            }
+        }
     }
 
     /// The value of `component` of mod `mod_id` on `entity`.
@@ -104,31 +182,68 @@ impl ModData {
 
     /// Adds a record; if the key already has a value, the newer stamp wins.
     pub fn insert(&mut self, record: Record) {
+        let value = Value {
+            anchor: record.anchor,
+            stamp: record.stamp,
+            bytes: record.bytes,
+        };
+        if let Some(pos) = record.block {
+            let blocks = self
+                .blocks
+                .entry(record.mod_id)
+                .or_default()
+                .entry(record.component)
+                .or_default();
+            if blocks
+                .get(&pos)
+                .is_none_or(|held| held.stamp <= value.stamp)
+            {
+                blocks.insert(pos, value);
+            }
+            return;
+        }
         let entities = self
             .mods
             .entry(record.mod_id)
             .or_default()
             .entry(record.component)
             .or_default();
-        match entities.get(&record.entity) {
-            Some(held) if held.stamp > record.stamp => {}
-            _ => {
-                entities.insert(
-                    record.entity,
-                    Value {
-                        anchor: record.anchor,
-                        stamp: record.stamp,
-                        bytes: record.bytes,
-                    },
-                );
-            }
+        if entities
+            .get(&record.entity)
+            .is_none_or(|held| held.stamp <= value.stamp)
+        {
+            entities.insert(record.entity, value);
         }
     }
 
-    /// Every value, in key order.
+    /// Every value, in key order: the entities', then the blocks'.
     #[must_use]
     pub fn records(&self) -> Vec<Record> {
-        self.records_where(|_| true)
+        let mut out = self.records_where(|_| true);
+        out.extend(self.block_records());
+        out
+    }
+
+    /// Copies of the values attached to blocks.
+    #[must_use]
+    pub fn block_records(&self) -> Vec<Record> {
+        let mut out = Vec::new();
+        for (mod_id, components) in &self.blocks {
+            for (component, blocks) in components {
+                for (&pos, v) in blocks {
+                    out.push(Record {
+                        mod_id: mod_id.clone(),
+                        component: component.clone(),
+                        entity: 0,
+                        block: Some(pos),
+                        anchor: v.anchor,
+                        stamp: v.stamp,
+                        bytes: v.bytes.clone(),
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Copies of the values of the entities `keep` accepts, in key order.
@@ -142,6 +257,7 @@ impl ModData {
                         mod_id: mod_id.clone(),
                         component: component.clone(),
                         entity,
+                        block: None,
                         anchor: v.anchor,
                         stamp: v.stamp,
                         bytes: v.bytes.clone(),
@@ -156,6 +272,7 @@ impl ModData {
     pub fn drain(&mut self) -> Vec<Record> {
         let out = self.records();
         self.mods.clear();
+        self.blocks.clear();
         out
     }
 
@@ -173,6 +290,13 @@ impl ModData {
         }
         self.mods.retain(|_, c| !c.is_empty());
         out
+    }
+}
+
+fn column_of(pos: [i32; 3]) -> ColumnPos {
+    ColumnPos {
+        x: pos[0].div_euclid(16),
+        z: pos[2].div_euclid(16),
     }
 }
 
@@ -200,6 +324,25 @@ mod tests {
         assert_eq!(data.entities("m", "m:c").collect::<Vec<_>>(), [0, 8]);
         assert_eq!(data.take_entity(0).len(), 1);
         assert_eq!(data.take_entity(8).len(), 1);
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn block_values_live_apart_and_anchor_at_their_column() {
+        let mut data = ModData::default();
+        data.set_block("m", "m:c", [-1, 5, 32], Some(vec![1]), 1);
+        data.set("m", "m:c", 0, vec![2], || ColumnPos { x: 0, z: 0 }, 1);
+        assert_eq!(data.block("m", "m:c", [-1, 5, 32]), Some(&[1][..]));
+        // Entity operations never touch block values.
+        assert_eq!(data.entities("m", "m:c").collect::<Vec<_>>(), [0]);
+        assert_eq!(data.take_entity(0).len(), 1);
+        let records = data.records();
+        assert_eq!(records[0].block, Some([-1, 5, 32]));
+        assert_eq!(records[0].anchor, ColumnPos { x: -1, z: 2 });
+        let mut copy = ModData::default();
+        copy.insert(records[0].clone());
+        assert_eq!(copy.blocks("m", "m:c").count(), 1);
+        data.set_block("m", "m:c", [-1, 5, 32], None, 2);
         assert!(data.is_empty());
     }
 }

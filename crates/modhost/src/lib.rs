@@ -5,10 +5,13 @@
 //! permissions and the disabling of failing mods are applied there.
 //! [`ModHost::load`] is the lower level: one component with no permissions.
 
+mod api02;
 mod data;
+mod effects;
 mod limits;
 mod messages;
 mod policy;
+mod previous;
 mod priority;
 mod runtime;
 mod state;
@@ -27,7 +30,7 @@ use wasmtime::{
     UpdateDeadline,
 };
 
-/// Host-side bindings to engine:api 0.1.
+/// Host-side bindings to engine:api 0.2, the current version.
 #[allow(missing_docs)]
 pub mod bindings {
     wasmtime::component::bindgen!({
@@ -37,7 +40,27 @@ pub mod bindings {
     });
 }
 
-/// Host-side bindings to the optional `guest-messages` export (engine:api 0.1.1).
+/// Host-side bindings to the optional `guest-commands` export.
+mod command_bindings {
+    wasmtime::component::bindgen!({
+        path: "../../wit",
+        world: "command-world",
+    });
+}
+
+/// Host-side bindings to the optional `guest-grids` export.
+mod grid_bindings {
+    wasmtime::component::bindgen!({
+        path: "../../wit",
+        world: "grid-world",
+        with: {
+            "engine:api/types": crate::bindings::engine::api::types,
+            "engine:api/grids": crate::bindings::engine::api::grids,
+        },
+    });
+}
+
+/// Host-side bindings to the optional `guest-messages` export.
 mod message_bindings {
     wasmtime::component::bindgen!({
         path: "../../wit",
@@ -45,9 +68,13 @@ mod message_bindings {
     });
 }
 
+pub use bindings::engine::api::grids::GridEvent;
 pub use bindings::engine::api::types::{ApiError, BlockChange, BlockPos, Event, EventKind, Phase};
-pub use bindings::exports::engine::api::guest::ModDecl;
+pub use bindings::exports::engine::api::guest::{ModDecl, SystemDecl};
+use command_bindings::exports::engine::api::guest_commands;
 pub use data::{ModData, Record};
+pub use effects::{CommandDecl, Effect, GridAccess, GridView, valid_command_name};
+use grid_bindings::exports::engine::api::guest_grids;
 use message_bindings::exports::engine::api::guest_messages;
 pub use messages::{MessageBatch, MessageBatchFull};
 pub use policy::Grant;
@@ -173,7 +200,9 @@ impl Default for HostConfig {
 }
 
 /// What instances of one prepared mod are created with.
+#[derive(Clone)]
 pub(crate) struct Settings {
+    pub(crate) has_command_export: bool,
     pub(crate) mod_id: Arc<str>,
     pub(crate) memory_mb: u32,
     pub(crate) components: Vec<(String, bool)>,
@@ -182,6 +211,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            has_command_export: false,
             mod_id: Arc::from(""),
             memory_mb: world::manifest::DEFAULT_MEMORY_MB,
             components: Vec::new(),
@@ -377,27 +407,119 @@ impl ModHost {
         if !refused.is_empty() {
             return Err(Error::Link(refused));
         }
+        // Both versions of the contract are linked: a component imports one.
         let mut linker = Linker::new(&self.engine);
         bindings::ModWorld::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
             &mut linker,
             |state| state,
         )?;
+        previous::bindings::ModWorld::add_to_linker::<_, wasmtime::component::HasSelf<_>>(
+            &mut linker,
+            |state| state,
+        )?;
         let pre = linker.instantiate_pre(&component)?;
-        // A component without `engine:api/guest` fails here, not in a tick.
-        bindings::exports::engine::api::guest::GuestIndices::new(&pre)?;
-        // The export is optional: absent is fine, present with another type is not.
-        let has_messages = component_type
+        let exports: Vec<String> = component_type
             .exports(&self.engine)
-            .any(|(name, _)| name.starts_with("engine:api/guest-messages@"));
-        let messages = has_messages
-            .then(|| guest_messages::GuestIndices::new(&pre))
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        let export = |interface: &str| {
+            exports
+                .iter()
+                .find_map(|n| n.strip_prefix(interface)?.strip_prefix('@'))
+        };
+        // A component without `engine:api/guest` fails here, not in a tick.
+        let previous = export("engine:api/guest").is_some_and(|v| v.starts_with("0.1."));
+        if previous {
+            previous::bindings::exports::engine::api::guest::GuestIndices::new(&pre)?;
+        } else {
+            bindings::exports::engine::api::guest::GuestIndices::new(&pre)?;
+        }
+        // The other exports are optional: absent is fine, present with another
+        // type is not.
+        let has_messages = export("engine:api/guest-messages").is_some();
+        let messages = match (has_messages, previous) {
+            (false, _) => MessageIndices::None,
+            (true, false) => MessageIndices::Current(guest_messages::GuestIndices::new(&pre)?),
+            (true, true) => MessageIndices::Previous(
+                previous::message_bindings::exports::engine::api::guest_messages::GuestIndices::new(
+                    &pre,
+                )?,
+            ),
+        };
+        let commands = export("engine:api/guest-commands")
+            .is_some()
+            .then(|| guest_commands::GuestIndices::new(&pre))
             .transpose()?;
+        let grids = export("engine:api/guest-grids")
+            .is_some()
+            .then(|| guest_grids::GuestIndices::new(&pre))
+            .transpose()?;
+        let mut settings = settings;
+        settings.has_command_export = commands.is_some();
         Ok(PreparedMod {
             host: self.clone(),
             pre,
+            previous,
             messages,
+            commands,
+            grids,
             settings: Arc::new(settings),
         })
+    }
+}
+
+#[derive(Clone)]
+enum MessageIndices {
+    None,
+    Current(guest_messages::GuestIndices),
+    Previous(previous::message_bindings::exports::engine::api::guest_messages::GuestIndices),
+}
+
+enum MessageGuest {
+    None,
+    Current(guest_messages::Guest),
+    Previous(previous::message_bindings::exports::engine::api::guest_messages::Guest),
+}
+
+/// The `guest` export of either version of the contract.
+enum GuestWorld {
+    Current(bindings::ModWorld),
+    Previous(previous::bindings::ModWorld),
+}
+
+impl GuestWorld {
+    fn init(&self, store: &mut Store<HostState>) -> wasmtime::Result<ModDecl> {
+        match self {
+            Self::Current(w) => w.engine_api_guest().call_init(store),
+            Self::Previous(w) => w.engine_api_guest().call_init(store).map(|d| ModDecl {
+                systems: d
+                    .systems
+                    .into_iter()
+                    .map(|s| SystemDecl {
+                        name: s.name,
+                        phase: s.phase,
+                        reads: s.reads,
+                        writes: s.writes,
+                        every_n_ticks: s.every_n_ticks,
+                    })
+                    .collect(),
+                subscribes: d.subscribes,
+            }),
+        }
+    }
+
+    fn on_events(&self, store: &mut Store<HostState>, events: &[Event]) -> wasmtime::Result<()> {
+        match self {
+            Self::Current(w) => w.engine_api_guest().call_on_events(store, events),
+            Self::Previous(w) => w.engine_api_guest().call_on_events(store, events),
+        }
+    }
+
+    fn run_system(&self, store: &mut Store<HostState>, index: u32) -> wasmtime::Result<()> {
+        match self {
+            Self::Current(w) => w.engine_api_guest().call_run_system(store, index),
+            Self::Previous(w) => w.engine_api_guest().call_run_system(store, index),
+        }
     }
 }
 
@@ -412,7 +534,11 @@ fn open_cache(dir: &Path) -> wasmtime::Result<Cache> {
 pub struct PreparedMod {
     host: ModHost,
     pre: InstancePre<HostState>,
-    messages: Option<guest_messages::GuestIndices>,
+    /// Built against the previous major.
+    previous: bool,
+    messages: MessageIndices,
+    commands: Option<guest_commands::GuestIndices>,
+    grids: Option<guest_grids::GuestIndices>,
     settings: Arc<Settings>,
 }
 
@@ -446,11 +572,25 @@ impl PreparedMod {
                 Error::Runtime(cause)
             }
         })?;
-        let guest = bindings::ModWorld::new(&mut store, &instance)?;
-        let messages = self
-            .messages
+        let guest = if self.previous {
+            GuestWorld::Previous(previous::bindings::ModWorld::new(&mut store, &instance)?)
+        } else {
+            GuestWorld::Current(bindings::ModWorld::new(&mut store, &instance)?)
+        };
+        let messages = match &self.messages {
+            MessageIndices::None => MessageGuest::None,
+            MessageIndices::Current(i) => MessageGuest::Current(i.load(&mut store, &instance)?),
+            MessageIndices::Previous(i) => MessageGuest::Previous(i.load(&mut store, &instance)?),
+        };
+        let commands = self
+            .commands
             .as_ref()
-            .map(|indices| indices.load(&mut store, &instance))
+            .map(|i| i.load(&mut store, &instance))
+            .transpose()?;
+        let grids = self
+            .grids
+            .as_ref()
+            .map(|i| i.load(&mut store, &instance))
             .transpose()?;
         if Instant::now() >= store.data().deadline {
             return Err(Error::Deadline {
@@ -462,6 +602,8 @@ impl PreparedMod {
             store,
             guest,
             messages,
+            commands,
+            grids,
             trapped: false,
             _watchdog: Arc::clone(&self.host.watchdog),
         })
@@ -471,8 +613,10 @@ impl PreparedMod {
 /// A worker-owned Store; failed hooks never publish their staged writes.
 pub struct ModWorker {
     store: Store<HostState>,
-    guest: bindings::ModWorld,
-    messages: Option<guest_messages::Guest>,
+    guest: GuestWorld,
+    messages: MessageGuest,
+    commands: Option<guest_commands::Guest>,
+    grids: Option<guest_grids::Guest>,
     trapped: bool,
     _watchdog: Arc<EpochWatchdog>,
 }
@@ -493,44 +637,84 @@ pub struct InterruptionTiming {
 }
 
 impl ModWorker {
-    /// Declares the mod's systems and subscriptions.
+    /// Declares the mod's systems and subscriptions (and, with the
+    /// `commands` permission, its chat commands).
     pub fn init(&mut self, budget: Duration) -> Result<ModDecl, Error> {
-        self.call(budget, |guest, store| {
-            guest.engine_api_guest().call_init(store)
-        })
+        self.store.data_mut().in_init = true;
+        let result = self.call(budget, |guest, store| guest.init(store));
+        self.store.data_mut().in_init = false;
+        result
+    }
+
+    /// The chat commands the mod registered in `init`.
+    #[must_use]
+    pub fn commands(&self) -> &[CommandDecl] {
+        &self.store.data().commands
     }
 
     /// Delivers a single batch of typed events, including string payloads.
     pub fn on_events(&mut self, events: &[Event], budget: Duration) -> Result<(), Error> {
-        self.call(budget, |guest, store| {
-            guest.engine_api_guest().call_on_events(store, events)
-        })
+        self.call(budget, |guest, store| guest.on_events(store, events))
     }
 
     /// Delivers `message` events in bulk. A mod that exports `guest-messages`
-    /// (engine:api 0.1.1) gets them without a host-side or host-to-guest
-    /// allocation per message; an older mod gets the same messages as
-    /// [`Event::Message`] values through `on-events`, which allocates.
+    /// gets them without a host-side or host-to-guest allocation per message;
+    /// an older mod gets the same messages as [`Event::Message`] values
+    /// through `on-events`, which allocates.
     pub fn on_messages(&mut self, batch: &MessageBatch, budget: Duration) -> Result<(), Error> {
-        let Some(messages) = self.messages.take() else {
-            let events: Vec<Event> = batch
-                .iter()
-                .map(|(channel, payload)| Event::Message((channel.into(), payload.to_vec())))
-                .collect();
-            return self.on_events(&events, budget);
+        let messages = std::mem::replace(&mut self.messages, MessageGuest::None);
+        let result = match &messages {
+            MessageGuest::None => {
+                let events: Vec<Event> = batch
+                    .iter()
+                    .map(|(channel, payload)| Event::Message((channel.into(), payload.to_vec())))
+                    .collect();
+                self.on_events(&events, budget)
+            }
+            MessageGuest::Current(m) => self.call(budget, |_, store| {
+                m.call_on_messages(store, batch.channels(), batch.headers(), batch.payload())
+            }),
+            MessageGuest::Previous(m) => self.call(budget, |_, store| {
+                m.call_on_messages(store, batch.channels(), batch.headers(), batch.payload())
+            }),
+        };
+        self.messages = messages;
+        result
+    }
+
+    /// Delivers a chat command of the player `player` to a mod that exports
+    /// `guest-commands`; does nothing for one that does not.
+    pub fn on_command(
+        &mut self,
+        player: u64,
+        name: &str,
+        args: &str,
+        budget: Duration,
+    ) -> Result<(), Error> {
+        let Some(commands) = self.commands.take() else {
+            return Ok(());
         };
         let result = self.call(budget, |_, store| {
-            messages.call_on_messages(store, batch.channels(), batch.headers(), batch.payload())
+            commands.call_on_command(store, player, name, args)
         });
-        self.messages = Some(messages);
+        self.commands = Some(commands);
+        result
+    }
+
+    /// Delivers grid events to a mod that exports `guest-grids`; does nothing
+    /// for one that does not.
+    pub fn on_grid_events(&mut self, events: &[GridEvent], budget: Duration) -> Result<(), Error> {
+        let Some(grids) = self.grids.take() else {
+            return Ok(());
+        };
+        let result = self.call(budget, |_, store| grids.call_on_grid_events(store, events));
+        self.grids = Some(grids);
         result
     }
 
     /// Runs one declared system under a wall-clock hard budget.
     pub fn run_system(&mut self, index: u32, budget: Duration) -> Result<(), Error> {
-        self.call(budget, |guest, store| {
-            guest.engine_api_guest().call_run_system(store, index)
-        })
+        self.call(budget, |guest, store| guest.run_system(store, index))
     }
 
     /// Returns committed region state; pending writes are never visible here.
@@ -570,7 +754,7 @@ impl ModWorker {
     fn call<T>(
         &mut self,
         budget: Duration,
-        call: impl FnOnce(&bindings::ModWorld, &mut Store<HostState>) -> wasmtime::Result<T>,
+        call: impl FnOnce(&GuestWorld, &mut Store<HostState>) -> wasmtime::Result<T>,
     ) -> Result<T, Error> {
         engine_core::zone!("modhost::call");
         if self.trapped {

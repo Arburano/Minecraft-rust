@@ -13,7 +13,11 @@ use std::time::Duration;
 use serde::Deserialize;
 
 /// The `engine:api` (WIT package) version this engine provides.
-pub const ENGINE_API_VERSION: &str = "0.1.1";
+pub const ENGINE_API_VERSION: &str = "0.2.0";
+
+/// The previous version of `engine:api`, whose components still load (the host
+/// accepts the current and the previous major; for 0.x the minor is the major).
+pub const PREVIOUS_API_VERSION: &str = "0.1.1";
 
 /// Default `[budget] tick_ms`.
 pub const DEFAULT_TICK_BUDGET: Duration = Duration::from_micros(500);
@@ -48,6 +52,8 @@ pub struct Permissions {
     pub mod_data: bool,
     /// `network = true`.
     pub network: bool,
+    /// `commands = true`: may declare chat commands (`engine:api/commands`).
+    pub commands: bool,
 }
 
 /// `[budget]`.
@@ -113,6 +119,8 @@ pub(crate) struct RawPermissions {
     filesystem: Option<String>,
     #[serde(default)]
     network: bool,
+    #[serde(default)]
+    commands: bool,
 }
 
 /// `[budget]` as written.
@@ -168,9 +176,10 @@ pub(crate) fn check(id: &str, raw: RawCode) -> Result<ModCode, String> {
     } = raw;
     if let Some(api) = &api
         && !crate::modset::version_matches(api, ENGINE_API_VERSION)
+        && !crate::modset::version_matches(api, PREVIOUS_API_VERSION)
     {
         return Err(format!(
-            "api = {api:?} is not compatible with this engine's engine:api {ENGINE_API_VERSION}"
+            "api = {api:?} is not compatible with this engine's engine:api {ENGINE_API_VERSION} (or {PREVIOUS_API_VERSION})"
         ));
     }
     if (wasm.server.is_some() || wasm.client.is_some()) && api.is_none() {
@@ -262,6 +271,7 @@ pub(crate) fn check(id: &str, raw: RawCode) -> Result<ModCode, String> {
         permissions: Permissions {
             mod_data,
             network: permissions.network,
+            commands: permissions.commands,
         },
         budget: ModBudget { tick, memory_mb },
         components: checked,
@@ -310,10 +320,17 @@ mod tests {
     }
 
     #[test]
+    fn the_current_and_previous_api_are_accepted() {
+        for api in ["^0.2", "^0.1"] {
+            read("api-ok", &format!("api = \"{api}\""), "").expect(api);
+        }
+    }
+
+    #[test]
     fn invalid_manifests_say_why() {
         let api = "api = \"^0.1\"";
         for (case, extra, tables, expected) in [
-            ("api", "api = \"^0.2\"", "", "not compatible"),
+            ("api", "api = \"^0.3\"", "", "not compatible"),
             (
                 "noapi",
                 "",

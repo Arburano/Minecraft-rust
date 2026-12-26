@@ -1107,7 +1107,9 @@ impl World {
         }
         for record in self.mod_dormant.drain() {
             // A stored walker takes its values with it into dormancy.
-            let target = if self.dormant.contains_key(&NetId(record.entity)) {
+            let target = if record.block.is_some() {
+                self.coverage.get(&record.anchor).map(|e| e.0)
+            } else if self.dormant.contains_key(&NetId(record.entity)) {
                 None
             } else {
                 entities
@@ -1190,11 +1192,13 @@ impl World {
         }
         let rest: Vec<Record> = stores()
             .flat_map(|d| {
-                d.records_where(|e| {
+                let mut out = d.records_where(|e| {
                     !players.contains(&e)
                         && !self.walker_owner.contains_key(&NetId(e))
                         && !self.dormant.contains_key(&NetId(e))
-                })
+                });
+                out.extend(d.block_records());
+                out
             })
             .collect();
         let path = dimension_file(&self.dir, &self.dimension.1);
