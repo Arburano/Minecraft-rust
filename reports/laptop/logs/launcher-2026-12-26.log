@@ -17,3 +17,5 @@
 2026-12-26 18:37:19Z info   benchmark fly-default finished: <data>\bench\20261226-183144Z-fly-default
 2026-12-26 18:37:19Z action Reporting the benchmark
 2026-12-26 18:37:19Z info   the game exited normally
+2026-12-26 18:38:20Z ok     Report pushed to test-reports: reports/laptop/20261226-183720Z-bench
+2026-12-26 18:38:51Z action Pushing reports
