@@ -140,7 +140,7 @@ pub struct HostConfig {
     /// keyed by a hash of the component, the compiler settings and the
     /// Wasmtime version.
     pub cache_dir: Option<PathBuf>,
-    /// Worker threads that hold instances (sizes the instance pool, at most 32).
+    /// Worker threads that hold instances (sizes the instance pool, at most 128).
     pub workers: usize,
     /// Most mods with code (sizes the instance pool).
     pub max_mods: usize,
@@ -290,8 +290,8 @@ impl ModHost {
 
     /// Creates a pooled engine with epoch interruption.
     pub fn with_config(limits: HostConfig) -> Result<Self, Error> {
-        let instances =
-            u32::try_from(limits.workers.clamp(1, 32) * limits.max_mods.clamp(1, 64)).unwrap_or(64);
+        let instances = u32::try_from(limits.workers.clamp(1, 128) * limits.max_mods.clamp(1, 64))
+            .unwrap_or(64);
         let mut pool = PoolingAllocationConfig::default();
         pool.total_component_instances(instances)
             .total_core_instances(instances.saturating_mul(4))

@@ -421,7 +421,9 @@ pub struct World {
     mod_persist: bool,
 }
 
-/// An operator command about mods.
+/// An operator command about mods. Chat takes it on offline servers only; the
+/// console of the server binary always does.
+// OPEN-QUESTION: 32
 enum ModCommand {
     Profile,
     Reload(Option<String>),
@@ -1077,6 +1079,7 @@ impl World {
     /// Places component values after territories or entities moved: a
     /// player's or walker's values go to its region; the others to the region
     /// whose territory has their column, or wait dormant.
+    // OPEN-QUESTION: 31
     fn redistribute_mod_data(&mut self) {
         if !std::mem::take(&mut self.mod_layout_changed) {
             return;
@@ -1148,6 +1151,18 @@ impl World {
     /// Writes component values: players' beside their files, the rest per
     /// dimension. Values of walkers are dropped: walkers are not saved.
     fn save_mod_data(&self) {
+        // Without mods and without values there is nothing to write or remove
+        // (and the autosave allocates nothing for mods).
+        if self.mods.is_none()
+            && self.mod_dormant.is_empty()
+            && self.regions.iter().all(|r| {
+                r.ecs
+                    .get_resource::<ModStore>()
+                    .is_none_or(|s| s.0.is_empty())
+            })
+        {
+            return;
+        }
         let stores = || {
             self.regions
                 .iter()

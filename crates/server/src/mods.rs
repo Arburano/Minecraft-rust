@@ -65,12 +65,15 @@ impl ModRuntime {
     }
 
     /// [`ModRuntime::load`] with other limits.
-    pub fn with_config(mods: &ModSet, config: HostConfig) -> Result<Option<Self>, Error> {
+    pub fn with_config(mods: &ModSet, mut config: HostConfig) -> Result<Option<Self>, Error> {
         let specs = ModSpec::server_mods(mods);
         if specs.is_empty() {
             return Ok(None);
         }
-        let count = config.workers.clamp(1, 32);
+        // One set of instances per region thread; the pool holds no more than
+        // the build needs.
+        let count = config.workers.clamp(1, 128);
+        config.max_mods = config.max_mods.min(specs.len());
         let loaded = ModHost::with_config(config)?.load_mods(&specs)?;
         let runtime = Self {
             ids: specs.iter().map(|s| s.id.clone()).collect(),
