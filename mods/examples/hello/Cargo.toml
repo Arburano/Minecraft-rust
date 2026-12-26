@@ -11,6 +11,12 @@ crate-type = ["cdylib"]
 test = false
 bench = false
 
+[features]
+default = ["batched-messages"]
+# Exports `guest-messages` (engine:api 0.1.1). Tests build without it to check
+# the fallback for older mods.
+batched-messages = []
+
 [dependencies]
 mod-sdk = { path = "../../../crates/mod-sdk" }
 dlmalloc = { workspace = true }

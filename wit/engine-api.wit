@@ -1,5 +1,5 @@
-// Version 0.1 contract; execution and batching rules are in docs/modding/wasm-api.md.
-package engine:api@0.1.0;
+// Version 0.1 contract (0.1.1 adds the optional `guest-messages` export); execution and batching rules are in docs/modding/wasm-api.md.
+package engine:api@0.1.1;
 
 interface types {
     record block-pos { x: s32, y: s32, z: s32 }
@@ -12,6 +12,7 @@ interface types {
 
     record block-change { pos: block-pos, state: block-state }
 
+    // OPEN-QUESTION: 29 (the typed variants cost more than the 5 ns budget).
     variant event {
         block-broken(tuple<entity-id, block-pos, block-state>),
         block-placed(tuple<entity-id, block-pos, block-state>),
@@ -78,6 +79,22 @@ interface guest {
     init: func() -> mod-decl;
     on-events: func(events: list<event>);
     run-system: func(index: u32);
+}
+
+/// Optional mod export (since 0.1.1): `message` events in bulk, without a
+/// host-to-guest allocation per message. A mod that does not export it keeps
+/// receiving `message` events through `guest.on-events`.
+interface guest-messages {
+    /// `headers` holds two words per message: the index of its channel in
+    /// `channels`, and the end of its payload in `payload`. Payloads are
+    /// contiguous and in order: message `i` starts where message `i - 1`
+    /// ends (message 0 starts at 0).
+    on-messages: func(channels: list<string>, headers: list<u32>, payload: list<u8>);
+}
+
+/// The extra export alone, so that guests can generate it next to `mod-world`.
+world message-world {
+    export guest-messages;
 }
 
 world mod-world {
