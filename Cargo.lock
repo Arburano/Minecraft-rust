@@ -1006,6 +1006,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "copper-pipes-mod"
+version = "0.0.1"
+dependencies = [
+ "mod-sdk",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3086,7 +3093,19 @@ dependencies = [
 name = "mod-sdk"
 version = "0.0.1"
 dependencies = [
+ "dlmalloc",
+ "mod-sdk-macros",
+ "spin",
  "wit-bindgen 0.63.0",
+]
+
+[[package]]
+name = "mod-sdk-macros"
+version = "0.0.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

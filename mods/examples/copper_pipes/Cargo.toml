@@ -1,0 +1,20 @@
+[package]
+name = "copper-pipes-mod"
+description = "Example mod of docs/modding/writing-mods.md: pipes that pass water down."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+bench = false
+
+[dependencies]
+# The SDK's macros refer to it by this name.
+engine_mod_sdk = { package = "mod-sdk", path = "../../../crates/mod-sdk" }
+
+[lints]
+workspace = true

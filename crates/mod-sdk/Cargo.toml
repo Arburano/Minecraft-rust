@@ -8,7 +8,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
+mod-sdk-macros = { path = "../mod-sdk-macros" }
+spin = { workspace = true }
 wit-bindgen = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { workspace = true }
 
 [lints]
 workspace = true

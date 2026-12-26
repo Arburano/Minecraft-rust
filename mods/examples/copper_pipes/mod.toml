@@ -1,0 +1,28 @@
+# The example of docs/modding/writing-mods.md. Not part of any build.
+# To install it, build the component and copy it to build/server.wasm:
+#   CARGO_PROFILE_RELEASE_PANIC=abort cargo build -p copper-pipes-mod \
+#       --target wasm32-wasip2 --release
+[mod]
+id = "copper_pipes"
+version = "0.1.0"
+api = "^0.2"
+side = "both"
+authors = ["project team"]
+description = "Copper pipes for water"
+
+[dependencies]
+core = "^0.1"
+
+[permissions]
+commands = true
+
+[budget]
+tick_ms = 0.5
+
+[wasm]
+server = "build/server.wasm"
+
+[[component]]
+name = "copper_pipes:flow"
+replicate = true
+schema = "u16"

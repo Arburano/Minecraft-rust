@@ -1,0 +1,6 @@
+id = "copper_pipes:pipe"
+model = "core:models/cube_all"
+textures = { all = "minecraft:block/copper_block" }   # fallback: core:fallback/copper_block
+hardness = 3.0
+tool = "pickaxe"
+opaque = true
