@@ -162,6 +162,7 @@ impl ModStore {
                 sources.push(Source::Installed(info.dir.clone()));
                 continue;
             }
+            // OPEN-QUESTION: 41 — unsigned mods are never installed.
             let Some(publisher) = &entry.publisher else {
                 return Err(PlanError::Unsigned(entry.id.clone()));
             };

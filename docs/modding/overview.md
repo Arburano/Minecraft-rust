@@ -30,7 +30,7 @@ Third-party native `.dll`/`.so` are not supported: there is no stable ABI and no
 
 - Permissions in the manifest; without a permission there is no import (the component is not linked).
 - Client mods have no network or files by default.
-- Mods of public servers are signed with ed25519; the client verifies the signature and SHA-256.
+- Mods of public servers are signed with ed25519; the client verifies the signature and SHA-256 ([mod-sync.md](mod-sync.md)).
 - A linear memory limit per mod; a per-tick time limit (soft — warning, hard — epoch).
 
 ## Documents

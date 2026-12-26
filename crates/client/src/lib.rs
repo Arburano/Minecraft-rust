@@ -13,6 +13,7 @@ pub mod grids;
 pub mod i18n;
 pub mod lan;
 pub mod loading;
+pub mod mod_sync;
 pub mod others;
 pub mod packs;
 pub mod remote;

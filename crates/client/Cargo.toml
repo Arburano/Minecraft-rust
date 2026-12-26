@@ -21,6 +21,8 @@ net = { path = "../net" }
 protocol = { path = "../protocol" }
 # Logic both ends share (intents, state hash, corrections, entity deltas).
 netcode = { path = "../netcode" }
+# Server mod packages: cache, checks and publisher trust (T3-07).
+modsync = { path = "../modsync" }
 # The embedded server for single-player (feature `singleplayer`, T2-11).
 server = { path = "../server", default-features = false, optional = true }
 quinn = { workspace = true }
@@ -47,6 +49,9 @@ png = { workspace = true }
 [dev-dependencies]
 # Integration tests run a real server next to the client.
 server = { path = "../server", default-features = false }
+# Mod sync tests (T3-07): a minimal real component and a hostile server.
+wat = { workspace = true }
+rcgen = { workspace = true }
 
 [features]
 # Every capability and single-player for development builds (ADR-0018).

@@ -209,7 +209,7 @@ Example builds once these exist:
 ## Not done yet
 
 - The server checks the world's generator and slots, not the build id: a dedicated server may open a world with another build whose generator matches (the client's single-player worlds record and check the build, T1-27).
-- The server does not send its mod list to the client (`mod_manifest_hash` in `Welcome` is zero); both sides must run the same build.
+- A client joining a server takes the server's mods: it uses identical installed ones and downloads the rest, which must be signed ([mod-sync.md](mod-sync.md)). The build's presentation (title, colors) is not synced.
 - The updater (ADR-0010) does not download per build.
 - A per-build release binary with only its capabilities' features (the build tool, ADR-0018 "Not decided here").
 - WIT interfaces linked only with their capability (ADR-0018 rule 5): with the stage 3 mod API.

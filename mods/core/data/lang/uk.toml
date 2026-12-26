@@ -280,3 +280,12 @@
 "block.core.oak_leaves" = "Дубове листя"
 "block.core.coal_ore" = "Вугільна руда"
 "block.core.iron_ore" = "Залізна руда"
+# Server mod sync (T3-07).
+"common.cancel" = "Скасувати"
+"modsync.heading" = "Моди сервера"
+"modsync.checking" = "Запитуємо в сервера список модів…"
+"modsync.warning" = "Моди цього сервера від видавців, яким ви ще не довіряли. Моди можуть виконувати код. Встановлюйте їх, лише якщо довіряєте видавцеві."
+"modsync.publisher" = "Видавець {0}"
+"modsync.size" = "До завантаження: {0}"
+"modsync.install" = "Довіряти й встановити"
+"modsync.downloading" = "Завантажуємо моди…"

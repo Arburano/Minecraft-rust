@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use client::mod_sync::{self, Job, SyncRequest, Synced};
 use client::session::{Session, SessionConfig};
 use client::settings::{GUI_SCALE, Settings};
+use modsync::Plan;
 use render::selection::select_for_surface;
 use render::terrain::renderer::{DEPTH_FORMAT, TerrainPath};
 use sim::inventory::{GameMode, ItemStack};
@@ -277,6 +279,20 @@ pub struct App {
     /// The mods of the world being played (its build may differ from the
     /// default, T1-17).
     play_mods: world::ModSet,
+    /// A server being joined while its mods are synced (T3-07).
+    joining: Option<Joining>,
+}
+
+/// Getting a server's mods (T3-07, `client::mod_sync`).
+struct Joining {
+    request: SyncRequest,
+    step: JoinStep,
+}
+
+enum JoinStep {
+    Check(Job<Plan>),
+    Confirm(Box<Plan>),
+    Install { job: Job<Synced>, total: u64 },
 }
 
 impl App {
@@ -328,6 +344,7 @@ impl App {
             menu_test_settings: None,
             cost: crate::bench::FrameCost::default(),
             play_mods,
+            joining: None,
         }
     }
 
@@ -550,15 +567,106 @@ impl App {
         self.start_session(Session::open(&dir, config));
     }
 
-    /// Joins a server (offline mode: the name from the command line or settings).
+    /// Joins a server (offline mode: the name from the command line or
+    /// settings), after getting the mods it lacks (T3-07).
     fn join_server(&mut self, addr: std::net::SocketAddr) {
         let Some(name) = self.settings.offline_name.clone() else {
             self.menu.message = Some("Choose an offline name first".into());
             return;
         };
-        let config = self.session_config();
+        let request = SyncRequest {
+            addr,
+            name,
+            store: self.opts.data_dir.join("modcache"),
+            mods_root: world::modset::mods_root(self.opts.mods_dir.as_deref()),
+        };
+        let theirs = request.clone();
+        self.joining = Some(Joining {
+            step: JoinStep::Check(Job::spawn(move |c| mod_sync::check(&theirs, c))),
+            request,
+        });
+        self.menu.mod_sync = menu::ModSyncView::Checking;
+        self.menu.screen = menu::Screen::ModSync;
+    }
+
+    /// Downloads what the plan lacks and accepts its publishers. Only after
+    /// the player agreed, when there are new ones.
+    fn install_mods(&mut self, request: SyncRequest, plan: Plan) {
+        let total = plan.download_size();
+        let theirs = request.clone();
+        self.menu.mod_sync = menu::ModSyncView::Downloading { done: 0, total };
+        self.joining = Some(Joining {
+            step: JoinStep::Install {
+                job: Job::spawn(move |c| mod_sync::install(&theirs, &plan, c)),
+                total,
+            },
+            request,
+        });
+    }
+
+    fn confirm_mods(&mut self) {
+        if let Some(Joining {
+            request,
+            step: JoinStep::Confirm(plan),
+        }) = self.joining.take()
+        {
+            self.install_mods(request, *plan);
+        }
+    }
+
+    /// Moves the mod sync on; once per frame.
+    fn poll_join(&mut self) {
+        let Some(joining) = self.joining.take() else {
+            return;
+        };
+        let Joining { request, step } = joining;
+        match step {
+            JoinStep::Check(job) => match job.poll() {
+                None => {
+                    let step = JoinStep::Check(job);
+                    self.joining = Some(Joining { request, step });
+                }
+                Some(Ok(plan)) if plan.new_publishers.is_empty() => {
+                    self.install_mods(request, plan);
+                }
+                Some(Ok(plan)) => {
+                    self.menu.mod_sync = confirm_view(&plan);
+                    let step = JoinStep::Confirm(Box::new(plan));
+                    self.joining = Some(Joining { request, step });
+                }
+                Some(Err(e)) => self.menu.mod_sync = menu::ModSyncView::Failed(e.to_string()),
+            },
+            JoinStep::Confirm(plan) => {
+                let step = JoinStep::Confirm(plan);
+                self.joining = Some(Joining { request, step });
+            }
+            JoinStep::Install { job, total } => match job.poll() {
+                None => {
+                    self.menu.mod_sync = menu::ModSyncView::Downloading {
+                        done: job.control().received(),
+                        total,
+                    };
+                    let step = JoinStep::Install { job, total };
+                    self.joining = Some(Joining { request, step });
+                }
+                Some(Ok(synced)) => self.join_with(&request, synced),
+                Some(Err(e)) => self.menu.mod_sync = menu::ModSyncView::Failed(e.to_string()),
+            },
+        }
+    }
+
+    /// Joins with the synced mods.
+    fn join_with(&mut self, request: &SyncRequest, synced: Synced) {
+        self.menu.screen = menu::Screen::Multiplayer;
+        self.play_mods = synced.mods;
+        if let Some(e) = load_strings(&mut self.menu, &self.play_mods, &self.settings.language) {
+            self.menu.message = Some(e);
+        }
+        let mut config = self.session_config();
+        config.server_mods = Some(synced.hash);
         let servers = self.opts.data_dir.join("servers");
-        self.start_session(Session::connect(addr, &name, config).map(|mut s| {
+        let (addr, name) = (request.addr, request.name.as_str());
+        self.start_session(Session::connect(addr, name, config).map(|mut s| {
             s.use_far_cache(client::session::server_far_cache(&servers, addr));
             s
         }));
@@ -861,6 +969,10 @@ impl App {
         {
             self.menu.message = Some(format!("Saving failed: {e}"));
         }
+        // A server's mods may have brought their own strings (T3-07).
+        if let Some(e) = load_strings(&mut self.menu, &self.opts.mods, &self.settings.language) {
+            self.menu.message = Some(e);
+        }
         self.set_grab(false);
         self.menu.refresh();
         self.menu.screen = menu::Screen::Worlds;
@@ -1075,6 +1187,8 @@ impl App {
             self.close_world();
             self.menu.message = Some(format!("The world stopped: {e}"));
         }
+
+        self.poll_join();
 
         // UI.
         let Some(egui_state) = &mut self.egui_state else {
@@ -1572,7 +1686,9 @@ impl App {
             .screenshot
             .as_ref()
             .filter(|(_, n)| {
-                self.frames >= *n && self.game.as_ref().is_none_or(|g| g.session.is_playing())
+                self.frames >= *n
+                    && self.joining.is_none()
+                    && self.game.as_ref().is_none_or(|g| g.session.is_playing())
             })
             .map(|(p, _)| p.clone());
         let readback = shot
@@ -1658,6 +1774,9 @@ impl App {
                 }
                 Err(e) => self.menu.message = Some(e),
             },
+            MenuAction::InstallMods => self.confirm_mods(),
+            // Dropping the job cancels it.
+            MenuAction::CancelModSync => self.joining = None,
             MenuAction::SaveSettings(s) => self.apply_settings(s, true),
             MenuAction::PreviewSettings(s) => self.apply_settings(s, false),
             MenuAction::Test(s) => self.start_menu_test(*s),
@@ -1717,6 +1836,26 @@ fn present_mode(
         wgpu::PresentMode::Mailbox
     } else {
         wgpu::PresentMode::AutoVsync
+    }
+}
+
+/// The publishers the player is asked about, each with its mods (T3-07).
+fn confirm_view(plan: &Plan) -> menu::ModSyncView {
+    let publishers = plan
+        .new_publishers
+        .iter()
+        .map(|key| {
+            let mods = plan
+                .from_new_publishers()
+                .filter(|m| m.publisher.as_ref().is_some_and(|p| p.key == *key))
+                .map(|m| format!("{} {}", m.id, m.version))
+                .collect();
+            (modsync::fingerprint(key), mods)
+        })
+        .collect();
+    menu::ModSyncView::Confirm {
+        publishers,
+        download: plan.download_size(),
     }
 }
 

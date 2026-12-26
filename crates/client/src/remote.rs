@@ -43,6 +43,9 @@ pub enum RemoteError {
     /// The server runs a capability this client cannot (ADR-0018).
     #[error("{0}")]
     Capability(String),
+    /// The server's mods are not the ones this client synced (T3-07).
+    #[error("the server's mods changed while joining; join again")]
+    ModsChanged,
 }
 
 /// Checks the capabilities a server runs against the ones this client was
@@ -182,6 +185,10 @@ pub struct ConnectOptions {
     pub runtime: Option<tokio::runtime::Handle>,
     /// Decode only the columns this focus wants.
     pub focus: Option<Arc<Focus>>,
+    /// The manifest hash of the mods the registry was made from (T3-07):
+    /// a server with another one is left. `None`: not checked (bots and
+    /// tests that bring their own mods).
+    pub server_mods: Option<[u8; 32]>,
 }
 
 /// A joined server.
@@ -235,7 +242,8 @@ impl Remote {
             (None, None) => return Err(RemoteError::Connection("no runtime".into())),
         };
         let login = handle.block_on(async {
-            tokio::time::timeout(CONNECT_TIMEOUT, login(addr, name, &registry))
+            let expected = options.server_mods;
+            tokio::time::timeout(CONNECT_TIMEOUT, login(addr, name, &registry, expected))
                 .await
                 .map_err(|_| RemoteError::Timeout(CONNECT_TIMEOUT))?
         })?;
@@ -386,7 +394,8 @@ struct Login {
     remap: Option<Vec<BlockStateId>>,
 }
 
-async fn login(addr: SocketAddr, name: &str, registry: &Registry) -> Result<Login, RemoteError> {
+/// A QUIC connection to the server at `addr`.
+pub(crate) async fn open(addr: SocketAddr) -> Result<(quinn::Endpoint, Connection), RemoteError> {
     let conn_err = |e: &dyn std::fmt::Display| RemoteError::Connection(e.to_string());
     let bind = match addr.ip() {
         IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
@@ -398,6 +407,17 @@ async fn login(addr: SocketAddr, name: &str, registry: &Registry) -> Result<Logi
         .map_err(|e| conn_err(&e))?
         .await
         .map_err(|e| conn_err(&e))?;
+    Ok((endpoint, conn))
+}
+
+async fn login(
+    addr: SocketAddr,
+    name: &str,
+    registry: &Registry,
+    server_mods: Option<[u8; 32]>,
+) -> Result<Login, RemoteError> {
+    let conn_err = |e: &dyn std::fmt::Display| RemoteError::Connection(e.to_string());
+    let (_endpoint, conn) = open(addr).await?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| conn_err(&e))?;
     write_header(&mut send).await?;
     write_message(
@@ -424,6 +444,9 @@ async fn login(addr: SocketAddr, name: &str, registry: &Registry) -> Result<Logi
         return Err(RemoteError::Connection("expected Welcome".into()));
     };
     check_server_capabilities(&welcome.capabilities, crate::capabilities())?;
+    if server_mods.is_some_and(|h| h != welcome.mod_manifest_hash) {
+        return Err(RemoteError::ModsChanged);
+    }
     let ServerControl::Registry(sync) = next().await? else {
         return Err(RemoteError::Connection("expected the block table".into()));
     };

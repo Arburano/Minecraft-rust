@@ -71,6 +71,9 @@ pub struct SessionConfig {
     /// single-player world keeps it in its folder) and the size limit per
     /// world. `None` (the default, tests and bots): no cache.
     pub far_cache: Option<(PathBuf, u64)>,
+    /// The manifest hash of the server mods in [`Self::mods`], if they were
+    /// synced (T3-07).
+    pub server_mods: Option<[u8; 32]>,
 }
 
 impl SessionConfig {
@@ -89,6 +92,7 @@ impl SessionConfig {
             runtime: None,
             player_name: "Player".into(),
             far_cache: None,
+            server_mods: None,
         }
     }
 }
@@ -363,6 +367,7 @@ impl Session {
             ConnectOptions {
                 runtime: config.runtime.clone(),
                 focus: focus.clone(),
+                server_mods: config.server_mods,
             },
         )?;
         if let Some(f) = &focus {

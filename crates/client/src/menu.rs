@@ -31,6 +31,8 @@ pub enum Screen {
     Worlds,
     /// Settings.
     Settings,
+    /// Getting a server's mods before joining it (T3-07).
+    ModSync,
     /// About and the legal notice.
     About,
     /// Multiplayer: direct connect, the server list, LAN servers (T2-08).
@@ -47,6 +49,10 @@ pub enum MenuAction {
     Play(PathBuf),
     /// Join a server (`host[:port]`).
     Join(String),
+    /// The player agreed to install a server's mods (T3-07).
+    InstallMods,
+    /// The player left the mod sync screen (T3-07): stop it.
+    CancelModSync,
     /// The settings screen was left: save and apply everything (packs too).
     SaveSettings(Settings),
     /// A setting that applies at once changed (render distance, frame
@@ -70,8 +76,34 @@ pub struct PackGpu {
     pub over_budget: bool,
 }
 
+/// What the mod sync screen shows (T3-07).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ModSyncView {
+    /// Asking the server for its mods.
+    #[default]
+    Checking,
+    /// Publishers the player has not agreed to yet.
+    Confirm {
+        /// Each new publisher's fingerprint with its mods (`id version`).
+        publishers: Vec<(String, Vec<String>)>,
+        /// Bytes to download.
+        download: u64,
+    },
+    /// Downloading and checking.
+    Downloading {
+        /// Bytes received.
+        done: u64,
+        /// Bytes to receive.
+        total: u64,
+    },
+    /// Why the server's mods cannot be used.
+    Failed(String),
+}
+
 /// Menu state.
 pub struct Menu {
+    /// The mod sync screen's content.
+    pub mod_sync: ModSyncView,
     /// Open screen.
     pub screen: Screen,
     worlds_root: PathBuf,
@@ -230,6 +262,7 @@ impl Menu {
             search: String::new(),
             scale_drag: None,
             distance_drag: None,
+            mod_sync: ModSyncView::default(),
             screen: Screen::Main,
             worlds: worlds::list(&worlds_root),
             worlds_root,
@@ -328,6 +361,7 @@ impl Menu {
                         Screen::Settings => self.settings_screen(ui, settings),
                         Screen::About => self.about(ui),
                         Screen::Multiplayer => self.multiplayer(ui, settings),
+                        Screen::ModSync => self.mod_sync_screen(ui),
                         Screen::TestMode => self.test_mode(ui),
                     };
                 });
@@ -1627,6 +1661,64 @@ impl Menu {
         action
     }
 
+    fn mod_sync_screen(&mut self, ui: &mut Ui) -> MenuAction {
+        let t = std::sync::Arc::clone(&self.strings);
+        let mut action = MenuAction::None;
+        ui.label(RichText::new(t.get("modsync.heading")).size(20.0));
+        ui.add_space(8.0);
+        let mut back = "common.cancel";
+        panel_frame().show(ui, |ui| {
+            ui.set_width(520.0);
+            match &self.mod_sync {
+                ModSyncView::Checking => {
+                    ui.spinner();
+                    ui.label(t.get("modsync.checking"));
+                }
+                ModSyncView::Confirm {
+                    publishers,
+                    download,
+                } => {
+                    ui.colored_label(Color32::from_rgb(255, 200, 120), t.get("modsync.warning"));
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            for (fingerprint, mods) in publishers {
+                                ui.add_space(8.0);
+                                ui.label(t.fmt("modsync.publisher", &[fingerprint]));
+                                for m in mods {
+                                    ui.label(format!("    {m}"));
+                                }
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.label(t.fmt("modsync.size", &[&megabytes(*download)]));
+                    if ui.button(t.get("modsync.install")).clicked() {
+                        action = MenuAction::InstallMods;
+                    }
+                }
+                ModSyncView::Downloading { done, total } => {
+                    ui.label(t.get("modsync.downloading"));
+                    let part = *done as f32 / (*total).max(1) as f32;
+                    ui.add(egui::ProgressBar::new(part).text(format!(
+                        "{} / {}",
+                        megabytes(*done),
+                        megabytes(*total)
+                    )));
+                }
+                ModSyncView::Failed(why) => {
+                    ui.colored_label(Color32::from_rgb(255, 140, 120), why);
+                    back = "common.back";
+                }
+            }
+        });
+        ui.add_space(16.0);
+        if ui.button(t.get(back)).clicked() {
+            self.screen = Screen::Multiplayer;
+            action = MenuAction::CancelModSync;
+        }
+        action
+    }
+
     fn about(&mut self, ui: &mut Ui) -> MenuAction {
         let t = std::sync::Arc::clone(&self.strings);
 
@@ -2118,6 +2210,10 @@ const MAX_FAR_VIEW: u32 = 1024;
 const FAR_VIEW_STEP: u32 = 32;
 
 /// The dark see-through box the in-game screens are drawn in.
+fn megabytes(bytes: u64) -> String {
+    format!("{:.2} MB", bytes as f64 / 1e6)
+}
+
 fn panel_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(14, 22, 32, 230))

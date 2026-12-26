@@ -15,7 +15,7 @@ shortcut ─► updater
 client
           ├─ the window opens immediately (before assets load), menu on egui over wgpu
           ├─ in the background: login check (refresh token), assets, shader cache
-          └─ "Play" → pick server / world → mod sync → login
+          └─ "Play" → pick server / world → mod sync (mod sync screen, T3-07) → login
 ```
 
 Why the updater is separate: a running binary cannot reliably replace itself (especially on Windows), and a crash in the middle of an update must not leave the game broken.

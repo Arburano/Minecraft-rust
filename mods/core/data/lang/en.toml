@@ -282,3 +282,12 @@
 "block.core.oak_leaves" = "Oak Leaves"
 "block.core.coal_ore" = "Coal Ore"
 "block.core.iron_ore" = "Iron Ore"
+# Server mod sync (T3-07).
+"common.cancel" = "Cancel"
+"modsync.heading" = "Server mods"
+"modsync.checking" = "Asking the server for its mods…"
+"modsync.warning" = "This server's mods come from publishers you have not trusted yet. Mods can run code. Install them only if you trust the publisher."
+"modsync.publisher" = "Publisher {0}"
+"modsync.size" = "To download: {0}"
+"modsync.install" = "Trust and install"
+"modsync.downloading" = "Downloading mods…"

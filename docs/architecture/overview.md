@@ -44,6 +44,7 @@ The engine is a "voxel OS": the core (world, rendering, networking, scheduling, 
 | `net` | lib | protocol | QUIC (quinn): prioritized streams, datagrams |
 | `sim` | lib | engine-core, world | regions, region ECS world, player physics, AI, prediction |
 | `modhost` | lib | engine-core, world | wasmtime, mod loading, batched hooks, epoch, permissions |
+| `modsync` | lib | world, protocol | mod packages for server mod sync: canonical archive, publisher signatures, content-addressed cache and key trust (T3-07) |
 | `mod-sdk` | lib | — | API for mod authors on top of generated WIT bindings |
 | `assets` | lib | — | Mojang asset download, conversion, fallback assets, cache |
 | `auth` | lib | — | Microsoft token chain, session JWT client, secret storage |
