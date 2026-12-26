@@ -141,12 +141,54 @@ All configurations are far under the 25 ms tick budget with this load. This meas
 
 | What | Value | Status |
 | --- | --- | --- |
-| Batched hook dispatch | ≤ 1 µs | Measured deviation: 2.2675–2.2873 µs end-to-end empty hook on Ryzen 7 3750H, Windows (T0-13, 2026-11-20; includes the owner-approved per-call thread-priority elevation, ≈ +1 µs over the same-session baseline 1.2994 µs); T0-07 below |
-| Event in a batch | ≤ 5 ns | Measured deviation: 308.27 ns/event in a 1,000-string-event batch on the same machine; T0-07 below |
+| Batched hook dispatch | ≤ 1 µs | Met inside a hook scope on the VM: 0.159 µs; 1.30 µs for a call outside a scope (was 3.35 µs; T3-01 below); laptop run pending. Last laptop figure, before T3-01: 2.2675–2.2873 µs end-to-end empty hook on Ryzen 7 3750H, Windows (T0-13, 2026-11-20; includes the owner-approved per-call thread-priority elevation, ≈ +1 µs over the same-session baseline 1.2994 µs); T0-07 below |
+| Event in a batch | ≤ 5 ns | `message` events through `on-messages` on the VM: 3.9 ns (met); the other event kinds ≈ 18 ns and string messages through `on-events` 129 ns are over (open question 29; T3-01 below); laptop run pending. Last laptop figure, before T3-01: 308.27 ns/event in a 1,000-string-event batch on the same machine; T0-07 below |
 | Epoch cost | ≤ 10% | Measured (VM: 0–9%; earlier research, not remeasured in T0-07) |
 | Deadline-to-interruption overrun | ≤ 1 ms p99 on a quiet desktop (measured, not a CI assertion); CI functional bound ≤ 10 ms — owner decision, open question 11 | Measured (bare-metal Ryzen 7 3750H, Windows, 3 runs × 1,000 interruptions per condition, 2026-11-20: quiet p99 0.633–0.637 ms, max ≤ 2.961 ms; all cores busy p99 0.534–0.539 ms, max ≤ 4.038 ms; 20/20 debug functional runs under load passed with maxima 356–973 µs; T0-13 below) |
 | Cold start of a mod with cache | ≤ 50 ms | Measured upper bound (VM 4 vCPU Xeon 2.1 GHz, 3 runs): **without** a cache, compile + link + instantiate + `init` of the 127 KB hello component 12.3–13.9 ms; the disk compilation cache is not implemented and larger mods compile longer; `modhost` bench `modhost_cold_start`, [stage 0 exit review](../research/stage-0-exit-2026-11-21.md) |
 | Default mod | 0.5 ms per tick per region, 32 MB | Target |
+
+### T3-01 measurements (2026-12-26)
+
+Cloud VM (virtual machine): 4 vCPU Intel Xeon (Sapphire Rapids, KVM), 16 GiB, Linux 6.18, Rust 1.97.1, Wasmtime 50.0.2, Criterion 0.8.2, release with thin LTO, run as root (so raising the thread priority succeeds). Before and after binaries of the same session, alternated, 3 runs each with 30 samples, 1 s warmup, 3 s measurement, load average ≈ 0.9 (only the benchmark); the table gives the median of the three point estimates.
+
+| Benchmark (`modhost`) | Before | After |
+| --- | --- | --- |
+| `empty_run_system` | 3.35 µs | 1.30 µs |
+| `empty_run_system_in_scope` (`ModHost::hook_scope`) | — | 0.159 µs |
+| `on_events_1000_strings` | 132.6 µs (133 ns/event) | 129.1 µs (129 ns/event) |
+| `on_messages_1000` (prebuilt batch) | — | 3.92 µs (3.9 ns/message) |
+| `push_and_on_messages_1000` (host fills the batch too) | — | 14.5 µs (14.5 ns/message) |
+| `set_blocks_4000` | 99.8 µs | 98.2 µs |
+| `modhost_cold_start` (3 runs) | 12.3–12.6 ms | 12.4–13.7 ms |
+
+Profile (parts timed one by one on the same VM while another build was running, median of 7 rounds, so they do not add up exactly):
+
+| Part | Cost |
+| --- | --- |
+| Priority raise + restore, old code (4 system calls) | 2.11 µs |
+| Priority raise + restore, new code (from the two empty-hook benches) | ≈ 1.1 µs |
+| Empty component call, wasmtime concurrency support on (the old default) | 420 ns |
+| Empty component call, concurrency support off | 53 ns |
+| `Instant::now` | 29 ns |
+| Watchdog in-flight enter + exit | 32 ns |
+| Transaction begin + epoch deadline + commit (empty) | 10 ns |
+| `on-events`, per event with no string or list | 18 ns |
+| `on-events`, per `message` event (two guest allocations each) | 125 ns |
+| `on-messages`, per message, delivery only | 2.1 ns |
+
+Interruption latency (the T0-13 test, 1,000 interruptions per run, 3 runs per cell, deadline-to-return overrun):
+
+| Condition | Binary | p99 (3 runs) | max (3 runs) |
+| --- | --- | --- | --- |
+| Quiet (load ≈ 1, the test itself) | before | 0.303 / 0.309 / 0.310 ms | 0.365 / 1.100 / 0.461 ms |
+| Quiet | after | 0.304 / 0.306 / 0.312 ms | 0.401 / 0.373 / 0.475 ms |
+| Quiet | after, hook scope | 0.314 / 0.316 / 0.337 ms | 0.470 / 0.381 / 0.360 ms |
+| All 4 vCPUs busy (`cpu_load`) | before | 0.269 / 0.273 / 0.283 ms | 8.972 / 1.687 / 2.980 ms |
+| Loaded | after | 0.267 / 0.271 / 0.284 ms | 0.276 / 3.135 / 2.366 ms |
+| Loaded | after, hook scope | 0.268 / 0.269 / 0.273 ms | 2.764 / 1.246 / 1.496 ms |
+
+An earlier quiet round that shared the machine with another agent's build (load ≈ 3) gave p99 0.30–0.32 ms before and 0.31–0.73 ms after (one run of six at 0.73 ms); it is reported here and was repeated on the idle machine above.
 
 ### T0-07 measurements (2026-11-19)
 

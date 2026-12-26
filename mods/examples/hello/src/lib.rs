@@ -8,6 +8,8 @@ mod allocator;
 #[cfg(target_arch = "wasm32")]
 mod guest {
     extern crate alloc;
+    #[cfg(feature = "batched-messages")]
+    use alloc::string::String;
     use alloc::{vec, vec::Vec};
 
     #[global_allocator]
@@ -21,6 +23,17 @@ mod guest {
     use mod_sdk::exports::engine::api::guest::{Guest, ModDecl, SystemDecl};
 
     struct Hello;
+
+    #[cfg(feature = "batched-messages")]
+    impl mod_sdk::messages::Guest for Hello {
+        fn on_messages(channels: Vec<String>, headers: Vec<u32>, payload: Vec<u8>) {
+            let count = mod_sdk::messages::iter(&channels, &headers, &payload)
+                .fold(0u64, |sum, (channel, bytes)| {
+                    sum + channel.len() as u64 + bytes.len() as u64
+                });
+            let _ = components::set(0, &[(0, count.to_le_bytes().to_vec())]);
+        }
+    }
 
     fn changes(state: u16) -> Vec<BlockChange> {
         (0..4_000)
@@ -107,4 +120,6 @@ mod guest {
     }
 
     mod_sdk::export!(Hello with_types_in mod_sdk);
+    #[cfg(feature = "batched-messages")]
+    mod_sdk::messages::export_messages!(Hello with_types_in mod_sdk::messages);
 }

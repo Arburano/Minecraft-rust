@@ -11,7 +11,8 @@
 //!
 //! Environment: `MODHOST_LATENCY_COUNT` (interruptions, default 1000),
 //! `MODHOST_LATENCY_SAMPLES` (optional path; writes one raw sample per line:
-//! `overrun_ns wake_ns trap_ns post_return_ns`).
+//! `overrun_ns wake_ns trap_ns post_return_ns`), `MODHOST_LATENCY_SCOPE`
+//! (set to run every call inside one `ModHost::hook_scope`, T3-01).
 
 #[path = "support/mod.rs"]
 mod support;
@@ -64,6 +65,7 @@ fn interruption_latency() -> anyhow::Result<()> {
     let mut post_return = Vec::with_capacity(count);
     let mut raw = String::new();
     let save_samples = std::env::var_os("MODHOST_LATENCY_SAMPLES");
+    let _scope = std::env::var_os("MODHOST_LATENCY_SCOPE").map(|_| host.hook_scope());
 
     for _ in 0..count {
         let region = Region::new(
@@ -125,7 +127,8 @@ fn interruption_latency() -> anyhow::Result<()> {
     );
     println!(
         "interruptions: {count}, hook budget: {HOOK_BUDGET:?}, \
-         load: external (none spawned by this test)"
+         load: external (none spawned by this test), hook scope: {}",
+        _scope.is_some()
     );
     println!(
         "{:<34} {:>10} {:>10} {:>10} {:>10}",
