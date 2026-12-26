@@ -366,6 +366,9 @@ impl Server {
             .map_err(|e| data(&e))?
             .with_gravity_scale(gravity_scale);
 
+        // What players download when they lack it (T3-07).
+        let repository = Arc::new(modsync::Repository::build(mods).map_err(|e| data(&e))?);
+
         std::fs::create_dir_all(&config.world_dir)
             .map_err(|e| ServerError::World(e.to_string()))?;
         let mut notices = Vec::new();
@@ -696,6 +699,8 @@ impl Server {
             motd: config.motd.clone(),
             block_states: Arc::new(registry.id_table().names),
             capabilities: active.names(),
+            mods: repository,
+            mod_transfers: tokio::sync::Semaphore::new(conn::MAX_MOD_TRANSFERS),
             lod: Arc::clone(&lod_service),
             voxel_lod: Arc::clone(&voxel_lod),
         });

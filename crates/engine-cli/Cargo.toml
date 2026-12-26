@@ -7,7 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+# T3-07: `keygen` and `sign`. All dependencies are already in the workspace.
 [dependencies]
+clap = { workspace = true }
+getrandom = { workspace = true }
+modsync = { path = "../modsync" }
 
 
 [lints]

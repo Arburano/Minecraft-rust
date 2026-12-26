@@ -1781,6 +1781,11 @@ dependencies = [
 [[package]]
 name = "engine-cli"
 version = "0.0.1"
+dependencies = [
+ "clap",
+ "getrandom 0.4.3",
+ "modsync",
+]
 
 [[package]]
 name = "engine-core"
@@ -4946,6 +4951,7 @@ dependencies = [
  "libm",
  "lod",
  "memory-stats",
+ "modsync",
  "net",
  "netcode",
  "protocol",

@@ -13,8 +13,8 @@ use auth::{AdmissionPolicy, Identity};
 use crossbeam_channel::Sender;
 use net::messages::{read_header, read_message, write_header, write_message};
 use protocol::{
-    ClientControl, ClientEvent, InputDatagram, KickReason, Message, RegistrySync, ServerControl,
-    Welcome,
+    ClientControl, ClientEvent, Hello, InputDatagram, KickReason, Message, RegistrySync,
+    ServerControl, Welcome,
 };
 use quinn::{Connection, SendStream, VarInt};
 use tokio::sync::mpsc;
@@ -23,6 +23,10 @@ use crate::game::{Edit, TICK_RATE, ToConn, ToWorld};
 
 /// Time allowed for the whole handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Mod sync connections served at the same time (T3-07).
+pub(crate) const MAX_MOD_TRANSFERS: usize = 8;
+/// Time allowed for one mod sync connection.
+const MOD_SYNC_TIMEOUT: Duration = Duration::from_secs(600);
 /// Input datagrams per second a client may send (it needs 20); excess is dropped.
 const DATAGRAMS_PER_SECOND: f64 = 60.0;
 /// Burst allowance for the datagram rate.
@@ -57,6 +61,10 @@ pub struct ConnContext {
     pub block_states: Arc<Vec<String>>,
     /// The capabilities the server runs (ADR-0018), sent in `Welcome`.
     pub capabilities: Vec<String>,
+    /// The mod manifest and packages (T3-07).
+    pub mods: Arc<modsync::Repository>,
+    /// Free mod sync slots.
+    pub mod_transfers: tokio::sync::Semaphore,
     /// Far-LOD tiles (T1-28).
     pub lod: Arc<crate::lod::LodService>,
     /// Voxel LOD sections (T1-59).
@@ -74,7 +82,17 @@ pub async fn serve(incoming: quinn::Incoming, ctx: Arc<ConnContext>) {
     };
     let joined = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&conn, &ctx)).await;
     let (id, name, ctrl) = match joined {
-        Ok(Ok(j)) => j,
+        Ok(Ok(Joined::Player(id, name, ctrl))) => (id, name, ctrl),
+        Ok(Ok(Joined::ModSync(send, recv))) => {
+            let done = tokio::time::timeout(MOD_SYNC_TIMEOUT, send_mods(&conn, &ctx, send, recv));
+            let (code, reason) = match done.await {
+                Ok(Ok(())) => (code::NORMAL, "done".to_string()),
+                Ok(Err(e)) => e,
+                Err(_) => (code::PROTOCOL, "mod sync timeout".to_string()),
+            };
+            close(&conn, code, &reason);
+            return;
+        }
         Ok(Err(reason)) => {
             close(&conn, reason.0, &reason.1);
             return;
@@ -89,10 +107,15 @@ pub async fn serve(incoming: quinn::Incoming, ctx: Arc<ConnContext>) {
 
 type Refusal = (u32, String);
 
-async fn handshake(
-    conn: &Connection,
-    ctx: &ConnContext,
-) -> Result<(String, String, (SendStream, quinn::RecvStream)), Refusal> {
+/// What a connection is for.
+enum Joined {
+    /// A player: id, name and the control stream.
+    Player(String, String, (SendStream, quinn::RecvStream)),
+    /// A mod sync connection (no player joins): the control stream.
+    ModSync(SendStream, quinn::RecvStream),
+}
+
+async fn handshake(conn: &Connection, ctx: &ConnContext) -> Result<Joined, Refusal> {
     let proto = |e: &dyn std::fmt::Display| (code::PROTOCOL, e.to_string());
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| proto(&e))?;
     let theirs = read_header(&mut recv).await.map_err(|e| proto(&e))?;
@@ -102,8 +125,9 @@ async fn handshake(
         flush(send).await;
         return Err((code::VERSION, e.to_string()));
     }
-    let hello = match read_message::<ClientControl>(&mut recv).await {
-        Ok(Some(ClientControl::Hello(h))) => h,
+    let (hello, sync): (Hello, bool) = match read_message::<ClientControl>(&mut recv).await {
+        Ok(Some(ClientControl::Hello(h))) => (h, false),
+        Ok(Some(ClientControl::FetchMods(h))) => (h, true),
         Ok(_) => return Err((code::PROTOCOL, "expected Hello".into())),
         Err(e) => return Err(proto(&e)),
     };
@@ -130,13 +154,17 @@ async fn handshake(
             return Err((code::REFUSED, message));
         }
     };
+    // Mods are only sent to players the server admits.
+    if sync {
+        return Ok(Joined::ModSync(send, recv));
+    }
     let welcome = ServerControl::Welcome(Welcome {
         server_name: ctx.server_name.clone(),
         motd: ctx.motd.clone(),
         server_version: env!("CARGO_PKG_VERSION").into(),
         player_id: identity.id().0,
         tick_rate: TICK_RATE,
-        mod_manifest_hash: [0; 32],
+        mod_manifest_hash: ctx.mods.hash(),
         capabilities: ctx.capabilities.clone(),
     });
     write_message(&mut send, &welcome)
@@ -149,11 +177,58 @@ async fn handshake(
     write_message(&mut send, &registry)
         .await
         .map_err(|e| proto(&e))?;
-    Ok((
+    Ok(Joined::Player(
         identity.id().to_string(),
         identity.name().to_string(),
         (send, recv),
     ))
+}
+
+/// Serves a mod sync connection (T3-07): the manifest, then each package the
+/// client asks for, once, on a stream of its own.
+async fn send_mods(
+    conn: &Connection,
+    ctx: &ConnContext,
+    mut send: SendStream,
+    mut recv: quinn::RecvStream,
+) -> Result<(), Refusal> {
+    let proto = |e: &dyn std::fmt::Display| (code::PROTOCOL, e.to_string());
+    let Ok(_slot) = ctx.mod_transfers.try_acquire() else {
+        let message = "the server is busy sending mods; try again shortly".to_string();
+        let _ = write_message(
+            &mut send,
+            &ServerControl::Kick {
+                reason: KickReason::ServerFull,
+                message: message.clone(),
+            },
+        )
+        .await;
+        flush(send).await;
+        return Err((code::REFUSED, message));
+    };
+    let manifest = ServerControl::ModManifest(ctx.mods.manifest().clone());
+    write_message(&mut send, &manifest)
+        .await
+        .map_err(|e| proto(&e))?;
+    let mut sent = std::collections::HashSet::new();
+    loop {
+        match read_message::<ClientControl>(&mut recv).await {
+            Ok(Some(ClientControl::GetMod { sha256 })) => {
+                let Some(package) = ctx.mods.package(&sha256).filter(|_| sent.insert(sha256))
+                else {
+                    return Err((code::PROTOCOL, "unknown or repeated mod request".into()));
+                };
+                let mut stream = conn.open_uni().await.map_err(|e| proto(&e))?;
+                stream.write_all(&package).await.map_err(|e| proto(&e))?;
+                stream.finish().map_err(|e| proto(&e))?;
+            }
+            Ok(Some(ClientControl::Leave)) | Ok(None) => return Ok(()),
+            Ok(Some(_)) => return Err((code::PROTOCOL, "unexpected message".into())),
+            // The client closed the connection.
+            Err(net::messages::StreamError::Read(_)) => return Ok(()),
+            Err(e) => return Err(proto(&e)),
+        }
+    }
 }
 
 async fn play(
@@ -277,8 +352,12 @@ async fn play(
                 Some(Ok(Some(ClientControl::Leave))) | Some(Ok(None)) | None => {
                     break (code::NORMAL, "left".into());
                 }
-                Some(Ok(Some(ClientControl::Hello(_)))) => {
-                    break (code::PROTOCOL, "Hello after login".into());
+                Some(Ok(Some(
+                    ClientControl::Hello(_)
+                    | ClientControl::FetchMods(_)
+                    | ClientControl::GetMod { .. },
+                ))) => {
+                    break (code::PROTOCOL, "login message after login".into());
                 }
                 Some(Err(e)) => break (code::PROTOCOL, e.to_string()),
             },

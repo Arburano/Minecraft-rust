@@ -16,6 +16,8 @@ world = { path = "../world" }
 worldgen = { path = "../worldgen" }
 protocol = { path = "../protocol" }
 netcode = { path = "../netcode" }
+# The mod packages served to clients (T3-07).
+modsync = { path = "../modsync" }
 net = { path = "../net" }
 sim = { path = "../sim" }
 crossbeam-channel = { workspace = true }
