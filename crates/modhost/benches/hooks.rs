@@ -7,8 +7,16 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use modhost::{BlockPos, Event, ModHost, Region};
+use modhost::{BlockPos, Event, MessageBatch, ModHost, Region};
 use world::BlockStateId;
+
+fn fill(batch: &mut MessageBatch) {
+    for _ in 0..1_000 {
+        batch
+            .push(black_box("hello:message"), black_box(&[1, 2, 3, 4]))
+            .expect("small batch");
+    }
+}
 
 fn hooks(criterion: &mut Criterion) {
     let host = ModHost::new().expect("pooled engine");
@@ -35,7 +43,39 @@ fn hooks(criterion: &mut Criterion) {
         })
     });
     let events = vec![Event::Message(("hello:message".into(), vec![1, 2, 3, 4])); 1_000];
+    {
+        // T3-01: one priority elevation for the whole run of hooks.
+        let _scope = host.hook_scope();
+        group.bench_function("empty_run_system_in_scope", |b| {
+            b.iter(|| {
+                worker
+                    .run_system(black_box(0), Duration::from_secs(1))
+                    .expect("empty hook");
+            })
+        });
+    }
     group.throughput(Throughput::Elements(1_000));
+    // The same 1,000 messages as `on_events_1000_strings`, packed (T3-01):
+    // delivery of a prebuilt batch, like the events benchmark, and then with
+    // the host filling the batch each time.
+    let mut batch = MessageBatch::new();
+    fill(&mut batch);
+    group.bench_function("on_messages_1000", |b| {
+        b.iter(|| {
+            worker
+                .on_messages(black_box(&batch), Duration::from_secs(1))
+                .expect("messages hook");
+        })
+    });
+    group.bench_function("push_and_on_messages_1000", |b| {
+        b.iter(|| {
+            batch.clear();
+            fill(&mut batch);
+            worker
+                .on_messages(&batch, Duration::from_secs(1))
+                .expect("messages hook");
+        })
+    });
     group.bench_function("on_events_1000_strings", |b| {
         b.iter(|| {
             worker

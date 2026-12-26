@@ -1,5 +1,7 @@
 //! Epoch-budgeted component calls with region-local transactional changes.
 
+mod messages;
+mod priority;
 mod state;
 
 use std::path::Path;
@@ -25,8 +27,20 @@ pub mod bindings {
     });
 }
 
+/// Host-side bindings to the optional `guest-messages` export (engine:api 0.1.1).
+mod message_bindings {
+    wasmtime::component::bindgen!({
+        path: "../../wit",
+        world: "message-world",
+    });
+}
+
 pub use bindings::engine::api::types::{ApiError, BlockChange, BlockPos, Event};
 pub use bindings::exports::engine::api::guest::ModDecl;
+use message_bindings::exports::engine::api::guest_messages;
+pub use messages::{MessageBatch, MessageBatchFull};
+use priority::CallPriority;
+pub use priority::HookScope;
 use state::HostState;
 pub use state::Region;
 
@@ -65,35 +79,6 @@ struct EpochWatchdog {
     thread: Option<JoinHandle<()>>,
     #[cfg(test)]
     ticks: Arc<AtomicU64>,
-}
-
-/// Raises the calling thread's priority for the duration of a guest call so
-/// CPU-bound background load cannot preempt the worker past its deadline
-/// (T0-13: the epoch check runs on the worker thread, so an off-CPU worker
-/// cannot observe the watchdog's increment). Best-effort and restored on
-/// every exit path; a failure keeps the caller's current priority.
-struct CallPriority {
-    previous: Option<thread_priority::ThreadPriority>,
-}
-
-impl CallPriority {
-    fn raise() -> Self {
-        let previous = thread_priority::get_current_thread_priority().ok();
-        if thread_priority::set_current_thread_priority(thread_priority::ThreadPriority::Max)
-            .is_err()
-        {
-            return Self { previous: None };
-        }
-        Self { previous }
-    }
-}
-
-impl Drop for CallPriority {
-    fn drop(&mut self) {
-        if let Some(priority) = self.previous {
-            let _ = priority.set_for_current();
-        }
-    }
 }
 
 impl EpochWatchdog {
@@ -192,10 +177,26 @@ impl ModHost {
             .wasm_component_model(true)
             .epoch_interruption(true)
             .wasm_backtrace_max_frames(None)
+            // T3-01: the contract is synchronous; the concurrency bookkeeping
+            // that `component-model-async` turns on by default cost most of an
+            // empty call.
+            .concurrency_support(false)
             .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
         let engine = Engine::new(&config)?;
         let watchdog = Arc::new(EpochWatchdog::start(engine.clone())?);
         Ok(Self { engine, watchdog })
+    }
+
+    /// Raises the calling thread's priority once for a run of hooks (a tick's
+    /// scope) instead of once per call, until the returned guard is dropped.
+    ///
+    /// Every hook this thread calls while the guard lives runs at the raised
+    /// priority, so the T0-13 overrun guarantee holds; hooks called outside a
+    /// scope still raise it themselves. The thread also keeps the raised
+    /// priority between hooks, so hold the guard only around hook calls.
+    #[must_use]
+    pub fn hook_scope(&self) -> HookScope {
+        HookScope::enter()
     }
 
     /// Compiles a component once and resolves only the engine contract imports.
@@ -207,9 +208,18 @@ impl ModHost {
             |state| state,
         )?;
         let pre = linker.instantiate_pre(&component)?;
+        // The export is optional: absent is fine, present with another type is not.
+        let has_messages = component
+            .component_type()
+            .exports(&self.engine)
+            .any(|(name, _)| name.starts_with("engine:api/guest-messages@"));
+        let messages = has_messages
+            .then(|| guest_messages::GuestIndices::new(&pre))
+            .transpose()?;
         Ok(PreparedMod {
             host: self.clone(),
             pre,
+            messages,
         })
     }
 }
@@ -219,6 +229,7 @@ impl ModHost {
 pub struct PreparedMod {
     host: ModHost,
     pre: InstancePre<HostState>,
+    messages: Option<guest_messages::GuestIndices>,
 }
 
 impl PreparedMod {
@@ -242,6 +253,11 @@ impl PreparedMod {
         store.set_epoch_deadline(1);
         let instance = self.pre.instantiate(&mut store)?;
         let guest = bindings::ModWorld::new(&mut store, &instance)?;
+        let messages = self
+            .messages
+            .as_ref()
+            .map(|indices| indices.load(&mut store, &instance))
+            .transpose()?;
         if Instant::now() >= store.data().deadline {
             return Err(Error::Deadline {
                 overrun: Instant::now().duration_since(store.data().deadline),
@@ -251,6 +267,7 @@ impl PreparedMod {
         Ok(ModWorker {
             store,
             guest,
+            messages,
             trapped: false,
             _watchdog: Arc::clone(&self.host.watchdog),
         })
@@ -261,6 +278,7 @@ impl PreparedMod {
 pub struct ModWorker {
     store: Store<HostState>,
     guest: bindings::ModWorld,
+    messages: Option<guest_messages::Guest>,
     trapped: bool,
     _watchdog: Arc<EpochWatchdog>,
 }
@@ -293,6 +311,25 @@ impl ModWorker {
         self.call(budget, |guest, store| {
             guest.engine_api_guest().call_on_events(store, events)
         })
+    }
+
+    /// Delivers `message` events in bulk. A mod that exports `guest-messages`
+    /// (engine:api 0.1.1) gets them without a host-side or host-to-guest
+    /// allocation per message; an older mod gets the same messages as
+    /// [`Event::Message`] values through `on-events`, which allocates.
+    pub fn on_messages(&mut self, batch: &MessageBatch, budget: Duration) -> Result<(), Error> {
+        let Some(messages) = self.messages.take() else {
+            let events: Vec<Event> = batch
+                .iter()
+                .map(|(channel, payload)| Event::Message((channel.into(), payload.to_vec())))
+                .collect();
+            return self.on_events(&events, budget);
+        };
+        let result = self.call(budget, |_, store| {
+            messages.call_on_messages(store, batch.channels(), batch.headers(), batch.payload())
+        });
+        self.messages = Some(messages);
+        result
     }
 
     /// Runs one declared system under a wall-clock hard budget.

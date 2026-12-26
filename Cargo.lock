@@ -3011,6 +3011,7 @@ dependencies = [
  "anyhow",
  "criterion",
  "engine-core",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "thread-priority",
  "wasmtime",
