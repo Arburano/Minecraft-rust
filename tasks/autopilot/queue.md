@@ -45,12 +45,12 @@ Rules: [README.md](README.md). Take the first `todo` row whose dependencies are 
 | T1-70 | **Relight follow-ups** (found by T1-69): `Session::update` drops `process_light` errors; the light window may keep stale opacity; the `climate` worldgen engine has no cross-platform golden test. | — | done | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-25 23:30 | task-reports/t1-70-relight-follow-ups.md |
 | T3-01 | **Mod hook cost** (`tasks/stage-3/T3-01-hook-cost.md`). Cloud part; laptop and owner checks → `needs-owner`. | — | needs-owner | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 12:05 | cloud part merged; owner: laptop bench and latency runs (task file), open question 29 |
 | T3-08 | **Updater** (`tasks/stage-3/T3-08-updater.md`). Cloud part; laptop and owner checks → `needs-owner`. | — | needs-owner | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 11:20 | cloud part merged; owner: release hosting, real signing key, Windows laptop checks (task file) |
-| T3-02 | **Production mod host** (`tasks/stage-3/T3-02-production-host.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-01 | in-progress | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 12:05 | subagent working |
-| T3-03 | **Mods in the server tick** (`tasks/stage-3/T3-03-host-in-server.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-02 | todo |  |  |  |
+| T3-02 | **Production mod host** (`tasks/stage-3/T3-02-production-host.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-01 | done | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 13:45 | merged; open question 30 (disable/limit defaults) |
+| T3-03 | **Mods in the server tick** (`tasks/stage-3/T3-03-host-in-server.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-02 | in-progress | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 13:45 | subagent working |
 | T3-04 | **Mod SDK and API 0.2** (`tasks/stage-3/T3-04-sdk-and-api.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-03 | todo |  |  |  |
 | T3-05 | **engine-cli** (`tasks/stage-3/T3-05-engine-cli.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-04 | todo |  |  |  |
 | T3-06 | **Client-side mods** (`tasks/stage-3/T3-06-client-mods.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-03 | todo |  |  |  |
-| T3-07 | **Mod sync** (`tasks/stage-3/T3-07-mod-sync.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-02 | todo |  |  |  |
+| T3-07 | **Mod sync** (`tasks/stage-3/T3-07-mod-sync.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-02 | in-progress | https://claude.ai/code/session_01LdVRbw3og7AG5iyJE7Mfqt | 2026-12-26 13:45 | subagent working |
 | T4-10 | **Progression** (`tasks/stage-4/T4-10-progression.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-04 | todo |  |  |  |
 | T3-11 | **Stage 3 exit measurement** (`tasks/stage-3/T3-11-stage-3-exit.md`). Cloud part; laptop and owner checks → `needs-owner`. | T3-05, T3-06, T3-07, T3-08 | todo |  |  |  |
 
