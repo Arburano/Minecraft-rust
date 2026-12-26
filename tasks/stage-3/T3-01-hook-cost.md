@@ -1,6 +1,6 @@
 # T3-01. Mod hook cost: dispatch ≤ 1 µs with epoch
 
-- **Status:** todo
+- **Status:** needs-owner (laptop run; open question 29) — cloud part done, [report](../../task-reports/t3-01-hook-cost.md)
 - **Depends on:** T0-07, T0-13
 - **Owner:** agent (cloud) + laptop run
 
@@ -16,9 +16,25 @@ Bring the hook budgets of [performance-budgets](../../docs/process/performance-b
 
 ## Acceptance criteria
 
-- [ ] `cargo bench -p modhost` before and after on the same machine; numbers in performance-budgets with the machine and run count.
-- [ ] The interruption latency run of T0-13 does not get worse (quiet and loaded p99).
-- [ ] If 1 µs or 5 ns stays out of reach, the report says what it would cost, and the budget question goes to the owner (AGENTS.md, "When to stop").
+- [ ] `cargo bench -p modhost` before and after on the same machine; numbers in performance-budgets with the machine and run count. *Done on the cloud VM; the laptop run is left.*
+- [ ] The interruption latency run of T0-13 does not get worse (quiet and loaded p99). *Same on the cloud VM; the laptop run is left.*
+- [x] If 1 µs or 5 ns stays out of reach, the report says what it would cost, and the budget question goes to the owner (AGENTS.md, "When to stop").
+
+## Laptop run (owner)
+
+On the T0-13 laptop, with heavy applications closed:
+
+```text
+git checkout a181b4d
+cargo bench -p modhost --bench hooks -- --sample-size 30 --warm-up-time 1 --measurement-time 3 --save-baseline before
+git checkout <branch with T3-01>
+cargo bench -p modhost --bench hooks -- --sample-size 30 --warm-up-time 1 --measurement-time 3 --baseline before
+research\modhost\run-latency.cmd <date> "<machine>"
+set MODHOST_LATENCY_SCOPE=1
+cargo test -p modhost --release --test interruption_latency -- --ignored --nocapture
+```
+
+`cpu_load` in a second terminal for the last command gives the loaded run inside a scope.
 
 ## Out of scope
 
