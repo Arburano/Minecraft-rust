@@ -1,0 +1,1748 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling log v0.4.35
+   Compiling bitflags v2.13.2
+   Compiling windows-sys v0.61.2
+   Compiling num-traits v0.2.19
+   Compiling either v1.19.0
+   Compiling foldhash v0.2.0
+   Compiling once_cell v1.21.4
+   Compiling hashbrown v0.17.1
+   Compiling rayon v1.12.0
+   Compiling redb v4.6.0
+   Compiling anyhow v1.0.104
+   Compiling hashbrown v0.16.1
+   Compiling quote v1.0.47
+   Compiling indexmap v2.14.2
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling rand_core v0.10.1
+   Compiling fastrand v2.5.0
+   Compiling getrandom v0.4.3
+   Compiling version_check v0.9.5
+   Compiling pin-project-lite v0.2.17
+   Compiling bumpalo v3.20.4
+   Compiling rustc-hash v2.1.3
+   Compiling ordered-float v5.4.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling rand_core v0.6.4
+   Compiling slab v0.4.12
+   Compiling unicode-segmentation v1.13.3
+   Compiling rand_xorshift v0.3.0
+   Compiling rand v0.8.8
+   Compiling futures-core v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling rustc-hash v1.1.0
+   Compiling tracing-core v0.1.36
+   Compiling winnow v1.0.5
+   Compiling noise v0.9.0
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling anstyle-wincon v3.0.11
+   Compiling anstyle-query v1.1.5
+   Compiling anstream v1.0.0
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling clap_builder v4.6.7
+   Compiling tracing v0.1.44
+   Compiling parking v2.2.1
+   Compiling futures-lite v2.6.1
+   Compiling toml_edit v0.25.19+spec-1.1.0
+   Compiling approx v0.5.1
+   Compiling matrixmultiply v0.3.11
+   Compiling convert_case v0.10.0
+   Compiling bevy_macro_utils v0.20.1
+   Compiling num-complex v0.4.6
+   Compiling num-integer v0.1.47
+   Compiling byteorder v1.5.0
+   Compiling typeid v1.0.3
+   Compiling rawpointer v0.2.1
+   Compiling unicode-xid v0.2.6
+   Compiling spin v0.12.3
+   Compiling heapless v0.8.0
+   Compiling hash32 v0.3.1
+   Compiling num-rational v0.4.2
+   Compiling glam v0.33.12
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling downcast-rs v2.0.2
+   Compiling erased-serde v0.4.11
+   Compiling mutants v0.0.3
+   Compiling unsynn v0.3.0
+   Compiling winapi-util v0.1.11
+   Compiling slotmap v1.1.1
+   Compiling concurrent-queue v2.5.0
+   Compiling thread_local v1.1.10
+   Compiling disqualified v1.1.0
+   Compiling async-task v4.7.1
+   Compiling base64 v0.22.1
+   Compiling async-executor v1.14.1
+   Compiling variadics_please v2.0.0
+   Compiling bevy_ecs_macro_logic v0.20.1
+   Compiling ena v0.14.4
+   Compiling crossbeam-queue v0.3.14
+   Compiling ring v0.17.14
+   Compiling bevy_ptr v0.20.1
+   Compiling atomic-waker v1.1.2
+   Compiling windows-targets v0.52.6
+   Compiling fixedbitset v0.5.9
+   Compiling nonmax v0.5.5
+   Compiling gl_generator v0.14.0
+   Compiling windows-sys v0.52.0
+   Compiling getrandom v0.2.17
+   Compiling regex-syntax v0.8.11
+   Compiling zeroize v1.9.2
+   Compiling untrusted v0.9.0
+   Compiling winapi v0.3.9
+   Compiling rustls-pki-types v1.16.0
+   Compiling glutin_wgl_sys v0.6.1
+   Compiling spirv v0.4.0+sdk-1.4.341.0
+   Compiling fnv v1.0.7
+   Compiling wgpu-hal v30.0.2
+   Compiling rustls v0.23.46
+   Compiling portable-atomic v1.15.0
+   Compiling png v0.18.1
+   Compiling rustls-webpki v0.103.17
+   Compiling subtle v2.6.1
+   Compiling socket2 v0.6.5
+   Compiling chacha20 v0.10.2
+   Compiling wgpu-core v30.0.2
+   Compiling quinn-udp v0.5.16
+   Compiling powerfmt v0.2.1
+   Compiling siphasher v1.0.4
+   Compiling deranged v0.5.9
+   Compiling fastbloom v0.17.0
+   Compiling rand v0.10.4
+   Compiling mio v1.2.5
+   Compiling synstructure v0.14.0
+   Compiling wgpu v30.0.2
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling bytemuck_derive v1.12.1
+   Compiling zerocopy-derive v0.8.63
+   Compiling clap_derive v4.6.7
+   Compiling windows-core v0.62.2
+   Compiling windows-future v0.3.2
+   Compiling windows-collections v0.3.2
+   Compiling windows-numerics v0.3.1
+   Compiling windows v0.62.2
+   Compiling profiling-procmacros v1.0.18
+   Compiling bytemuck v1.25.2
+   Compiling glam v0.34.3
+   Compiling profiling v1.0.18
+   Compiling safe_arch v1.2.0
+   Compiling thiserror v2.0.21
+   Compiling wide v1.7.1
+   Compiling nalgebra-macros v0.3.0
+   Compiling serde v1.0.229
+   Compiling thread-priority v3.1.1
+   Compiling engine-core v0.0.1 (<repo>\crates\engine-core)
+   Compiling smallvec v1.16.6
+   Compiling world v0.0.1 (<repo>\crates\world)
+   Compiling arrayvec v0.7.8
+   Compiling parking_lot_core v0.9.12
+   Compiling simba v0.10.2
+   Compiling parking_lot v0.12.5
+   Compiling zerocopy v0.8.63
+   Compiling worldgen v0.0.1 (<repo>\crates\worldgen)
+   Compiling mesh v0.0.1 (<repo>\crates\mesh)
+   Compiling bevy_platform v0.20.1
+   Compiling lod v0.0.1 (<repo>\crates\lod)
+   Compiling derive_more-impl v2.1.1
+   Compiling clap v4.6.7
+   Compiling nalgebra v0.35.0
+   Compiling bitcode_derive v0.6.9
+   Compiling bevy_utils v0.20.1
+   Compiling half v2.7.1
+   Compiling rstar v0.13.1
+   Compiling num-derive v0.5.1
+   Compiling bevy_reflect_derive v0.20.1
+   Compiling assert_type_match v0.1.1
+   Compiling bevy_ecs_macros v0.20.1
+   Compiling naga-types v30.0.2
+   Compiling glamx v0.3.1
+   Compiling parry3d v0.31.1
+   Compiling wgpu-types v30.0.2
+   Compiling naga v30.0.2
+   Compiling rapier3d v0.36.1
+   Compiling wgpu-naga-bridge v30.0.2
+   Compiling gpu-allocator v0.28.0
+   Compiling bitcode v0.6.9
+   Compiling protocol v0.0.1 (<repo>\crates\protocol)
+   Compiling tokio-macros v2.7.2
+   Compiling derive_more v2.1.1
+   Compiling bevy_tasks v0.20.1
+   Compiling bevy_reflect v0.20.1
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling quinn v0.11.12
+   Compiling rand_pcg v0.10.3
+   Compiling wgpu-core-deps-windows-linux-android v30.0.2
+   Compiling lru-slab v0.1.3
+   Compiling time-core v0.1.7
+   Compiling tinyvec v1.13.3
+   Compiling num-conv v0.1.0
+   Compiling bytes v1.12.2
+   Compiling quinn-proto v0.11.19
+   Compiling bevy_ecs v0.20.1
+   Compiling tokio v1.54.1
+   Compiling sim v0.0.1 (<repo>\crates\sim)
+   Compiling time v0.3.45
+   Compiling alloca v0.4.0
+   Compiling plotters-backend v0.3.7
+   Compiling ciborium-io v0.2.2
+   Compiling ciborium-ll v0.2.2
+   Compiling plotters-svg v0.3.7
+   Compiling yasna v0.5.2
+   Compiling zerofrom-derive v0.1.8
+   Compiling regex-automata v0.4.18
+   Compiling pem v3.0.6
+   Compiling same-file v1.0.6
+   Compiling itertools v0.13.0
+   Compiling cast v0.3.0
+   Compiling walkdir v2.5.0
+   Compiling criterion-plot v0.8.2
+   Compiling rcgen v0.14.7
+   Compiling regex v1.13.1
+   Compiling plotters v0.3.7
+   Compiling ciborium v0.2.2
+   Compiling tinytemplate v1.2.1
+   Compiling yoke-derive v0.8.4
+   Compiling page_size v0.6.0
+   Compiling oorandom v11.1.5
+   Compiling anes v0.1.6
+   Compiling criterion v0.8.2
+   Compiling net v0.0.1 (<repo>\crates\net)
+   Compiling uuid v1.26.1
+   Compiling zerovec-derive v0.11.7
+   Compiling zerofrom v0.1.8
+   Compiling netcode v0.0.1 (<repo>\crates\netcode)
+   Compiling light v0.0.1 (<repo>\crates\light)
+   Compiling displaydoc v0.2.7
+   Compiling tempfile v3.27.0
+   Compiling auth v0.0.1 (<repo>\crates\auth)
+   Compiling memory-stats v1.2.0
+   Compiling zopfli v0.8.3
+   Compiling server v0.0.1 (<repo>\crates\server)
+   Compiling zip v2.6.1
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling getrandom v0.3.4
+   Compiling yoke v0.8.4
+   Compiling polycool v0.4.0
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling icu_normalizer_data v2.1.1
+   Compiling icu_properties_data v2.1.2
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling kurbo v0.13.1
+   Compiling icu_collections v2.1.1
+   Compiling assets v0.0.1 (<repo>\crates\assets)
+   Compiling icu_locale_core v2.1.1
+   Compiling font-types v0.12.7
+   Compiling color v0.3.3
+   Compiling euclid v0.22.14
+   Compiling icu_provider v2.1.1
+   Compiling pollster v0.4.0
+   Compiling linebender_resource_handle v0.1.1
+   Compiling peniko v0.6.1
+   Compiling guillotiere v0.7.0
+   Compiling read-fonts v0.41.0
+   Compiling rand_core v0.9.5
+   Compiling ahash v0.8.12
+   Compiling fearless_simd v0.4.1
+   Compiling unicode-general-category v1.1.0
+   Compiling icu_normalizer v2.1.1
+   Compiling icu_properties v2.1.2
+   Compiling render v0.0.1 (<repo>\crates\render)
+   Compiling emath v0.37.0
+   Compiling utf_types v1.0.0
+   Compiling ecolor v0.37.0
+   Compiling utf8_iter v1.1.0
+   Compiling vello_common v0.2.0
+   Compiling idna_adapter v1.2.1
+   Compiling ppv-lite86 v0.2.21
+   Compiling winit v0.30.13
+   Compiling quick-error v1.2.3
+   Compiling bit-vec v0.8.0
+   Compiling vello_cpu v0.2.0
+   Compiling epaint_default_fonts v0.37.0
+   Compiling nohash-hasher v0.2.0
+   Compiling percent-encoding v2.3.2
+   Compiling pxfm v0.1.30
+   Compiling harfrust v0.12.0
+   Compiling skrifa v0.44.0
+   Compiling self_cell v1.3.0
+   Compiling unicode-properties v0.1.5
+   Compiling wait-timeout v0.2.1
+   Compiling epaint v0.37.0
+   Compiling rusty-fork v0.3.1
+   Compiling moxcms v0.8.1
+   Compiling form_urlencoded v1.2.3
+   Compiling bit-set v0.8.0
+   Compiling rand_chacha v0.9.0
+   Compiling idna v1.1.0
+   Compiling rand_xorshift v0.4.0
+   Compiling rand v0.9.5
+   Compiling accesskit v0.25.0
+   Compiling itertools v0.15.0
+   Compiling cursor-icon v1.2.0
+   Compiling error-code v3.4.0
+   Compiling byteorder-lite v0.1.0
+   Compiling dpi v0.1.2
+   Compiling smol_str v0.2.2
+   Compiling unarray v0.1.4
+   Compiling proptest v1.11.0
+   Compiling egui v0.37.0
+   Compiling image v0.25.10
+   Compiling clipboard-win v5.4.3
+   Compiling url v2.5.9
+   Compiling web-time v1.1.0
+   Compiling arboard v3.7.0
+   Compiling webbrowser v1.2.7
+   Compiling type-map v0.5.1
+   Compiling egui-wgpu v0.37.0
+   Compiling egui-winit v0.37.0
+   Compiling leb128fmt v0.1.0
+   Compiling semver v1.0.28
+   Compiling client v0.0.1 (<repo>\crates\client)
+   Compiling rustc-demangle v0.1.28
+   Compiling wasmtime-internal-core v50.0.2
+   Compiling memchr v2.8.3
+   Compiling id-arena v2.3.0
+   Compiling serde_json v1.0.154
+   Compiling generic-array v0.14.7
+   Compiling cranelift-srcgen v0.137.2
+   Compiling cranelift-bitset v0.137.2
+   Compiling cranelift-assembler-x64-meta v0.137.2
+   Compiling pulley-macros v50.0.2
+   Compiling target-lexicon v0.13.6
+   Compiling wasmparser v0.261.0
+   Compiling cranelift-entity v0.137.2
+   Compiling cobs v0.3.0
+   Compiling wasmtime-internal-versioned-export-macros v50.0.2
+   Compiling gimli v0.33.0
+   Compiling cranelift-isle v0.137.2
+   Compiling pulley-interpreter v50.0.2
+   Compiling postcard v1.1.3
+   Compiling cranelift-bforest v0.137.2
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling cranelift-codegen-shared v0.137.2
+   Compiling cranelift-codegen-meta v0.137.2
+   Compiling digest v0.10.7
+   Compiling cranelift-assembler-x64 v0.137.2
+   Compiling cpp_demangle v0.5.1
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling wasm-encoder v0.261.0
+   Compiling termcolor v1.4.1
+   Compiling object v0.40.0
+   Compiling wasmtime-internal-component-util v50.0.2
+   Compiling arbitrary v1.5.0
+   Compiling cranelift-control v0.137.2
+   Compiling wasmprinter v0.261.0
+   Compiling cranelift-codegen v0.137.2
+   Compiling regalloc2 v0.15.3
+   Compiling wasmtime-environ v50.0.2
+   Compiling zstd-safe v7.4.1
+   Compiling wasm-metadata v0.261.0
+   Compiling wit-parser v0.261.0
+   Compiling wasmparser v0.262.0
+   Compiling wasm-encoder v0.263.0
+   Compiling ittapi-sys v0.4.0
+   Compiling futures-sink v0.3.34
+   Compiling wasmtime-internal-unwinder v50.0.2
+   Compiling futures-channel v0.3.34
+   Compiling wast v263.0.0
+   Compiling wit-component v0.261.0
+   Compiling wasmtime-internal-fiber v50.0.2
+   Compiling wasmtime-internal-jit-debug v50.0.2
+   Compiling dirs-sys-next v0.1.2
+   Compiling wasmtime-internal-component-macro v50.0.2
+   Compiling wasmtime-internal-cranelift v50.0.2
+   Compiling wasmtime-internal-cache v50.0.2
+   Compiling prettyplease v0.3.0
+   Compiling futures-task v0.3.34
+   Compiling fixedbitset v0.4.2
+   Compiling futures-util v0.3.34
+   Compiling wasmtime-internal-wit-bindgen v50.0.2
+   Compiling wat v1.263.0
+   Compiling petgraph v0.6.5
+   Compiling cranelift-frontend v0.137.2
+   Compiling cranelift-native v0.137.2
+   Compiling directories-next v2.0.0
+   Compiling zstd v0.13.5
+   Compiling wasmtime v50.0.2
+   Compiling backtrace v0.3.76
+   Compiling debugid v0.8.0
+   Compiling itertools v0.14.0
+   Compiling lazy_static v1.5.1
+   Compiling mintex v0.1.4
+   Compiling thousands v0.2.0
+   Compiling dhat v0.3.3
+   Compiling fxprof-processed-profile v0.8.1
+   Compiling ittapi v0.4.0
+   Compiling wasm-compose v0.261.0
+   Compiling futures v0.3.34
+   Compiling wit-parser v0.262.0
+   Compiling wasm-encoder v0.262.0
+   Compiling addr2line v0.26.1
+   Compiling wasmtime-internal-jit-icache-coherence v50.0.2
+   Compiling async-trait v0.1.92
+   Compiling encoding_rs v0.8.35
+   Compiling pollster v1.0.3
+   Compiling eframe v0.37.0
+   Compiling wasm-metadata v0.262.0
+   Compiling wit-bindgen-rust v0.63.0
+   Compiling wit-component v0.262.0
+   Compiling wit-bindgen-core v0.63.0
+   Compiling wit-bindgen-rust-macro v0.63.0
+   Compiling launcher v0.0.1 (<repo>\crates\launcher)
+   Compiling wit-bindgen v0.63.0
+   Compiling modhost v0.0.1 (<repo>\crates\modhost)
+   Compiling mod-sdk v0.0.1 (<repo>\crates\mod-sdk)
+   Compiling updater v0.0.1 (<repo>\crates\updater)
+   Compiling engine-cli v0.0.1 (<repo>\crates\engine-cli)
+    Finished `test` profile [optimized + debuginfo] target(s) in 31m 45s
+     Running unittests src\lib.rs (target\debug\deps\assets-8d6a0cd8af75ec43.exe)
+
+running 8 tests
+test fallback::tests::keys_from_references ... ok
+test image::tests::mip_chain_sizes_and_alpha_weighting ... ok
+test local_install::tests::own_installation_when_configured ... ok
+test fallback::tests::textures_are_deterministic_and_distinct ... ok
+test local_install::tests::tint_overlay_resize ... ok
+test local_install::tests::decodes_gray_rgba_and_crops_strips ... ok
+test local_install::tests::reads_a_generated_installation ... ok
+test local_install::tests::reads_prism_launcher_installation ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\assets.rs (target\debug\deps\assets-a1593799df1c73bd.exe)
+
+running 7 tests
+test lazy_set_loads_once_and_reports_new_layers ... ok
+test corrupt_files_are_rejected ... ok
+test arrays_split_at_256_layers ... ok
+test cache_round_trip_and_hit ... ok
+test fallback_array_matches_golden_file ... ok
+test every_mod_block_has_its_own_fallback_texture ... ok
+test other_converter_version_is_not_read ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests\no_third_party_assets.rs (target\debug\deps\no_third_party_assets-3d73e1f56d7ada87.exe)
+
+running 1 test
+test repository_holds_no_original_game_files ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+
+     Running unittests src\lib.rs (target\debug\deps\auth-aa9574845fec117e.exe)
+
+running 3 tests
+test tests::names_are_validated ... ok
+test tests::offline_id_is_deterministic_and_case_insensitive ... ok
+test tests::offline_players_need_explicit_policy ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\client-3a8724662c214ed1.exe)
+
+running 60 tests
+test digging::tests::a_long_frame_never_skips_the_break ... ok
+test capability_tests::server_capabilities_are_checked ... ok
+test digging::tests::crack_stages_cover_ten_steps ... ok
+test digging::tests::held_block_breaks_after_its_break_time ... ok
+test digging::tests::changing_target_starts_over ... ok
+test digging::tests::release_resets_progress_and_delay ... ok
+test digging::tests::break_time_follows_hardness ... ok
+test digging::tests::soft_block_breaks_on_the_first_frame ... ok
+test digging::tests::soft_blocks_repeat_with_a_delay_while_held ... ok
+test edit::tests::nearest_batch_goes_over_the_budget_and_removals_always_go ... ok
+test edit::tests::budget_uploads_nearest_first_and_carries_the_rest ... ok
+test far::tests::asks_nearest_first_meshes_arrivals_and_drops_what_falls_out ... ok
+test i18n::tests::arguments_go_where_the_table_puts_them ... ok
+test i18n::tests::lookups_fall_back_to_english_then_the_key ... ok
+test i18n::tests::non_string_values_are_errors ... ok
+test i18n::tests::old_settings_files_get_english ... ok
+test far::tests::stale_tiles_are_asked_again_without_a_hole ... ok
+test far::tests::cached_tiles_show_before_the_server_answers ... ok
+test loading::tests::nearer_first_and_ahead_before_behind ... ok
+test loading::tests::slower_frames_get_proportionally_more_budget ... ok
+test far::tests::a_zoom_keeps_coarse_tiles_until_the_fine_ones_arrive ... ok
+test far_cache::tests::round_trip_and_mismatches_are_misses ... ok
+test packs::tests::folders_zips_and_community_manifests ... ok
+test far_cache::tests::prune_keeps_the_most_recently_used ... ok
+test packs::tests::shader_pack_options_and_errors ... ok
+test scenario::tests::a_later_mod_replaces_a_scenario ... ok
+test lan::tests::hears_announcements_and_ignores_garbage ... ok
+test scenario::tests::overrides_are_checked_and_trim_screenshots ... ok
+test scenario::tests::parses_with_defaults_and_settings ... ok
+test scenario::tests::rejects_bad_values_naming_them ... ok
+test scenario::tests::report_has_numbers_chart_and_shots ... ok
+test scenario::tests::stats_of_a_known_run ... ok
+test scenario::tests::utc_stamps ... ok
+test settings::tests::default_threads_leave_two_cores_and_split_the_rest ... ok
+test settings::tests::presets_set_quality_and_custom_is_detected ... ok
+test scenario::tests::chart_matches_the_golden_file ... ok
+test settings::tests::slider_overrides_the_profile_distance_within_bounds ... ok
+test settings::tests::round_trip_and_damaged_file ... ok
+test scenario::tests::a_scenario_switches_the_voxel_far_view ... ok
+test scenario::tests::built_in_scenarios_load ... ok
+test i18n::tests::core_ships_english_and_ukrainian_with_the_same_keys ... ok
+test packs::tests::hook_version_2_packs_load_their_graph ... ok
+test tints::default_tests::renderer_and_generator_defaults_agree ... ok
+test tints::tests::a_two_biome_border_fades_over_five_blocks ... ok
+test tints::tests::missing_neighbours_are_left_out_of_the_average ... ok
+test tints::tests::one_biome_is_its_own_color_and_unknown_indices_take_defaults ... ok
+test voxel::tests::a_changed_section_is_asked_again_and_the_old_mesh_stays ... ok
+test voxel::tests::a_square_is_shown_whole_once_every_section_arrived ... ok
+test voxel::tests::a_square_that_changes_its_level_is_redrawn_without_a_hole ... ok
+test voxel::tests::a_square_that_leaves_the_rings_loses_its_mesh_and_its_sections ... ok
+test far::tests::workers_mesh_tiles_and_a_clear_drops_old_work ... ok
+test textures::tests::grass_has_top_side_and_bottom ... ok
+test textures::tests::block_icons_are_isometric_cubes_or_flat_sprites ... ok
+test textures::tests::without_an_installation_everything_falls_back ... ok
+test textures::tests::lod_colors_average_in_linear_light ... ok
+test textures::tests::biome_tinted_faces_are_stored_gray_with_their_kind ... ok
+test voxel::tests::workers_mesh_squares_and_a_clear_drops_old_work ... ok
+test worlds::tests::a_world_belongs_to_the_build_that_first_opened_it ... ok
+test worlds::tests::create_list_delete ... ok
+test lan::tests::addresses ... ok
+
+test result: ok. 60 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.14s
+
+     Running unittests src\bin\bots.rs (target\debug\deps\bots-45a467cfcba87964.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\client-5e15889f711b1df2.exe)
+
+running 21 tests
+test app::tests::the_zoom_narrows_the_view_eases_and_refines_the_lod ... ok
+test bench::tests::causes_count_dominant_phases ... ok
+test app::tests::the_gpu_line_lists_the_stages_and_the_occlusion ... ok
+test app::tests::vsync_prefers_mailbox_and_caps_at_the_refresh_rate ... ok
+test bench::tests::outside_never_negative ... ok
+test bench::tests::phases_split_update_and_leave_the_rest_outside ... ok
+test bench::tests::routes_use_their_profiles ... ok
+test bench::tests::screenshots_come_due_and_skip_their_frame ... ok
+test bench::tests::spikes_are_recorded_with_the_cost ... ok
+test menu::tests::menu_preview ... ignored, needs a GPU adapter; writes PNGs
+test bench::tests::summary_numbers ... ok
+test bench::tests::walking_jumps_when_blocked_or_swimming ... ok
+test menu::tests::test_mode_fills_the_scenario_and_checks_the_overrides ... ok
+test menu::tests::search_finds_options_by_name_and_note_in_the_menu_language ... ok
+test bench::tests::a_run_without_its_world_is_aborted_and_says_why ... ok
+test tests::offline_is_opt_in ... ok
+test bench::tests::frames_carry_the_world_counts_and_esc_keeps_the_run ... ok
+test menu::tests::panels_drawn_into_one_ui_hide_the_second ... ok
+test menu::tests::pause_screen_shows_over_the_hud ... ok
+test menu::tests::settings_over_the_game_show_their_tabs_and_preview_changes ... ok
+test app::tests::a_screenshot_is_read_back_and_written_as_png ... ok
+
+test result: ok. 20 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.54s
+
+     Running tests\bots.rs (target\debug\deps\bots-87b765cc8688f4bc.exe)
+
+running 1 test
+test fifty_bots_play_without_errors ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.32s
+
+     Running tests\dimensions.rs (target\debug\deps\dimensions-107aa2dd843e8922.exe)
+
+running 2 tests
+test several_dimensions_need_the_capability ... ok
+test a_player_travels_between_two_dimensions_and_rejoins_where_it_left ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.49s
+
+     Running tests\edit.rs (target\debug\deps\edit-9fe6fa02aa66f92f.exe)
+
+running 4 tests
+test batch_sync_repacks_the_edited_batch ... ok
+test pick_dig_and_place_from_the_player_view ... ok
+test dig_and_place_keep_meshes_and_light_exact ... ok
+test ticks_after_edits_do_not_bring_stale_meshes_back ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests\edits.rs (target\debug\deps\edits-f71495ff5d58383e.exe)
+
+running 4 tests
+test a_refused_edit_rolls_back ... ok
+test edits_survive_a_server_restart ... ok
+test edits_reach_other_clients_and_light_matches ... ok
+test edits_arrive_within_a_tick_plus_rtt ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.86s
+
+     Running tests\embedded.rs (target\debug\deps\embedded-d5069899229ba537.exe)
+
+running 1 test
+test client_and_embedded_server_capabilities_match ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\far_lod.rs (target\debug\deps\far_lod-22ca38dea2d47893.exe)
+
+running 3 tests
+test far_tiles_stream_mesh_and_leave ... ok
+test an_edit_refreshes_the_tile_over_it ... ok
+test a_return_visit_reads_the_cache ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.04s
+
+     Running tests\loading.rs (target\debug\deps\loading-27099f4fdb958044.exe)
+
+running 3 tests
+test moving_away_cancels_and_unloads ... ok
+test a_tiny_apply_budget_still_makes_progress ... ok
+test area_loads_and_light_matches_a_full_computation ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests\own_textures.rs (target\debug\deps\own_textures-0db353607917fd0c.exe)
+
+running 3 tests
+test real_installation_when_configured ... ok
+test faces_come_from_the_installation_with_tints ... ok
+test packs_stack_top_first_fall_through_and_keep_hd_detail ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\remote.rs (target\debug\deps\remote-070a3ec222d6eac8.exe)
+
+running 3 tests
+test nearest_columns_are_controllable_under_loss ... ok
+test abilities_predict_without_corrections ... ok
+test walking_on_the_server_matches_the_server_simulation ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.25s
+
+     Running tests\replication.rs (target\debug\deps\replication-0e6a9c59f407fd33.exe)
+
+running 4 tests
+test two_players_see_each_other ... ok
+test forced_divergence_corrects_smoothly ... ok
+test scripted_walk_under_loss_needs_no_correction ... ok
+test traffic_with_twenty_moving_players_nearby ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.54s
+
+     Running tests\session.rs (target\debug\deps\session-8c43bfc7b979dcfb.exe)
+
+running 6 tests
+test holding_the_dig_button_breaks_the_block_after_its_break_time ... ok
+test update_reports_where_its_time_went ... ok
+test stage_1_saves_open_on_the_embedded_server ... ok
+test unloaded_columns_are_reported_for_the_renderer ... ok
+test flight_and_fly_speed_are_saved ... ok
+test create_play_quit_load_returns_the_same_world ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.43s
+
+     Running tests\voxel_lod.rs (target\debug\deps\voxel_lod-ad75430033aef367.exe)
+
+running 1 test
+test squares_from_sections_show_in_a_single_player_world ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.64s
+
+     Running unittests src\main.rs (target\debug\deps\engine_cli-47c332dd6882aae0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\engine_core-b2cb3d4219a57474.exe)
+
+running 14 tests
+test jobs::tests::cancel_token_clones_share_state ... ok
+test jobs::tests::cancelled_before_start_never_runs_and_never_applies ... ok
+test jobs::tests::downcast_returns_none_on_wrong_type ... ok
+test jobs::tests::all_priorities_run_highest_first_under_load ... ok
+test jobs::tests::priority_order_is_highest_first ... ok
+test jobs::tests::zero_threads_is_rejected ... ok
+test profile::tests::zones_compile_in_any_configuration ... ok
+test tests::tick_length_at_20_tps_is_50_ms ... ok
+test tests::phases_are_ordered ... ok
+test jobs::tests::drop_with_pending_jobs_terminates ... ok
+test tests::tick_next_increments ... ok
+test jobs::tests::interactive_starts_before_ten_thousand_background_jobs ... ok
+test jobs::tests::cancelled_after_start_discards_result ... ok
+test jobs::tests::no_results_lost_under_load ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running unittests src\lib.rs (target\debug\deps\launcher-bd94a2e3a6a0e8ea.exe)
+
+running 9 tests
+test logbook::tests::utc_matches_known_dates ... ok
+test reports::tests::names_are_sanitized_and_tails_cut ... ok
+test reports::tests::scrubber_replaces_paths_everywhere_and_names_as_words ... ok
+test testrun::tests::a_clean_run_and_a_compile_error ... ok
+test testrun::tests::parses_counts_failures_and_rerun_hints ... ok
+test reports::tests::scenarios_are_listed_from_every_mod ... ok
+test logbook::tests::prune_keeps_the_newest ... ok
+test reports::tests::a_bench_run_becomes_a_report_with_its_images ... ok
+test logbook::tests::lines_append_one_per_entry ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\main.rs (target\debug\deps\launcher-138ea3a49d41695f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\git.rs (target\debug\deps\git-726becde69ebba8d.exe)
+
+running 5 tests
+test check_fails_clearly_without_a_repository ... ok
+test settings_round_trip ... ok
+test install_makes_a_self_contained_version_and_keeps_two ... ok
+test update_refuses_local_edits_and_local_commits ... ok
+test check_sees_new_commits_and_update_fast_forwards ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.14s
+
+     Running tests\reports.rs (target\debug\deps\reports-d2c24f28246a739d.exe)
+
+running 4 tests
+test nothing_personal_is_pushed ... ok
+test a_report_starts_the_branch_and_leaves_the_game_clone_alone ... ok
+test a_rejected_push_is_kept_and_goes_with_the_next ... ok
+test two_machines_push_side_by_side ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.87s
+
+     Running unittests src\lib.rs (target\debug\deps\light-a5f505ef50f8a6d5.exe)
+
+running 4 tests
+test nibbles::tests::set_expands_single_and_keeps_neighbors ... ok
+test nibbles::tests::packed_round_trip_and_compact ... ok
+test nibbles::tests::uniform_levels_are_single ... ok
+test window::tests::cell_export_equals_full_repack ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests\light.rs (target\debug\deps\light-b6892f86f8233b42.exe)
+
+running 8 tests
+test torch_levels_and_walls ... ok
+test section_export_is_compact ... ok
+test relight_add_rejects_darkening_changes ... ok
+test torch_removal_restores_other_sources ... ok
+test torch_on_section_boundary_matches_full_recompute ... ok
+test broken_block_under_the_sky ... ok
+test section_constructor_matches_props_constructor ... ok
+test incremental_equals_full_and_naive ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.11s
+
+     Running tests\world_light.rs (target\debug\deps\world_light-d17d4a01fb85175e.exe)
+
+running 9 tests
+test removing_a_column_by_key_matches_the_reference_scan ... ok
+test storage_blob_round_trips_and_unlit_neighbors_are_errors ... ok
+test breaking_a_cave_roof_relights_far_below ... ok
+test shortcuts_match_full_relight ... ok
+test roof_over_a_shallow_run_darkens_below_the_snapshot ... ok
+test queued_edits_equal_fresh_lighting ... ok
+test sky_edits_at_section_borders_equal_fresh_lighting ... ok
+test window_edits_equal_fresh_lighting_and_the_snapshot_path ... ok
+test buried_shortcut_matches_full_relight_at_full_height ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.86s
+
+     Running unittests src\lib.rs (target\debug\deps\lod-e249da79ed7a539a.exe)
+
+running 37 tests
+test enclosed::tests::air_under_an_overhang_is_reached_from_the_side ... ok
+test enclosed::tests::a_pocket_over_a_tunnel_is_reached_by_going_up_again ... ok
+test enclosed::tests::air_under_a_roof_is_enclosed_and_the_rest_stays ... ok
+test pyramid::tests::parent_of_matches_child_order ... ok
+test sections::tests::a_floor_is_one_quad_per_side_at_the_sections_size ... ok
+test sections::tests::a_square_lists_its_sections_bottom_first_and_names_them ... ok
+test sections::tests::every_quad_keeps_its_own_states_color ... ok
+test sections::tests::a_square_is_one_mesh_and_its_sections_take_shared_faces_away ... ok
+test sections::tests::keys_scale_with_their_level_and_name_their_square ... ok
+test sections::tests::squares_take_the_level_of_their_center_nearest_first ... ok
+test pyramid::tests::an_edit_that_changes_nothing_reports_nothing ... ok
+test sections::tests::neighbors_take_the_faces_between_them_away ... ok
+test tiles::tests::a_tile_meshes_tops_walls_and_skirts ... ok
+test tiles::tests::a_zoom_refines_the_tiles_ahead_only ... ok
+test tiles::tests::levels_double ... ok
+test pyramid::tests::completeness_counts_columns ... ok
+test traversal::tests::a_missing_root_is_only_asked_for_and_no_radius_selects_nothing ... ok
+test traversal::tests::the_view_direction_changes_what_is_drawn_but_not_what_is_asked_for ... ok
+test tiles::tests::rings_cover_the_area_without_holes ... ok
+test voxel::tests::a_canopy_stays_leaves ... ok
+test voxel::tests::a_floating_block_goes ... ok
+test voxel::tests::a_one_block_wall_survives_every_level ... ok
+test voxel::tests::a_trunk_survives_level_1_only ... ok
+test voxel::tests::a_water_surface_stays_water ... ok
+test voxel::tests::class_table_matches_the_function ... ok
+test voxel::tests::an_overhang_keeps_the_air_under_it ... ok
+test voxel::tests::child_order_matches_the_world_layout ... ok
+test traversal::tests::a_missing_child_leaves_its_parent_drawn_and_is_asked_for ... ok
+test voxel::tests::grass_stays_on_top_of_dirt ... ok
+test traversal::tests::the_whole_radius_is_covered_once_and_finer_near_the_eye ... ok
+test voxel::tests::remip_at_matches_a_full_mip_after_edits ... ok
+test voxel::tests::uniform_and_empty ... ok
+test voxel::tests::optimized_mip_matches_the_reference_on_shapes ... ok
+test pyramid::tests::built_column_by_column_matches_the_reference ... ok
+test pyramid::tests::edits_keep_it_equal_to_the_reference ... ok
+test enclosed::tests::the_flood_matches_the_obvious_one_on_random_columns ... ok
+test voxel::tests::optimized_mip_matches_the_reference_on_random_worlds ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running unittests src\lib.rs (target\debug\deps\mesh-0f4e1d6b6f60fb2b.exe)
+
+running 23 tests
+test batch::tests::models_get_slot_offset_and_pack_after_quads ... ok
+test batch::tests::offset_flips_bit5_only ... ok
+test batch::tests::pack_concatenates_slots_in_order ... ok
+test batch::tests::set_chunk_replaces_and_keeps_other_slots ... ok
+test mesher::tests::model_instance_roundtrip ... ok
+test mesher::tests::only_quads_and_models_are_implemented ... ok
+test section::tests::a_lone_cube_has_six_faces ... ok
+test section::tests::air_makes_no_faces ... ok
+test tests::boundary_edit_marks_face_neighbors ... ok
+test section::tests::faces_between_opaque_neighbors_are_dropped ... ok
+test tests::corner_edit_marks_four_chunks ... ok
+test batch::tests::boundary_faces_decode_to_block_63 ... ok
+test tests::interior_edit_affects_only_own_chunk ... ok
+test tests::empty_and_solid_chunks_skip_mesher ... ok
+test section::tests::each_neighbor_fills_its_own_slice_of_the_shell ... ok
+test tests::builder_dispatches_to_its_mesher ... ok
+test tests::single_block_mesh_matches_reference ... ok
+test tests::solid_core_with_air_padding_still_meshes_boundary ... ok
+test tests::set_block_updates_buffer_and_masks_incrementally ... ok
+test tests::uniform_and_paletted_gather_agree ... ok
+test visibility::tests::empty_solid_and_tunnel ... ok
+test tests::gather_matches_source_field ... ok
+test batch::tests::shifted_faces_equal_chunk_faces_plus_offset ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests\mesh_proptest.rs (target\debug\deps\mesh_proptest-b9ece2f9c65da2af.exe)
+
+running 5 tests
+test batch_positions_equal_chunk_plus_offset ... ok
+test translucent_split_matches_reference_by_layer ... ok
+test fast_mesh_covers_reference_faces ... ok
+test incremental_edits_match_rebuild ... ok
+test batch_faces_equal_shifted_chunk_faces ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.94s
+
+     Running unittests src\lib.rs (target\debug\deps\mod_sdk-8033cc93a9d85737.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\modhost-ed0bf334d592a0f0.exe)
+
+running 7 tests
+test state::tests::coordinate_bounds_do_not_overflow ... ok
+test state::tests::reads_see_staged_changes_but_region_does_not ... ok
+test state::tests::registry_and_region_checks_are_explicit ... ok
+test state::tests::unknown_state_invalidates_whole_transaction ... ok
+test state::tests::components_and_messages_commit_or_discard_together ... ok
+test state::tests::write_limit_discards_batch ... ok
+test tests::watchdog_parks_while_idle_and_ticks_while_in_flight ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\component.rs (target\debug\deps\component-72aeeacc4159fa77.exe)
+
+running 7 tests
+   Compiling serde_core v1.0.229
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling foldhash v0.2.0
+   Compiling equivalent v1.0.3
+   Compiling semver v1.0.28
+   Compiling anyhow v1.0.104
+   Compiling zmij v1.0.23
+   Compiling hashbrown v0.17.1
+   Compiling bitflags v2.13.2
+   Compiling serde_json v1.0.154
+   Compiling serde v1.0.229
+   Compiling memchr v2.8.3
+   Compiling prettyplease v0.3.0
+   Compiling itoa v1.0.19
+   Compiling leb128fmt v0.1.0
+   Compiling log v0.4.35
+   Compiling id-arena v2.3.0
+   Compiling wit-bindgen-rust v0.63.0
+   Compiling heck v0.5.0
+   Compiling wit-bindgen-rust-macro v0.63.0
+   Compiling wit-bindgen v0.63.0
+   Compiling cfg-if v1.0.5
+   Compiling dlmalloc v0.2.14
+   Compiling syn v3.0.10
+   Compiling indexmap v2.14.2
+   Compiling wasmparser v0.262.0
+   Compiling serde_derive v1.0.229
+   Compiling wit-parser v0.262.0
+   Compiling wasm-encoder v0.262.0
+   Compiling wasm-metadata v0.262.0
+   Compiling wit-component v0.262.0
+   Compiling wit-bindgen-core v0.63.0
+   Compiling mod-sdk v0.0.1 (<repo>\crates\mod-sdk)
+   Compiling hello-mod v0.0.1 (<repo>\mods\examples\hello)
+    Finished `release` profile [optimized + debuginfo] target(s) in 41.74s
+test expired_call_cannot_apply_changes ... ok
+test successful_batch_matches_reference_section ... ok
+test rejected_write_discards_previous_batches_and_worker_remains_usable ... ok
+test guest_trap_discards_block_batch ... ok
+test strings_in_event_batch_reach_guest_and_host_state ... ok
+test event_allocations_handle_empty_unicode_and_repeated_batches ... ok
+test infinite_loop_is_interrupted_and_tick_continues ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 41.96s
+
+     Running tests\interruption_latency.rs (target\debug\deps\interruption_latency-ab3b89c2838def6e.exe)
+
+running 1 test
+test interruption_latency ... ignored, latency measurement: run on demand, quiet and under load (T0-13)
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\net-41481bc52296b2ed.exe)
+
+running 8 tests
+test lossy::tests::splitmix_is_deterministic_and_varied ... ok
+test spike::wire::tests::column_header_roundtrip ... ok
+test spike::wire::tests::delta_header_roundtrip ... ok
+test spike::wire::tests::decoders_reject_garbage_without_panicking ... ok
+test spike::wire::tests::distance_order_starts_with_3x3 ... ok
+test spike::wire::tests::intent_roundtrip ... ok
+test spike::wire::tests::payload_is_deterministic_and_varied ... ok
+test lossy::tests::relay_forwards_and_drops ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.69s
+
+     Running tests\quic_spike.rs (target\debug\deps\quic_spike-f7b6c5e724881a5a.exe)
+
+running 3 tests
+test server_rejects_wrong_version ... ok
+test lossless_full_transfer ... ok
+test nearest_columns_under_loss_and_deltas_not_blocked ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.81s
+
+     Running unittests src\lib.rs (target\debug\deps\netcode-2807381b8c149251.exe)
+
+running 5 tests
+test input::tests::buttons_round_trip_through_the_wire ... ok
+test input::tests::corrections_round_trip_and_hashes_see_every_bit ... ok
+test replication::tests::too_many_entities_send_the_nearest_first ... ok
+test replication::tests::steady_state_is_small_and_stops_when_nothing_moves ... ok
+test replication::tests::deltas_rebuild_the_server_view ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\protocol-d7a48802547379b5.exe)
+
+running 9 tests
+test frame::tests::frames_split_back_in_order_and_wait_for_more_bytes ... ok
+test frame::tests::oversized_length_is_rejected_before_the_body ... ok
+test wire::tests::angles_wrap_and_round ... ok
+test tests::version_mismatch_message_tells_what_to_do ... ok
+test lan::tests::round_trip_and_garbage ... ok
+test wire::tests::rel_pos_rejects_out_of_range_and_nan ... ok
+test wire::tests::rel_pos_round_trip_within_half_unit ... ok
+test chunks::lod_tests::a_lod_tile_round_trips_and_garbage_is_refused ... ok
+test chunks::lod_tests::a_voxel_lod_section_round_trips_and_garbage_is_refused ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\fuzz.rs (target\debug\deps\fuzz-47809e9e277b0563.exe)
+
+running 2 tests
+test random_bytes_never_panic ... ok
+test corrupted_messages_never_panic ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+     Running tests\messages.rs (target\debug\deps\messages-8319c0a985e9a455.exe)
+
+running 9 tests
+test inventory_events_are_bounded ... ok
+test handshake_header_detects_versions_and_strangers ... ok
+test invalid_values_are_refused_on_both_sides ... ok
+test lod_changed_round_trips_and_is_bounded ... ok
+test column_payload_with_wrong_position_is_rejected ... ok
+test lod_section_request_and_change_round_trip_and_are_bounded ... ok
+test column_payload_round_trips_blocks ... ok
+test every_message_round_trips ... ok
+test handshake_bytes_match_golden_files ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests\sizes.rs (target\debug\deps\sizes-9e4306670ac9edf8.exe)
+
+running 2 tests
+test datagrams_fit_and_sizes_are_reported ... ok
+test generated_columns_compress_as_expected ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running unittests src\lib.rs (target\debug\deps\render-f3077c65cd4089f6.exe)
+
+running 57 tests
+test entities::tests::nose_points_where_the_player_looks ... ok
+test arena::tests::rejects_empty_and_oversized_and_resets ... ok
+test far::tests::a_selection_limits_the_tiles_and_leaves_the_squares ... ok
+test far::tests::depth_hand_over_matches_the_projections ... ok
+test far::tests::the_shader_uses_the_mask_sizes ... ok
+test far::tests::the_squares_mask_is_toroidal_around_the_player ... ok
+test graph::exec::tests::cascades_cover_their_slices_and_move_in_whole_texels ... ok
+test graph::exec::tests::jitter_is_sub_pixel_centered_and_repeats_every_8_frames ... ok
+test graph::tests::a_deferred_graph_validates_and_ping_pongs ... ok
+test graph::tests::built_in_color_feeds_a_post_only_pack ... ok
+test graph::tests::history_reads_the_previous_frame ... ok
+test graph::tests::errors_name_the_pass ... ok
+test graph::tests::memory_is_checked ... ok
+test graph::tests::passes_with_a_setting_are_skipped_only_when_skipping_is_harmless ... ok
+test far::tests::the_far_shader_validates ... ok
+test entities::tests::shader_validates ... ok
+test graph::tests::the_built_in_default_graph_routes_through_colortex0 ... ok
+test graph::timing::tests::a_counter_reset_counts_as_zero ... ok
+test graph::tests::versions_alias_when_lifetimes_do_not_overlap ... ok
+test graph::timing::tests::pairs_are_summed_per_stage_in_frame_order ... ok
+test outline::tests::crack_progress_grows_with_the_stage ... ok
+test graph::tests::shadows_validate_and_are_read_by_later_passes ... ok
+test graph::tests::translucent_passes_blend_onto_the_current_version ... ok
+test outline::tests::the_box_encloses_the_block ... ok
+test selection::tests::a_discrete_gpu_beats_an_integrated_one_on_an_earlier_backend ... ok
+test selection::tests::empty_and_os_orders ... ok
+test selection::tests::user_preferences_reorder_but_keep_fallbacks ... ok
+test selection::tests::vulkan_missing_falls_back_to_dx12_discrete_first ... ok
+test selection::tests::with_vulkan_present_vulkan_comes_first_and_software_last ... ok
+test terrain::arena::tests::alloc_free_coalesce ... ok
+test terrain::camera::tests::point_ahead_maps_into_clip_volume ... ok
+test outline::tests::shader_validates ... ok
+test terrain::culling::tests::frustum_keeps_front_and_drops_behind ... ok
+test terrain::culling::tests::three_face_directions_from_outside ... ok
+test terrain::arena::tests::random_ops_never_overlap ... ok
+test terrain::culling::tests::terrain_far_below_a_high_camera_is_reached ... ok
+test terrain::culling::tests::sealed_chunks_stop_the_traversal ... ok
+test terrain::light_atlas::tests::the_shader_wraps_sections_with_the_same_indirection_size ... ok
+test terrain::light_atlas::tests::uniform_sections_need_no_brick ... ok
+test ssao::tests::every_quality_validates_and_takes_more_samples_than_the_one_below ... ok
+test terrain::profiles::tests::distances_and_floor ... ok
+test terrain::renderer::tests::default_path_follows_open_question_13 ... ok
+test terrain::hooks::tests::broken_packs_are_rejected_with_a_message ... ok
+test terrain::post::tests::post_code_validates_and_errors_are_reported ... ok
+test terrain::renderer::tests::translucent_batches_draw_back_to_front ... ok
+test tests::compute_and_indirect_do_not_replace_vertex_storage ... ok
+test tests::each_unrelated_flag_leaves_selection_unchanged ... ok
+test tests::empty_capabilities_use_instances ... ok
+test tests::full_capabilities_still_select_b_not_a ... ok
+test tests::paths_serialize_as_specification_labels ... ok
+test tests::vertex_storage_alone_is_sufficient ... ok
+test terrain::hooks::tests::built_in_hooks_validate_on_every_path ... ok
+test terrain::hooks::tests::a_pack_replaces_some_hooks_and_keeps_the_rest ... ok
+test terrain::hooks::tests::a_crlf_source_composes_the_same_shader ... ok
+test terrain::renderer::tests::shaders_validate ... ok
+test arena::tests::matches_the_reference_allocator_and_never_overlaps ... ok
+test terrain::hooks::tests::version_2_geometry_and_fullscreen_compose_and_validate ... ok
+
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src\bin\gpu-probe.rs (target\debug\deps\gpu_probe-6cda921a0ca5133c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\gpu-select.rs (target\debug\deps\gpu_select-8fac1f8a7f209ed8.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\quad-bench.rs (target\debug\deps\quad_bench-08b8d5c760ea6df4.exe)
+
+running 8 tests
+test tests::gpu_paths_render_identical_nonblank_images ... ignored, requires an adapter with vertex storage; run manually on hardware
+test tests::fallback_shader_has_no_storage_binding ... ok
+test tests::timing_summary_uses_nearest_rank_percentiles ... ok
+test tests::draw_ranges_cover_every_quad_once ... ok
+test tests::cli_rejects_zero_and_excessive_counts ... ok
+test tests::cli_parses_no_timestamps_flag ... ok
+test tests::both_shaders_validate_without_a_gpu ... ok
+test tests::data_is_eight_bytes_and_uses_the_specification_layout ... ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\gpu_select.rs (target\debug\deps\gpu_select-4d05799d7c459dc6.exe)
+
+running 2 tests
+test default_selection_finds_a_hardware_adapter ... ignored, needs a GPU
+test gl_device_exits_cleanly ... ignored, needs a GPU; reproduces the T0-14 GL exit crash check
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\hot_swap.rs (target\debug\deps\hot_swap-45d29ed2e4b6195e.exe)
+
+running 1 test
+test textures_and_shader_packs_swap_live_and_back_exactly ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.27s
+
+     Running tests\light_index.rs (target\debug\deps\light_index-a1abf2c3a5d0bf2e.exe)
+
+running 1 test
+test a_row_of_removed_sections_is_one_write_per_slice ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.90s
+
+     Running tests\reference_scene.rs (target\debug\deps\reference_scene-76ec466cbc0cc0b2.exe)
+
+running 20 tests
+test a_one_line_shading_change_fails_the_comparison ... ok
+test a_translucent_pass_draws_the_water ... ok
+test built_in_default_graph_matches_the_forward_golden_images ... ok
+test biome_tints_color_only_marked_layers ... ok
+test errors_name_the_pass_and_nothing_is_built ... ok
+test low_profile_turns_texture_filtering_off ... ok
+test a_whole_frame_is_timed_on_the_gpu ... ok
+test pack_settings_turn_off_shadows_and_anti_aliasing ... ok
+test reference_scene_matches_golden_images_on_every_path ... ok
+test screen_space_occlusion_has_golden_images_per_quality ... FAILED
+test shader_pack_has_its_own_golden_images ... ok
+test shadows_and_taa_pack_has_its_own_golden_images ... ok
+test shadows_darken_the_scene ... ok
+test smooth_light_has_its_own_golden_images ... ok
+test solid_water_changes_only_the_water ... ok
+test stages_are_timed_on_the_gpu ... ok
+test the_scene_far_from_the_origin_draws_as_at_the_origin ... ok
+test the_taa_jitter_moves_the_geometry_between_frames ... ok
+test the_vertex_hook_displaces_geometry ... ok
+test version_2_pack_has_its_own_golden_images ... ok
+
+failures:
+
+---- screen_space_occlusion_has_golden_images_per_quality stdout ----
+
+thread 'screen_space_occlusion_has_golden_images_per_quality' (8276) panicked at crates\render\tests\reference_scene.rs:1907:9:
+overview: strength 0 changes the image
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    screen_space_occlusion_has_golden_images_per_quality
+
+test result: FAILED. 19 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 67.86s
+
+error: test failed, to rerun pass `-p render --test reference_scene`
+     Running tests\ssao.rs (target\debug\deps\ssao-f112b5a2190cb685.exe)
+
+running 2 tests
+test the_passes_report_their_gpu_time ... ok
+test the_foot_of_a_wall_darkens_and_open_surfaces_do_not ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.66s
+
+     Running unittests src\lib.rs (target\debug\deps\server-70bc56069f1b900d.exe)
+
+running 33 tests
+test capabilities::tests::compiled_set_follows_the_features ... ok
+test entities::tests::climbs_one_block_but_not_two ... ok
+test entities::tests::walker_follows_its_path ... ok
+test entities::tests::straight_and_around_a_wall ... ok
+test entities::tests::lod_table ... ok
+test game::tests::columns_come_nearest_first ... ok
+test grids::tests::occupied_area_covers_the_bounds_plus_the_margin ... ok
+test game::tests::ahead_rings_centre_on_each_player_once ... ok
+test lod::tests::lod_workers_grow_with_the_generation_workers ... ok
+test capabilities::tests::classic_starts_nothing ... ok
+test entities::tests::limits_parse_and_default ... ok
+test metrics::tests::ring_and_percentiles ... ok
+test partition::tests::chains_join_and_ids_are_reused_by_majority ... ok
+test partition::tests::hysteresis_keeps_a_shared_region_until_the_gap_is_wide ... ok
+test partition::tests::order_of_members_does_not_change_the_groups ... ok
+test partition::tests::touching_areas_share_a_region_and_far_ones_do_not ... ok
+test seed_tests::big_seeds_survive_toml ... ok
+test grids::tests::store_round_trip_remaps_state_ids ... ok
+test players::tests::save_and_load ... ok
+test voxel_lod::tests::ahead_footprints_cover_the_radius_nearest_first_once ... ok
+test lod::tests::forests_show_their_canopy_at_every_level ... ok
+test lod::tests::a_column_surface_matches_a_scan_of_every_block ... ok
+test voxel_lod::tests::a_complete_section_column_answers_its_empty_sections ... ok
+test lod::tests::tiles_encode_and_the_service_answers_from_its_cache ... ok
+test voxel_lod::tests::footprint_columns_are_the_footprint_nearest_first ... ok
+test voxel_lod::tests::damaged_or_foreign_group_files_are_refused ... ok
+test voxel_lod::tests::the_rings_are_generated_as_far_as_the_client_reaches ... ok
+test voxel_lod::tests::emitters_keep_the_strongest_light_under_each_voxel ... ok
+test voxel_lod::tests::enclosed_air_is_served_filled_and_follows_edits ... ok
+test voxel_lod::tests::sections_are_served_once_complete_and_edits_are_reported ... ok
+test lod::tests::edited_columns_show_in_their_tiles ... ok
+test voxel_lod::tests::served_sections_survive_a_restart_and_removals_reach_the_disk ... ok
+test voxel_lod::tests::the_memory_limit_drops_saved_groups_and_reads_them_back ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running unittests src\main.rs (target\debug\deps\server-e9676592e717ae66.exe)
+
+running 4 tests
+test tests::view_distance_keeps_render_distance_at_least_8 ... ok
+test tests::offline_binds_localhost_by_default ... ok
+test tests::online_by_default ... ok
+test tests::offline_allows_lan_but_not_public_addresses ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\backpressure.rs (target\debug\deps\backpressure-3f08a43988b7de7f.exe)
+
+running 2 tests
+test ten_thousand_entities_keep_to_the_region_limit ... ok
+test fifty_fast_flyers_are_held_at_the_edge_never_inside_unloaded_terrain ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.94s
+
+     Running tests\capabilities.rs (target\debug\deps\capabilities-a397bb130d744c46.exe)
+
+running 4 tests
+test an_unimplemented_capability_is_a_clear_error ... ok
+test moving_grids_starts_or_is_a_clear_error_when_compiled_out ... ok
+test a_required_capability_starts_its_subsystem ... ok
+test a_build_without_capabilities_starts_no_subsystem ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.62s
+
+     Running tests\determinism.rs (target\debug\deps\determinism-96a38a5a96b56060.exe)
+
+running 1 test
+test scripted_route_matches_the_golden_hash ... FAILED
+
+failures:
+
+---- scripted_route_matches_the_golden_hash stdout ----
+route hash 0x03e3da37, final DVec3(127.7, 68.0, -20.254061220786447)
+
+thread 'scripted_route_matches_the_golden_hash' (17200) panicked at crates\server\tests\determinism.rs:105:5:
+assertion `left == right` failed: the simulation changed (debug and release must agree)
+  left: 65264183
+ right: 386747741
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    scripted_route_matches_the_golden_hash
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+
+error: test failed, to rerun pass `-p server --test determinism`
+     Running tests\entities.rs (target\debug\deps\entities-18f65da510519c2a.exe)
+
+running 1 test
+test five_hundred_entities_path_and_never_freeze_across_lod_bands ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.64s
+
+     Running tests\grids.rs (target\debug\deps\grids-ae86cb65f0a8ffd9.exe)
+
+running 3 tests
+test a_grid_between_two_players_merges_their_regions ... ok
+test grids_follow_players_go_dormant_and_survive_a_restart ... ok
+test a_grid_near_a_player_waits_for_terrain_then_rests_on_it ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+
+     Running tests\inventory.rs (target\debug\deps\inventory-343224dc3eebd0c6.exe)
+
+running 1 test
+test survival_digs_drops_and_uses_items_and_creative_is_free ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+     Running tests\join.rs (target\debug\deps\join-69e7dad3f0d008dd.exe)
+
+running 6 tests
+test voxel_lod_sections_are_announced_and_served ... ok
+test a_world_keeps_its_generator ... ok
+test garbage_and_wrong_versions_do_not_hurt_the_server ... ok
+test nearest_columns_arrive_within_a_second_under_loss ... FAILED
+test streaming_follows_the_player_and_forgets_behind ... ok
+test voxel_lod_rings_are_generated_ahead ... ok
+
+failures:
+
+---- nearest_columns_arrive_within_a_second_under_loss stdout ----
+nearest 3x3 columns at 2% loss, RTT 100 ms: 1.2015841s
+
+thread 'nearest_columns_arrive_within_a_second_under_loss' (20036) panicked at crates\server\tests\join.rs:172:5:
+nearest 3x3 took 1.2015841s, budget is 1 s
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    nearest_columns_arrive_within_a_second_under_loss
+
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.75s
+
+error: test failed, to rerun pass `-p server --test join`
+     Running tests\regions.rs (target\debug\deps\regions-264b1024ba9f9f52.exe)
+
+running 2 tests
+test thousand_players_merge_and_split_without_loss_and_reproducibly ... ok
+test flying_apart_splits_and_coming_back_merges ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.51s
+
+     Running tests\space.rs (target\debug\deps\space-3421ca9e3996c21f.exe)
+
+running 2 tests
+test shipped_builds_have_no_space_data_and_test_zones_do_not_bounce ... ok
+test a_grid_flies_from_a_planet_through_space_to_another_planet ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.95s
+
+     Running tests\view_distance.rs (target\debug\deps\view_distance-b8a69d56aade1898.exe)
+
+running 2 tests
+test generated_columns_are_cached_on_disk ... ok
+test the_streamed_radius_follows_the_requested_view ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running tests\voxel_lod_ahead.rs (target\debug\deps\voxel_lod_ahead-42eb17dca8ea0f01.exe)
+
+running 3 tests
+test another_dimension_generates_rings_only_around_its_players ... ok
+test a_server_keeps_an_empty_dimension_from_generating_rings ... ok
+test rings_are_generated_ahead_at_a_measured_rate ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.53s
+
+     Running tests\zones.rs (target\debug\deps\zones-19a0f055550b8298.exe)
+
+running 2 tests
+test entry_is_refused_at_the_border_and_members_pass ... ok
+test build_rights_are_enforced_and_the_zone_api_changes_them ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.11s
+
+     Running unittests src\lib.rs (target\debug\deps\sim-627e416308a3194f.exe)
+
+running 58 tests
+test abilities::tests::state_bytes_round_trip ... ok
+test abilities::tests::triggers_see_edges ... ok
+test fixture::tests::intents_are_periodic_and_deterministic ... ok
+test grids::boxes::tests::full_and_empty ... ok
+test grids::boxes::tests::a_slab_is_one_box ... ok
+test grids::limits::tests::core_file_parses ... ok
+test grids::mass::tests::two_cubes_parallel_axis ... ok
+test grids::limits::tests::later_files_override_single_values ... ok
+test grids::mass::tests::unit_cube_at_origin ... ok
+test fixture::tests::spawn_routes_by_position ... ok
+test grids::tests::set_block_tracks_counts_dirty_and_limits ... ok
+test hash::tests::float_bits_distinguish_signed_zero ... ok
+test hash::tests::hash_is_stable_and_order_sensitive ... ok
+test grids::tests::record_round_trip ... ok
+test inventory::tests::creative_sets_slots_with_items_only ... ok
+test grids::tests::ship_fixture_has_a_thousand_blocks ... ok
+test inventory::tests::modes_round_trip ... ok
+test inventory::tests::moves_merge_split_and_swap ... ok
+test inventory::tests::survival_gains_and_uses_items ... ok
+test message::tests::sort_key_orders_by_tick_sender_pos_counter ... ok
+test node::tests::exchange_sorts_by_key_not_arrival ... ok
+test node::tests::merge_moves_entities_sections_and_messages ... ok
+test grids::mass::tests::incremental_matches_reference ... ok
+test node::tests::structure_errors_are_reported ... ok
+test node::tests::reply_comes_no_earlier_than_n_plus_2 ... ok
+test node::tests::split_defers_while_an_entity_is_next_to_the_line ... ok
+test physics::tests::config_parses_and_resolves ... ok
+test node::tests::transfer_is_processed_in_the_next_tick ... ok
+test physics::tests::dash_bursts_forward_once_per_cooldown ... ok
+test physics::tests::crawl_fits_under_a_low_ceiling_and_stands_up_after ... ok
+test physics::tests::dimension_gravity_scales_the_fall ... ok
+test physics::tests::double_jump_once_until_landing ... ok
+test physics::tests::falls_and_lands_exactly_on_the_floor ... ok
+test physics::tests::fly_speed_multiplier_scales_horizontal_speed ... ok
+test physics::tests::flying_hovers_rises_sinks_and_lands ... ok
+test physics::tests::interpolation_is_linear ... ok
+test physics::tests::glide_slows_the_fall ... ok
+test physics::tests::jump_reaches_about_1_25_blocks ... ok
+test physics::tests::default_profile_trace_is_unchanged ... FAILED
+test physics::tests::step_up_walks_onto_a_ledge_within_step_height ... ok
+test physics::tests::swimming_sinks_slowly_and_jump_rises ... ok
+test physics::tests::profiles_are_checked ... ok
+test physics::tests::walking_speed_settles_near_4_3_blocks_per_second ... ok
+test physics::tests::wall_slide_falls_slowly_only_at_a_wall ... ok
+test physics::tests::walls_stop_and_one_block_needs_a_jump ... ok
+test raycast::tests::hits_the_face_towards_the_eye ... ok
+test physics::tests::deterministic_for_the_same_inputs ... ok
+test region::tests::arena_edge_bounces ... ok
+test region::tests::crossing_the_territory_stages_a_transfer_and_despawns ... ok
+test region::tests::ground_clamp_and_integration ... ok
+test region::tests::inbox_spawns_on_the_next_simulate ... ok
+test territory::tests::adjacency_requires_a_shared_full_edge ... ok
+test region::tests::intents_apply_only_to_resident_entities ... ok
+test territory::tests::inner_drops_the_buffer_ring ... ok
+test territory::tests::sections_cover_the_rectangle_once ... ok
+test territory::tests::split_respects_min_side ... ok
+test grids::boxes::tests::merge_covers_the_mask_exactly_like_the_reference ... ok
+test raycast::tests::matches_a_naive_march ... ok
+
+failures:
+
+---- physics::tests::default_profile_trace_is_unchanged stdout ----
+
+thread 'physics::tests::default_profile_trace_is_unchanged' (7280) panicked at crates\sim\src\physics.rs:991:9:
+assertion `left == right` failed: got 0xf68aed0ec34dbd89
+  left: 17765272327778319753
+ right: 1968797428842683798
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    physics::tests::default_profile_trace_is_unchanged
+
+test result: FAILED. 57 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+error: test failed, to rerun pass `-p sim --lib`
+     Running tests\collision_source.rs (target\debug\deps\collision_source-fd4f61273de4fc72.exe)
+
+running 2 tests
+test simulation_crates_do_not_depend_on_meshes ... ok
+test physics_and_raycasts_ignore_visual_properties ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\conservation.rs (target\debug\deps\conservation-c7a05e916857c78c.exe)
+
+running 1 test
+test movement_and_repartitioning_conserve_entities ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests\determinism.rs (target\debug\deps\determinism-ee670bece8433b30.exe)
+
+running 1 test
+test same_input_and_partitioning_give_the_same_hash ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests\grids.rs (target\debug\deps\grids-c02bcdd1085df61e.exe)
+
+running 11 tests
+test handoff_keeps_pose_and_velocity ... ok
+test forces_and_torques_from_the_api ... ok
+test a_gravity_source_pulls_a_grid_in_vacuum ... ok
+test edits_rebuild_one_section_and_move_the_center_of_mass ... ok
+test lift_raises_a_balloon_grid_but_not_in_vacuum ... ok
+test limits_refuse_extra_grids_and_blocks ... ok
+test over_budget_freezes_the_farthest_grid_and_wakes_the_nearest ... ok
+test a_grid_falls_and_rests_on_terrain ... ok
+test a_grid_waits_for_its_terrain_to_load ... ok
+test golden_poses_are_deterministic ... ok
+test light_wood_floats_in_water ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\grids_alloc.rs (target\debug\deps\grids_alloc-c4904562521ac667.exe)
+
+running 1 test
+test steady_state_step_allocations_stay_inside_rapier_and_bounded ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests\tick_latency.rs (target\debug\deps\tick_latency-bcf2d0cf7a90f281.exe)
+
+running 1 test
+test tick_latency_matrix ... ignored, tick latency measurement: run on demand, release profile (T0-09)
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\debug\deps\updater-2967085e3349e9cc.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\world-b995bb0c8118641c.exe)
+
+running 58 tests
+test capability::tests::names_round_trip ... ok
+test capability::tests::set_operations ... ok
+test coords::tests::index_in_section_covers_0_to_4095 ... ok
+test coords::tests::mesh_chunk_is_two_sections_wide ... ok
+test coords::tests::negative_blocks_map_to_negative_sections ... ok
+test dimension::tests::the_documented_format_parses ... ok
+test dimension::tests::bad_definitions_are_refused ... ok
+test dimension::tests::gravity_sources_and_transitions_parse_and_pull ... ok
+test merge::tests::without_extensions_only_the_rules_go ... ok
+test merge::tests::extensions_join_before_the_catch_all_in_load_order ... ok
+test merge::tests::conflicts_and_foreign_keys_are_refused_with_both_names ... ok
+test dimension::tests::shipped_builds_define_their_dimensions ... ok
+test modset::tests::versions ... ok
+test physics::tests::bad_values_are_errors ... ok
+test physics::tests::defaults_follow_the_collision_shape ... ok
+test physics::tests::tags_then_table ... ok
+test registry::tests::air_is_zero_and_order_is_deterministic ... ok
+test modset::tests::later_mods_provide_data_files ... ok
+test registry::tests::drops_and_items ... ok
+test registry::tests::mesher_property_parses_and_rejects_unknown ... ok
+test registry::tests::parses_datapack_block ... ok
+test registry::tests::rejects_bad_input ... ok
+test registry::tests::remap_uses_missing_for_unknown_states ... ok
+test section::tests::air_section_flags ... ok
+test registry::tests::render_layer_defaults_and_overrides ... ok
+test section::tests::all_opaque_uses_predicate ... ok
+test section::tests::compact_shrinks_width_and_drops_unused ... ok
+test section::tests::compact_uniform_becomes_single ... ok
+test modset::tests::dependencies_are_added_and_ordered ... ok
+test section::tests::encode_decode_round_trip_and_remap ... ok
+test section::tests::non_air_counter_tracks_edits ... ok
+test section::tests::magic_division_is_exact_for_every_width_and_index ... ok
+test section::tests::section_is_a_pointer_and_its_data_is_shared ... ok
+test section::tests::reverse_index_handles_index_255_and_key_zero ... ok
+test section::tests::set_grows_through_all_widths_to_direct ... ok
+test section::tests::reverse_index_keeps_large_palette_correct ... ok
+test section::tests::uniform_section_round_trips ... ok
+test modset::tests::errors_name_the_cause ... ok
+test section::tests::unpack_matches_get_for_every_width ... ok
+test section::tests::storage_sizes_match_spec_table ... ok
+test zones::tests::empty_index_allows_everything ... ok
+test zones::tests::bad_definitions_are_clear_errors ... ok
+test zones::tests::height_limits_apply ... ok
+test modset::tests::capabilities_are_the_union_of_the_mods ... ok
+test zones::tests::members_are_exempt_from_build_and_entry ... ok
+test zones::tests::lookup_by_position_and_inclusive_bounds ... ok
+test zones::tests::parses_the_documented_format ... ok
+test zones::tests::priority_decides_each_rule_separately ... ok
+test zones::tests::spawn_tables_come_only_from_the_zone_under_the_position ... ok
+test zones::tests::wide_areas_merge_in_priority_order ... ok
+test modset::tests::slots_have_one_provider ... ok
+test storage::tests::interrupted_write_keeps_previous_version ... ok
+test storage::tests::compaction_drops_garbage_and_keeps_data ... ok
+test zones::tests::index_matches_the_reference_scan ... ok
+test modset::tests::shipped_builds_resolve ... ok
+test zones::tests::world_file_round_trips ... ok
+test zones::tests::mods_provide_zones_and_override_only_what_they_depend_on ... ok
+test modset::tests::a_build_presents_itself_and_bad_fields_are_refused ... ok
+
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests\section_proptest.rs (target\debug\deps\section_proptest-9d38eb91cd9a811a.exe)
+
+running 4 tests
+test from_blocks_round_trips ... ok
+test compact_preserves_content ... ok
+test edits_on_populated_section ... ok
+test section_matches_reference ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.46s
+
+     Running tests\storage.rs (target\debug\deps\storage-5e0948228145f2ab.exe)
+
+running 7 tests
+test biome_index_round_trips_and_old_records_decode ... ok
+test golden_region_file_decodes ... ok
+test other_format_versions_are_rejected ... ok
+test saving_runs_as_a_background_job ... ok
+test save_all_load_reopen ... ok
+test ids_are_remapped_when_the_mod_set_changes ... ok
+test random_columns_round_trip ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+
+     Running tests\world_map.rs (target\debug\deps\world_map-248087ca4ad2ae33.exe)
+
+running 6 tests
+test bounds_mismatch_is_rejected ... ok
+test colliding_columns_use_overflow_and_get_promoted ... ok
+test section_versions_change_with_edits_and_reinserts ... ok
+test from_sections_heightmap_matches_incremental ... ok
+test core_datapack_builds_a_registry ... ok
+test map_matches_naive_reference ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.88s
+
+     Running unittests src\lib.rs (target\debug\deps\worldgen-a60ac844d8abcc78.exe)
+
+running 8 tests
+test config::tests::climate_ranges_are_inclusive ... ok
+test config::tests::spline_interpolates_and_clamps ... ok
+test test_corpus::tests::empty_area_and_empty_y_range ... ok
+test test_corpus::tests::section_accessor_covers_the_y_range ... ok
+test test_corpus::tests::hash_is_representation_independent ... ok
+test test_corpus::tests::different_seeds_give_different_terrain ... ok
+test test_corpus::tests::corpus_has_terrain_water_trees_and_ores ... ok
+test test_corpus::tests::column_matches_the_same_column_of_a_larger_area ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\corpus_proptest.rs (target\debug\deps\corpus_proptest-4fdc195ee1ac8212.exe)
+
+running 1 test
+test corpus_is_order_and_padding_independent ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests\determinism.rs (target\debug\deps\determinism-0e6f2a6c0f199e8d.exe)
+
+running 2 tests
+test repeated_generation_is_identical ... ok
+test hash_is_independent_of_order_and_thread_count ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests\engines.rs (target\debug\deps\engines-4451b84cd6beb0d2.exe)
+
+running 10 tests
+test generated_columns_keep_their_biome_index ... ok
+test configs_are_checked ... ok
+test builds_pick_their_engine ... ok
+test biome_tints_are_read_and_checked ... ok
+test the_top_block_matches_the_generated_column ... ok
+test climate_columns_are_deterministic ... ok
+test climate_landscape_is_varied_and_continuous ... ok
+test a_mod_adds_a_biome_and_a_tree_kind_to_the_climate_generator ... ok
+test rivers_tunnels_and_frayed_borders ... ok
+test every_tree_kind_is_complete_across_column_borders ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+     Running tests\pipeline.rs (target\debug\deps\pipeline-b74a3418224cf0d9.exe)
+
+running 5 tests
+test config_names_blocks_through_the_registry ... ok
+test stages_can_be_replaced_and_inserted ... ok
+test trees_are_complete_across_column_borders ... ok
+test order_and_thread_count_do_not_change_columns ... ok
+test generated_world_is_plausible ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+   Doc-tests assets
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests auth
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests client
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests engine_core
+
+running 1 test
+test crates\engine-core\src\jobs.rs - jobs::JobPool (line 190) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+all doctests ran in 1.45s; merged doctests compilation took 1.27s
+   Doc-tests launcher
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests light
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests lod
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mesh
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mod_sdk
+
+running 1 test
+test crates\mod-sdk\src\lib.rs - bindings::__export_mod_world_impl (line 12) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+all doctests ran in 0.74s; merged doctests compilation took 0.61s
+   Doc-tests modhost
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests net
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests netcode
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests render
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sim
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests world
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests worldgen
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 4 targets failed:
+    `-p render --test reference_scene`
+    `-p server --test determinism`
+    `-p server --test join`
+    `-p sim --lib`

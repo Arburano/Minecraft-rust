@@ -1,0 +1,14 @@
+2026-12-12 16:58:08Z action command line --check
+2026-12-12 16:59:03Z action command line --update
+2026-12-12 18:57:22Z info   launcher opened
+2026-12-12 18:57:22Z action Checking for updates
+2026-12-12 18:57:26Z ok     5 update(s) available on origin.
+2026-12-12 18:57:31Z action Checking for updates
+2026-12-12 18:57:33Z ok     5 update(s) available on origin.
+2026-12-12 18:57:37Z action Downloading and building
+2026-12-12 19:01:44Z info   build output saved: <launcher>\logs\build-20261212-190144Z.log
+2026-12-12 19:01:44Z ok     built and installed 4817a149b132a52b88f833fd58672b5688321853: press Play
+2026-12-12 19:01:44Z action Checking for updates
+2026-12-12 19:01:46Z ok     Up to date (4817a149).
+2026-12-12 19:06:41Z action play
+2026-12-12 19:11:10Z info   the game exited normally
