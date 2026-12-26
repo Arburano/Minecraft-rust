@@ -204,7 +204,15 @@ fn installed_mods_are_used_unsigned_and_changes_are_noticed() {
         join(server.local_addr(), synced.mods.clone(), other),
         Err(SessionError::Join(RemoteError::ModsChanged))
     ));
-    let session = join(server.local_addr(), synced.mods, synced.hash).expect("join");
+    // The server takes a moment to see the refusing client leave.
+    let start = Instant::now();
+    let session = loop {
+        match join(server.local_addr(), synced.mods.clone(), synced.hash) {
+            Ok(s) => break s,
+            Err(e) => assert!(start.elapsed() < Duration::from_secs(10), "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     session.close().expect("close");
 
     server.shutdown();

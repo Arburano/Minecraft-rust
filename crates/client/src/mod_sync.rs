@@ -21,7 +21,7 @@ use protocol::{ClientControl, Hello, ModEntry, ModManifest, ServerControl};
 use quinn::{Connection, RecvStream, SendStream};
 use world::ModSet;
 
-use crate::remote::{RemoteError, open};
+use crate::remote::{RemoteError, close, open};
 
 /// Time allowed to connect and receive the manifest.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -140,7 +140,7 @@ fn block_on<T>(future: impl Future<Output = Result<T, SyncError>>) -> Result<T, 
 
 /// A sync connection after the manifest.
 struct Session {
-    _endpoint: quinn::Endpoint,
+    endpoint: quinn::Endpoint,
     conn: Connection,
     send: SendStream,
     _recv: RecvStream,
@@ -173,12 +173,31 @@ impl Session {
             _ => return Err(connection("expected the server's mod list")),
         };
         Ok(Self {
-            _endpoint: endpoint,
+            endpoint,
             conn,
             send,
             _recv: recv,
             manifest,
         })
+    }
+
+    /// Downloads and installs `downloads`, if the server still offers the
+    /// planned mods.
+    async fn fetch_all(
+        &mut self,
+        plan: &Plan,
+        downloads: &[ModEntry],
+        store: &ModStore,
+        control: &Control,
+    ) -> Result<(), SyncError> {
+        if self.manifest != plan.manifest {
+            return Err(SyncError::Changed);
+        }
+        for entry in downloads {
+            let bytes = self.fetch(entry, control).await?;
+            store.install(entry, &bytes)?;
+        }
+        Ok(())
     }
 
     /// Asks for one package and reads it, never more than the manifest said.
@@ -223,7 +242,7 @@ pub fn check(request: &SyncRequest, control: &Control) -> Result<Plan, SyncError
         let session = control
             .within(CHECK_TIMEOUT, Session::open(request))
             .await??;
-        session.conn.close(0u32.into(), b"checked");
+        close(&session.endpoint, &session.conn, "checked").await;
         Ok(session.manifest)
     })?;
     // A broken folder among the installed mods only means nothing is reused.
@@ -242,15 +261,10 @@ pub fn install(request: &SyncRequest, plan: &Plan, control: &Control) -> Result<
             let mut session = control
                 .within(CHECK_TIMEOUT, Session::open(request))
                 .await??;
-            if session.manifest != plan.manifest {
-                return Err(SyncError::Changed);
-            }
-            for entry in &downloads {
-                let bytes = session.fetch(entry, control).await?;
-                store.install(entry, &bytes)?;
-            }
-            session.conn.close(0u32.into(), b"done");
-            Ok(())
+            let done = session.fetch_all(plan, &downloads, &store, control).await;
+            // Also after a failure: the server frees its sync slot.
+            close(&session.endpoint, &session.conn, "done").await;
+            done
         })?;
     }
     if control.cancelled() {

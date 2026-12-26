@@ -394,6 +394,13 @@ struct Login {
     remap: Option<Vec<BlockStateId>>,
 }
 
+/// Closes a connection and lets the server know before the runtime that
+/// drives it goes away; otherwise it would wait for the idle timeout.
+pub(crate) async fn close(endpoint: &quinn::Endpoint, conn: &Connection, reason: &str) {
+    conn.close(0u32.into(), reason.as_bytes());
+    let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+}
+
 /// A QUIC connection to the server at `addr`.
 pub(crate) async fn open(addr: SocketAddr) -> Result<(quinn::Endpoint, Connection), RemoteError> {
     let conn_err = |e: &dyn std::fmt::Display| RemoteError::Connection(e.to_string());
@@ -417,7 +424,7 @@ async fn login(
     server_mods: Option<[u8; 32]>,
 ) -> Result<Login, RemoteError> {
     let conn_err = |e: &dyn std::fmt::Display| RemoteError::Connection(e.to_string());
-    let (_endpoint, conn) = open(addr).await?;
+    let (endpoint, conn) = open(addr).await?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| conn_err(&e))?;
     write_header(&mut send).await?;
     write_message(
@@ -445,6 +452,7 @@ async fn login(
     };
     check_server_capabilities(&welcome.capabilities, crate::capabilities())?;
     if server_mods.is_some_and(|h| h != welcome.mod_manifest_hash) {
+        close(&endpoint, &conn, "mods changed").await;
         return Err(RemoteError::ModsChanged);
     }
     let ServerControl::Registry(sync) = next().await? else {

@@ -1,6 +1,6 @@
 # T3-07. Mod sync: the client installs a server's mods
 
-- **Status:** todo
+- **Status:** needs-owner (cloud part done; owner check left, see below)
 - **Depends on:** T3-02, T2-08
 - **Owner:** agent (cloud) + owner check
 
@@ -16,8 +16,16 @@ Joining a server downloads the mods the client lacks (stage 3 exit: one test dat
 
 ## Acceptance criteria
 
-- [ ] An integration test: an empty client joins, installs one data mod and one WASM mod, and plays.
-- [ ] A wrong hash, a wrong signature, an oversized or path-escaping archive are refused (tests).
+- [x] An integration test: an empty client joins, installs one data mod and one WASM mod, and plays.
+- [x] A wrong hash, a wrong signature, an oversized or path-escaping archive are refused (tests).
+
+## Result (2026-12-26)
+
+Implemented as described in [mod-sync.md](../../docs/modding/mod-sync.md); report: [task-reports/t3-07-mod-sync.md](../../task-reports/t3-07-mod-sync.md). Tests: `crates/client/tests/mod_sync.rs`, `crates/modsync`. "Plays" means joining, registering the mods' blocks and moving: the server does not run mod code yet (T3-03) and client components are not run (T3-06).
+
+## Owner check
+
+On the laptop, sign two test mods (`engine-cli keygen`, `engine-cli sign`), run a server with them and join with a client that does not have them: the mod sync screen shows the publisher and size, "Trust and install" joins, "Cancel" returns to the multiplayer screen, and a second join asks nothing. The screen has not been seen running (no display in the cloud).
 
 ## Out of scope
 
